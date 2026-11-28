@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.4"
+BOT_VERSION = "5.6.5"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11137,8 +11137,15 @@ class RangerGearBot(threading.Thread):
         pass
 
     def _reset_per_id_state(self):
-        """ล้าง state ที่ค้างระหว่าง ID — ป้องกัน acc หลัง ๆ หลอน/วนลูป
-        (pos cache, template cache, play-stage flags, streak counters)"""
+        """NUCLEAR RESET: ลบทุก per-ID state attr ใน __dict__ ก่อนเริ่มไอดีใหม่
+        - ล้าง pos_mem / template cache
+        - ลบทุก attr ที่ขึ้นต้นด้วย _ps_ _misson _popups_ _event_back_ _dist_back_
+          _backmisson_ _play_stage_ _watch_loop_ _login_idle_ _wg_past_ _misson_tap_
+          _last_ _cached_ _screen_cache _auto_cap_ (ยกเว้น whitelist)
+        - ลบ _screen, _account_level, _ruby_ticket*
+        - attr ที่เป็น method (bound ที่ class) ไม่โดนแตะเพราะไม่อยู่ใน self.__dict__
+        """
+        # 1) data-structure clears
         try:
             if getattr(self, "_pos_mem", None) is not None and hasattr(self._pos_mem, "clear"):
                 self._pos_mem.clear()
@@ -11148,41 +11155,54 @@ class RangerGearBot(threading.Thread):
             self._template_cache = {}
         except Exception:
             pass
-        # play-stage flags
-        for attr in ("_play_stage_done", "_ps_active", "_ps_deadline",
-                     "_ps_fix100_done", "_ps_in_flow100", "_wg_past_login",
-                     "_ps_lockstage_since"):
+
+        # 2) pattern-based nuclear delete จาก __dict__
+        #    (methods อยู่ที่ class ไม่ใช่ __dict__ instance - ไม่โดนลบ)
+        _prefixes = (
+            "_ps_", "_misson", "_popups_",
+            "_event_back_", "_dist_back_", "_backmisson_",
+            "_play_stage_", "_watch_loop_", "_login_idle_",
+            "_wg_past_", "_misson_tap_",
+            "_last_", "_cached_", "_screen_cache",
+            "_auto_cap_",
+        )
+        _whitelist = {
+            "_ps_active",   # เดี๋ยว process_auto_play_stage set ใหม่
+        }
+        _nuked = 0
+        try:
+            _keys = list(self.__dict__.keys())
+        except Exception:
+            _keys = []
+        for _k in _keys:
+            if _k in _whitelist:
+                continue
+            if any(_k.startswith(_p) for _p in _prefixes):
+                try:
+                    del self.__dict__[_k]
+                    _nuked += 1
+                except Exception:
+                    pass
+
+        # 3) exact-name deletes (ไม่เข้า prefix list)
+        for _k in ("_screen", "_account_level", "_ruby_ticket",
+                   "_ruby_ticket_filename", "_play_stage_done"):
             try:
-                setattr(self, attr, False if "done" in attr or "active" in attr or "past" in attr else None)
+                if _k in self.__dict__:
+                    del self.__dict__[_k]
+                    _nuked += 1
             except Exception:
                 pass
-        try:
-            self._ps_skip_track = {}
-        except Exception:
-            pass
-        # streak / loop counters (ที่พบใน log: EVENT back total, dist spam total)
-        #   _ps_claim_restarts = cap 3/ไอดี ต้อง reset ไม่งั้นไอดีใหม่เริ่มที่ 3/3 เลย
-        #   _misson1_streak = cap 20 เหมือนกัน
+
+        # 4) restart counters เริ่มที่ 0 (ไม่ใช่ None - ถ้าโค้ดอ่าน int จะ error)
         for attr in ("_event_back_total", "_dist_back_total", "_backmisson_streak",
                      "_misson_tap_count", "_watch_loop_count", "_login_idle_loops",
-                     "_ps_claim_restarts", "_misson1_streak"):
+                     "_ps_claim_restarts", "_misson1_streak", "_popups_clean_gen"):
             try:
                 setattr(self, attr, 0)
             except Exception:
                 pass
-        # popup generation counter (ที่ check_floating_popups ใช้ gate)
-        try:
-            self._popups_clean_gen = 0
-        except Exception:
-            pass
-        # last-screen cache ถ้ามี
-        for attr in ("_last_screen", "_screen_cache", "_cached_screens"):
-            try:
-                if hasattr(self, attr):
-                    setattr(self, attr, None)
-            except Exception:
-                pass
-        print(f"[{self.device_id}] [RESET] per-ID state cleared")
+        print(f"[{self.device_id}] [RESET] per-ID NUCLEAR reset: ลบ {_nuked} attrs + reset {9} counters")
 
     def clear_and_restart(self):
         """Soft restart for the next file without deleting the game's saved data."""
