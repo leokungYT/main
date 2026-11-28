@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.5"
+BOT_VERSION = "5.6.6"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11158,12 +11158,13 @@ class RangerGearBot(threading.Thread):
 
         # 2) pattern-based nuclear delete จาก __dict__
         #    (methods อยู่ที่ class ไม่ใช่ __dict__ instance - ไม่โดนลบ)
+        #    ห้ามใส่ _last_ - throttle timer ที่ init ใน __init__ โค้ดเรียกตรง ๆ ไม่ใช้ getattr -> ลบแล้ว AttributeError
         _prefixes = (
             "_ps_", "_misson", "_popups_",
             "_event_back_", "_dist_back_", "_backmisson_",
             "_play_stage_", "_watch_loop_", "_login_idle_",
             "_wg_past_", "_misson_tap_",
-            "_last_", "_cached_", "_screen_cache",
+            "_cached_", "_screen_cache",
             "_auto_cap_",
         )
         _whitelist = {
