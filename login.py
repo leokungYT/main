@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.3"
+BOT_VERSION = "5.7.4"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -9835,6 +9835,30 @@ class RangerGearBot(threading.Thread):
                     self._popups_clean_gen = gen_at_entry
                     return
 
+        # checkhero1.png float-scan: เจอค้างเกิน checkhero1_stuck_sec (40s) -> กดเฉยๆ (ไม่ restart)
+        # - เจอครั้งแรก = start timer
+        # - หายไประหว่างทาง = reset timer
+        # - ค้างครบ 40s = tap + reset timer (รอให้ค้างใหม่อีก 40s ค่อยกดอีก)
+        if self._screen is not None:
+            try:
+                _ch1_pos = self._find_in_screen("img/checkhero1.png", 0.8)
+                if _ch1_pos is not None:
+                    _ch1_since = getattr(self, "_checkhero1_since", None)
+                    if _ch1_since is None:
+                        self._checkhero1_since = time.time()
+                    else:
+                        _ch1_elapsed = time.time() - _ch1_since
+                        _ch1_limit = float(config.get("checkhero1_stuck_sec", 40))
+                        if _ch1_elapsed >= _ch1_limit:
+                            print(f"[{self.device_id}] [POPUP] checkhero1 ค้างครบ {_ch1_elapsed:.0f}s -> tap ({_ch1_pos[0]},{_ch1_pos[1]}) (fire-and-forget)")
+                            self.tap(_ch1_pos[0], _ch1_pos[1])
+                            self._checkhero1_since = time.time()   # reset นับใหม่
+                else:
+                    if getattr(self, "_checkhero1_since", None) is not None:
+                        self._checkhero1_since = None
+            except Exception:
+                pass
+
         # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png - + trigger host rotator ให้สลับ IP
         if self.exists_in_cache("img/fixnetv2.png", similarity=0.8):
             print(f"[{self.device_id}] [POPUP] fixnetv2.png detected, clicking...")
@@ -11187,7 +11211,8 @@ class RangerGearBot(threading.Thread):
 
         # 3) exact-name deletes (ไม่เข้า prefix list)
         for _k in ("_screen", "_account_level", "_ruby_ticket",
-                   "_ruby_ticket_filename", "_play_stage_done"):
+                   "_ruby_ticket_filename", "_play_stage_done",
+                   "_checkhero1_since"):
             try:
                 if _k in self.__dict__:
                     del self.__dict__[_k]
