@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.2"
+BOT_VERSION = "5.6.3"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11150,7 +11150,8 @@ class RangerGearBot(threading.Thread):
             pass
         # play-stage flags
         for attr in ("_play_stage_done", "_ps_active", "_ps_deadline",
-                     "_ps_fix100_done", "_ps_in_flow100", "_wg_past_login"):
+                     "_ps_fix100_done", "_ps_in_flow100", "_wg_past_login",
+                     "_ps_lockstage_since"):
             try:
                 setattr(self, attr, False if "done" in attr or "active" in attr or "past" in attr else None)
             except Exception:
@@ -11160,12 +11161,20 @@ class RangerGearBot(threading.Thread):
         except Exception:
             pass
         # streak / loop counters (ที่พบใน log: EVENT back total, dist spam total)
+        #   _ps_claim_restarts = cap 3/ไอดี ต้อง reset ไม่งั้นไอดีใหม่เริ่มที่ 3/3 เลย
+        #   _misson1_streak = cap 20 เหมือนกัน
         for attr in ("_event_back_total", "_dist_back_total", "_backmisson_streak",
-                     "_misson_tap_count", "_watch_loop_count", "_login_idle_loops"):
+                     "_misson_tap_count", "_watch_loop_count", "_login_idle_loops",
+                     "_ps_claim_restarts", "_misson1_streak"):
             try:
                 setattr(self, attr, 0)
             except Exception:
                 pass
+        # popup generation counter (ที่ check_floating_popups ใช้ gate)
+        try:
+            self._popups_clean_gen = 0
+        except Exception:
+            pass
         # last-screen cache ถ้ามี
         for attr in ("_last_screen", "_screen_cache", "_cached_screens"):
             try:
