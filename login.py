@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.0"
+BOT_VERSION = "5.7.1"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13097,18 +13097,20 @@ class RangerGearBot(threading.Thread):
         return _settled
 
     def _tut_scan_backmisson_or_timeout(self):
-        """หา backmisson.png / backmisson1.png สูงสุด tut_backmisson_scan (default 50s)
-        - countdown ทุก 5s
-        - เจอ -> tap -> ถ้า _ps_active raise _PSRestart มิฉะนั้น return
-        - TIMEOUT -> log แล้ว return (ให้ caller ไปทำ step ต่อ)"""
+        """หา backmisson1.png / backmisson.png สูงสุด tut_backmisson_scan (default 50s)
+        - backmisson1 = หน้าภารกิจแล้ว -> tap -> return (success)
+        - backmisson = ยังในด่าน -> tap -> วนต่อจน backmisson1 โผล่
+        - TIMEOUT -> log แล้ว return (ให้ caller ไปทำ step ต่อ)
+        - countdown ทุก 5s"""
         _bm_scan = float(config.get("tut_backmisson_scan", 50))
         _bm_sim = float(config.get("play_stage_similarity", 0.9))
         _back_wait = float(config.get("play_stage_back_wait", 2.5))
-        _templates = ("img/auto-play-stage/backmisson1.png", "img/auto-play-stage/backmisson1.bmp",
-                      "img/auto-play-stage/backmisson.png", "img/auto-play-stage/backmisson.bmp")
+        _bm1_templates = ("img/auto-play-stage/backmisson1.png", "img/auto-play-stage/backmisson1.bmp")
+        _bm_templates = ("img/auto-play-stage/backmisson.png", "img/auto-play-stage/backmisson.bmp")
         print(f"[{self.device_id}] [TUT-SKIP] หา backmisson {_bm_scan:.0f}s (countdown ทุก 5s)...")
         _bm_start = time.time()
         _bm_next_log = 5.0
+        _bm_tapped = 0
         while True:
             _elapsed = time.time() - _bm_start
             _remain = _bm_scan - _elapsed
@@ -13116,21 +13118,30 @@ class RangerGearBot(threading.Thread):
                 break
             if _elapsed >= _bm_next_log:
                 print(f"[{self.device_id}] [TUT-SKIP] backmisson scan: {_elapsed:.0f}s/{_bm_scan:.0f}s "
-                      f"(เหลือ {_remain:.0f}s)")
+                      f"(เหลือ {_remain:.0f}s, tapped backmisson {_bm_tapped} ครั้ง)")
                 _bm_next_log += 5.0
             self.last_activity_time = time.time()
             self.capture_screen()
-            for _bm in _templates:
+            # priority: backmisson1 = หน้าภารกิจ -> tap แล้วจบ
+            for _bm in _bm1_templates:
                 _bm_pos = self._find_in_screen(_bm, _bm_sim)
                 if _bm_pos is not None:
-                    print(f"[{self.device_id}] [TUT-SKIP] เจอ {_bm} ที่ {_elapsed:.0f}s -> กดออก")
+                    print(f"[{self.device_id}] [TUT-SKIP] เจอ backmisson1 ที่ {_elapsed:.0f}s -> กด = หน้าภารกิจแล้ว")
                     self.tap(_bm_pos[0], _bm_pos[1])
                     sleep(_back_wait)
-                    if getattr(self, "_ps_active", False):
-                        raise self._PSRestart()
                     return
-            sleep(0.8)
-        print(f"[{self.device_id}] [TUT-SKIP] TIMEOUT: ไม่เจอ backmisson ใน {_bm_scan:.0f}s")
+            # fallback: backmisson = ยังในด่าน -> tap แล้ววนต่อ
+            for _bm in _bm_templates:
+                _bm_pos = self._find_in_screen(_bm, _bm_sim)
+                if _bm_pos is not None:
+                    _bm_tapped += 1
+                    print(f"[{self.device_id}] [TUT-SKIP] เจอ backmisson ที่ {_elapsed:.0f}s -> กด ({_bm_tapped}) รอ backmisson1")
+                    self.tap(_bm_pos[0], _bm_pos[1])
+                    sleep(_back_wait)
+                    break
+            else:
+                sleep(0.8)
+        print(f"[{self.device_id}] [TUT-SKIP] TIMEOUT: ไม่เจอ backmisson1 ใน {_bm_scan:.0f}s (tapped backmisson {_bm_tapped} ครั้ง)")
 
     def _ps_dismiss_tutorial_then_fixstage(self, scan_sec=8):
         """ขั้นตอน: เจอ new4.png -> รอ new5.png -> รัว ESC จนเจอ cancel -> กด cancel -> หยุด
@@ -13360,22 +13371,22 @@ class RangerGearBot(threading.Thread):
                     self._adb_tap(_fx, _fy)
             except Exception:
                 pass
-        # fixnew5v2 float-scan: เจอ -> tap -> backmisson แล้ว raise _PSRestart
-        #   mission_loop จะกลับไปทำ backmisson + หาด่าน 30/100/150 ใหม่
+        # fixnew5v2 float-scan: เจอ -> tap -> _ps_back_to_mission (กด backmisson จนเจอ backmisson1) -> raise _PSRestart
+        #   mission_loop จะกลับไปหาด่าน 30/100/150 ใหม่
         if self._screen is not None:
             try:
                 _fn5v2 = self._best_match_any(self._screen, "img/fixnew5v2.png", self.NET_SCALES)
                 if _fn5v2 is not None and _fn5v2[0] >= 0.65:
                     _fs, _fx, _fy, _fsc, _, _ = _fn5v2
-                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 HIT score {_fs:.2f} x{_fsc:.2f} -> tap ({_fx},{_fy}) + backmisson + restart")
+                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 HIT score {_fs:.2f} x{_fsc:.2f} -> tap ({_fx},{_fy}) + back_to_mission + restart")
                     self._adb_tap(_fx, _fy)
                     sleep(1.0)
-                    # หา backmisson 50s + countdown -> tap -> raise _PSRestart
+                    # _ps_back_to_mission: กด backmisson ติดกันจนเจอ backmisson1 (หน้าภารกิจ)
+                    #   กัน infinite loop: ถ้ากด backmisson แล้ว v2 ยังอยู่ จะ raise ซ้ำ ๆ
                     try:
-                        self._tut_scan_backmisson_or_timeout()
-                    except self._PSRestart:
-                        raise   # propagate restart ไป mission_loop
-                    # ถ้า timeout ไม่เจอ backmisson - raise restart อยู่ดี (ให้ mission_loop วนหาใหม่)
+                        self._ps_back_to_mission()
+                    except Exception as _e:
+                        print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 back_to_mission error: {_e}")
                     print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 flow เสร็จ - raise _PSRestart")
                     raise self._PSRestart()
             except self._PSRestart:
