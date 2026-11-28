@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.7"
+BOT_VERSION = "5.6.8"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13096,6 +13096,42 @@ class RangerGearBot(threading.Thread):
               else f"[{self.device_id}] [CHECKLINE] still visible; cooldown 15s")
         return _settled
 
+    def _tut_scan_backmisson_or_timeout(self):
+        """หา backmisson.png / backmisson1.png สูงสุด tut_backmisson_scan (default 50s)
+        - countdown ทุก 5s
+        - เจอ -> tap -> ถ้า _ps_active raise _PSRestart มิฉะนั้น return
+        - TIMEOUT -> log แล้ว return (ให้ caller ไปทำ step ต่อ)"""
+        _bm_scan = float(config.get("tut_backmisson_scan", 50))
+        _bm_sim = float(config.get("play_stage_similarity", 0.9))
+        _back_wait = float(config.get("play_stage_back_wait", 2.5))
+        _templates = ("img/auto-play-stage/backmisson1.png", "img/auto-play-stage/backmisson1.bmp",
+                      "img/auto-play-stage/backmisson.png", "img/auto-play-stage/backmisson.bmp")
+        print(f"[{self.device_id}] [TUT-SKIP] หา backmisson {_bm_scan:.0f}s (countdown ทุก 5s)...")
+        _bm_start = time.time()
+        _bm_next_log = 5.0
+        while True:
+            _elapsed = time.time() - _bm_start
+            _remain = _bm_scan - _elapsed
+            if _remain <= 0:
+                break
+            if _elapsed >= _bm_next_log:
+                print(f"[{self.device_id}] [TUT-SKIP] backmisson scan: {_elapsed:.0f}s/{_bm_scan:.0f}s "
+                      f"(เหลือ {_remain:.0f}s)")
+                _bm_next_log += 5.0
+            self.last_activity_time = time.time()
+            self.capture_screen()
+            for _bm in _templates:
+                _bm_pos = self._find_in_screen(_bm, _bm_sim)
+                if _bm_pos is not None:
+                    print(f"[{self.device_id}] [TUT-SKIP] เจอ {_bm} ที่ {_elapsed:.0f}s -> กดออก")
+                    self.tap(_bm_pos[0], _bm_pos[1])
+                    sleep(_back_wait)
+                    if getattr(self, "_ps_active", False):
+                        raise self._PSRestart()
+                    return
+            sleep(0.8)
+        print(f"[{self.device_id}] [TUT-SKIP] TIMEOUT: ไม่เจอ backmisson ใน {_bm_scan:.0f}s")
+
     def _ps_dismiss_tutorial_then_fixstage(self, scan_sec=8):
         """ขั้นตอน: เจอ new4.png -> รอ new5.png -> รัว ESC จนเจอ cancel -> กด cancel -> หยุด
         ใช้เคลียร์หน้า 'You've seen this place...' tutorial ที่บล็อก acc lv80+"""
@@ -13182,16 +13218,15 @@ class RangerGearBot(threading.Thread):
                 _max_wait = float(config.get("tut_fixnew5_max_wait", 60))
                 _retry_start = time.time()
                 _retries = 0
+                _cleared = False
                 while time.time() - _retry_start < _max_wait:
                     self.last_activity_time = time.time()
                     self.capture_screen()
                     if not self.exists_in_cache("img/fixnew5.png", similarity=sim):
-                        print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png หายแล้ว (retry {_retries}) - ไป backmisson + หา stage 30/100/150")
+                        print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png หายแล้ว (retry {_retries}) - หา backmisson ก่อน")
                         sleep(1.0)
-                        # โยน restart ถ้าถูกเรียกจาก mid-flow (process_auto_play_stage จะวน mission_loop ใหม่)
-                        if getattr(self, "_ps_active", False):
-                            raise self._PSRestart()
-                        return
+                        _cleared = True
+                        break
                     _retries += 1
                     print(f"[{self.device_id}] [TUT-SKIP] กด fixnew5.png (retry #{_retries})")
                     try:
@@ -13206,10 +13241,18 @@ class RangerGearBot(threading.Thread):
                         if not self.exists_in_cache("img/fixnew5.png", similarity=sim):
                             break
                         sleep(0.5)
-                print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png ยังอยู่หลัง retry {_retries} ครั้ง ({_max_wait:.0f}s) - ปล่อย")
-                return
+                if not _cleared:
+                    print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png ยังอยู่หลัง retry {_retries} ครั้ง ({_max_wait:.0f}s) - ปล่อย")
+                    return
+                # fixnew5 เคลียร์แล้ว -> fall through ไปหา backmisson ต่อ
+            else:
+                print(f"[{self.device_id}] [TUT-SKIP] ไม่เจอ fixnew5.png ใน {scan_sec}s - หา backmisson ต่อ")
 
-            print(f"[{self.device_id}] [TUT-SKIP] ไม่เจอ fixnew5.png ใน {scan_sec}s - ไปต่อ OK scan")
+            # 2.2) หา backmisson.png / backmisson1.png สูงสุด tut_backmisson_scan (50s)
+            #       รันทั้ง 2 path: หลัง fixnew5 clear + fixnew5 ไม่เจอ
+            #       countdown ทุก 5s ให้ user เห็น
+            self._tut_scan_backmisson_or_timeout()
+            return
         else:
             print(f"[{self.device_id}] [TUT-SKIP] ไม่เจอ new5.png ใน {scan_sec}s - ข้ามไป OK scan")
 
