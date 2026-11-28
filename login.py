@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.6"
+BOT_VERSION = "5.6.7"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11203,7 +11203,16 @@ class RangerGearBot(threading.Thread):
                 setattr(self, attr, 0)
             except Exception:
                 pass
-        print(f"[{self.device_id}] [RESET] per-ID NUCLEAR reset: ลบ {_nuked} attrs + reset {9} counters")
+        # 5) throttle timers (เรียกตรงไม่ใช้ getattr) - force re-init 0.0 กัน AttributeError
+        #    (เผื่อกรณี __init__ ไม่ได้รันหรือมีจุดไหนแอบลบ)
+        for attr in ("_last_popup_scan", "_last_error_scan", "_last_pidof_check",
+                     "_last_folder_scan", "_last_launch", "_last_wait_log"):
+            if attr not in self.__dict__:
+                try:
+                    setattr(self, attr, 0.0)
+                except Exception:
+                    pass
+        print(f"[{self.device_id}] [RESET] per-ID NUCLEAR reset: ลบ {_nuked} attrs + reset counters/timers")
 
     def clear_and_restart(self):
         """Soft restart for the next file without deleting the game's saved data."""
