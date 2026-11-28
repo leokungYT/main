@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.9"
+BOT_VERSION = "5.7.0"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13358,6 +13358,28 @@ class RangerGearBot(threading.Thread):
                     _fs, _fx, _fy, _fsc, _, _ = _fn5
                     print(f"[{self.device_id}] [PLAY-STAGE] fixnew5 float-hit score {_fs:.2f} x{_fsc:.2f} -> tap ({_fx},{_fy})")
                     self._adb_tap(_fx, _fy)
+            except Exception:
+                pass
+        # fixnew5v2 float-scan: เจอ -> tap -> backmisson แล้ว raise _PSRestart
+        #   mission_loop จะกลับไปทำ backmisson + หาด่าน 30/100/150 ใหม่
+        if self._screen is not None:
+            try:
+                _fn5v2 = self._best_match_any(self._screen, "img/fixnew5v2.png", self.NET_SCALES)
+                if _fn5v2 is not None and _fn5v2[0] >= 0.65:
+                    _fs, _fx, _fy, _fsc, _, _ = _fn5v2
+                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 HIT score {_fs:.2f} x{_fsc:.2f} -> tap ({_fx},{_fy}) + backmisson + restart")
+                    self._adb_tap(_fx, _fy)
+                    sleep(1.0)
+                    # หา backmisson 50s + countdown -> tap -> raise _PSRestart
+                    try:
+                        self._tut_scan_backmisson_or_timeout()
+                    except self._PSRestart:
+                        raise   # propagate restart ไป mission_loop
+                    # ถ้า timeout ไม่เจอ backmisson - raise restart อยู่ดี (ให้ mission_loop วนหาใหม่)
+                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 flow เสร็จ - raise _PSRestart")
+                    raise self._PSRestart()
+            except self._PSRestart:
+                raise
             except Exception:
                 pass
         # lockstage float-scan: เจอครั้งแรกเริ่มจับเวลา, ค้างครบ play_stage_lockstage_sec -> _PSLockStage
