@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.8"
+BOT_VERSION = "5.6.9"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13215,18 +13215,50 @@ class RangerGearBot(threading.Thread):
 
             if _first_hit:
                 # เจอ fixnew5 -> กดซ้ำจนหาย (รัวทุก scan_sec วิ cap 60s)
+                # ระหว่าง retry: เช็ค fixnew5v2 ด้วย - เจอ -> ไป backmisson ทันที
+                # fixnew5 ค้างเกิน tut_fixnew5_v2_timeout (30s) -> เข้า fixnew5v2 continuous scan (ไม่หยุด)
                 _max_wait = float(config.get("tut_fixnew5_max_wait", 60))
+                _v2_timeout = float(config.get("tut_fixnew5_v2_timeout", 30))
                 _retry_start = time.time()
                 _retries = 0
                 _cleared = False
+                _v2_hit = False
                 while time.time() - _retry_start < _max_wait:
                     self.last_activity_time = time.time()
                     self.capture_screen()
+                    # เช็ค fixnew5v2 ก่อน - เจอ -> ไป backmisson
+                    if self.exists_in_cache("img/fixnew5v2.png", similarity=sim):
+                        print(f"[{self.device_id}] [TUT-SKIP] เจอ fixnew5v2.png (retry {_retries}) - ไป backmisson")
+                        _v2_hit = True
+                        break
                     if not self.exists_in_cache("img/fixnew5.png", similarity=sim):
                         print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png หายแล้ว (retry {_retries}) - หา backmisson ก่อน")
                         sleep(1.0)
                         _cleared = True
                         break
+                    # fixnew5 ค้างเกิน 30s -> หา fixnew5v2 ตลอดไม่หยุด
+                    if time.time() - _retry_start > _v2_timeout:
+                        print(f"[{self.device_id}] [TUT-SKIP] fixnew5 ค้างเกิน {_v2_timeout:.0f}s - สแกน fixnew5v2 ตลอด (ไม่หยุด)")
+                        _v2_scan_start = time.time()
+                        _v2_next_log = 5.0
+                        while True:
+                            _v2_elapsed = time.time() - _v2_scan_start
+                            if _v2_elapsed >= _v2_next_log:
+                                print(f"[{self.device_id}] [TUT-SKIP] fixnew5v2 continuous scan: {_v2_elapsed:.0f}s")
+                                _v2_next_log += 5.0
+                            self.last_activity_time = time.time()
+                            self.capture_screen()
+                            if self.exists_in_cache("img/fixnew5v2.png", similarity=sim):
+                                print(f"[{self.device_id}] [TUT-SKIP] เจอ fixnew5v2.png ที่ {_v2_elapsed:.0f}s - ไป backmisson")
+                                _v2_hit = True
+                                break
+                            # ระหว่างรอ fixnew5v2 - ถ้า fixnew5 หายเองก็ถือว่า clear
+                            if not self.exists_in_cache("img/fixnew5.png", similarity=sim):
+                                print(f"[{self.device_id}] [TUT-SKIP] fixnew5 หายเองระหว่างรอ v2 - ไป backmisson")
+                                _cleared = True
+                                break
+                            sleep(0.8)
+                        break   # ออกจาก outer retry loop
                     _retries += 1
                     print(f"[{self.device_id}] [TUT-SKIP] กด fixnew5.png (retry #{_retries})")
                     try:
@@ -13241,15 +13273,15 @@ class RangerGearBot(threading.Thread):
                         if not self.exists_in_cache("img/fixnew5.png", similarity=sim):
                             break
                         sleep(0.5)
-                if not _cleared:
+                if not (_cleared or _v2_hit):
                     print(f"[{self.device_id}] [TUT-SKIP] fixnew5.png ยังอยู่หลัง retry {_retries} ครั้ง ({_max_wait:.0f}s) - ปล่อย")
                     return
-                # fixnew5 เคลียร์แล้ว -> fall through ไปหา backmisson ต่อ
+                # fixnew5 เคลียร์แล้ว หรือ เจอ v2 -> fall through ไปหา backmisson ต่อ
             else:
                 print(f"[{self.device_id}] [TUT-SKIP] ไม่เจอ fixnew5.png ใน {scan_sec}s - หา backmisson ต่อ")
 
             # 2.2) หา backmisson.png / backmisson1.png สูงสุด tut_backmisson_scan (50s)
-            #       รันทั้ง 2 path: หลัง fixnew5 clear + fixnew5 ไม่เจอ
+            #       รันทั้ง 3 path: fixnew5 clear / fixnew5v2 hit / fixnew5 ไม่เจอ
             #       countdown ทุก 5s ให้ user เห็น
             self._tut_scan_backmisson_or_timeout()
             return
