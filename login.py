@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.1"
+BOT_VERSION = "5.7.2"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13371,24 +13371,28 @@ class RangerGearBot(threading.Thread):
                     self._adb_tap(_fx, _fy)
             except Exception:
                 pass
-        # fixnew5v2 float-scan: เจอ -> tap -> _ps_back_to_mission (กด backmisson จนเจอ backmisson1) -> raise _PSRestart
-        #   mission_loop จะกลับไปหาด่าน 30/100/150 ใหม่
+        # fixnew5v2 float-scan: เจอ -> tap -> _ps_back_to_mission -> raise _PSRestart
+        #   sim >= 0.85 (sim ต่ำ false positive "MAIN STAGE"/"SPECIAL STAGE" ฟอนต์คล้ายกัน)
+        #   cooldown 30s กันทริกเกอร์ซ้ำระหว่าง flow 147->150 ที่ _ps_check_fixstage ถูกเรียกทุก iter
         if self._screen is not None:
             try:
-                _fn5v2 = self._best_match_any(self._screen, "img/fixnew5v2.png", self.NET_SCALES)
-                if _fn5v2 is not None and _fn5v2[0] >= 0.65:
-                    _fs, _fx, _fy, _fsc, _, _ = _fn5v2
-                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 HIT score {_fs:.2f} x{_fsc:.2f} -> tap ({_fx},{_fy}) + back_to_mission + restart")
-                    self._adb_tap(_fx, _fy)
-                    sleep(1.0)
-                    # _ps_back_to_mission: กด backmisson ติดกันจนเจอ backmisson1 (หน้าภารกิจ)
-                    #   กัน infinite loop: ถ้ากด backmisson แล้ว v2 ยังอยู่ จะ raise ซ้ำ ๆ
-                    try:
-                        self._ps_back_to_mission()
-                    except Exception as _e:
-                        print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 back_to_mission error: {_e}")
-                    print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 flow เสร็จ - raise _PSRestart")
-                    raise self._PSRestart()
+                _v2_cd = float(config.get("fixnew5v2_cooldown", 30))
+                _v2_last = getattr(self, "_ps_fixnew5v2_last", 0.0)
+                if time.time() - _v2_last >= _v2_cd:
+                    _v2_sim = float(config.get("fixnew5v2_similarity", 0.85))
+                    _fn5v2 = self._best_match_any(self._screen, "img/fixnew5v2.png", self.NET_SCALES)
+                    if _fn5v2 is not None and _fn5v2[0] >= _v2_sim:
+                        _fs, _fx, _fy, _fsc, _, _ = _fn5v2
+                        print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 HIT score {_fs:.2f} x{_fsc:.2f} (sim>={_v2_sim}) -> tap ({_fx},{_fy}) + back_to_mission + restart")
+                        self._ps_fixnew5v2_last = time.time()
+                        self._adb_tap(_fx, _fy)
+                        sleep(1.0)
+                        try:
+                            self._ps_back_to_mission()
+                        except Exception as _e:
+                            print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 back_to_mission error: {_e}")
+                        print(f"[{self.device_id}] [PLAY-STAGE] fixnew5v2 flow เสร็จ - raise _PSRestart")
+                        raise self._PSRestart()
             except self._PSRestart:
                 raise
             except Exception:
