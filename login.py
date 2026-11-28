@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.3"
+BOT_VERSION = "5.6.4"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11231,6 +11231,7 @@ class RangerGearBot(threading.Thread):
 
             # วนลูปทำ mission จนกว่าจะหา misson2.png ไม่เจอ
             mission_cycle = 1
+            MISSON1_TIMEOUT = float(config.get("misson1_stuck_timeout", 40))
             while True:
                 print(f"[{self.device_id}] Mission cycle {mission_cycle}")
 
@@ -11238,9 +11239,15 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] Looking for misson1.png...")
                 misson1_click_count = 0
                 misson1_ever_found = False
+                misson1_start = time.time()
 
                 while True:
                     try:
+                        # timeout: ค้างใน misson1 loop เกิน MISSON1_TIMEOUT (40s) -> break ไป step ถัดไป
+                        if time.time() - misson1_start > MISSON1_TIMEOUT:
+                            print(f"[{self.device_id}] misson1 ค้างเกิน {MISSON1_TIMEOUT:.0f}s "
+                                  f"(click={misson1_click_count}) - ข้าม ไปทำ step ต่อ")
+                            break
                         self.capture_screen()
                         self.check_floating_popups()  # ⭐ ตรวจสอบ fixnet.png ก่อนเสมอ
 
@@ -13428,26 +13435,42 @@ class RangerGearBot(threading.Thread):
 
     def _ps_back_to_mission(self):
         """flow backmisson แบบจำกัดเวลา: กด backmisson ไปเรื่อย ๆ จนเจอ backmisson1 (หน้าภารกิจ)
-        ไม่เจออะไรเลยติดกัน play_stage_back_idle วิ (default 10) = อยู่หน้าภารกิจอยู่แล้ว -> ไปต่อ"""
+        ไม่เจออะไรเลยติดกัน play_stage_back_idle วิ (default 10) = อยู่หน้าภารกิจอยู่แล้ว -> ไปต่อ
+        กด backmisson เกิน backmisson_stuck_timeout (50s) โดยไม่ถึง backmisson1 -> ลองใหม่ (reset timer + restart loop)"""
         idle = float(config.get("play_stage_back_idle", 10))
-        quiet_since = time.time()
+        stuck_to = float(config.get("backmisson_stuck_timeout", 50))
+        max_restarts = int(config.get("backmisson_stuck_restarts", 2))
+        restarts = 0
         print(f"[{self.device_id}] [PLAY-STAGE] กลับหน้าภารกิจ (backmisson) เพื่อรับของ")
-        while time.time() - quiet_since < idle:
-            self.last_activity_time = time.time()
-            self.capture_screen()
-            if self._ps_cancel_first():
-                quiet_since = time.time()
+        while True:
+            quiet_since = time.time()
+            loop_start = time.time()
+            while time.time() - quiet_since < idle:
+                self.last_activity_time = time.time()
+                if time.time() - loop_start > stuck_to:
+                    break   # hit 50s hard timeout - จัดการนอก inner loop
+                self.capture_screen()
+                if self._ps_cancel_first():
+                    quiet_since = time.time()
+                    continue
+                if self.exists_in_cache("img/event.png"):
+                    self._event_back_spam()
+                    quiet_since = time.time()
+                    continue
+                if self._ps_tap_if("backmisson1", self._ps_back_wait()):
+                    return
+                if self._ps_tap_if("backmisson", self._ps_back_wait()):
+                    quiet_since = time.time()
+                    continue
+                sleep(0.5)
+            if time.time() - loop_start > stuck_to:
+                restarts += 1
+                if restarts > max_restarts:
+                    print(f"[{self.device_id}] [PLAY-STAGE] backmisson ค้าง {max_restarts} ครั้ง - ยอม return")
+                    return
+                print(f"[{self.device_id}] [PLAY-STAGE] backmisson ค้างเกิน {stuck_to:.0f}s - ลองใหม่ #{restarts}/{max_restarts}")
                 continue
-            if self.exists_in_cache("img/event.png"):
-                self._event_back_spam()
-                quiet_since = time.time()
-                continue
-            if self._ps_tap_if("backmisson1", self._ps_back_wait()):
-                return
-            if self._ps_tap_if("backmisson", self._ps_back_wait()):
-                quiet_since = time.time()
-                continue
-            sleep(0.5)
+            return
 
     def _ps_not_myteam(self):
         """กันกด misson1 ตอนค้างหน้า My Team: เจอ myteam -> กด BACK ออกก่อน ; คืน False = ยังไม่พร้อมกด"""
