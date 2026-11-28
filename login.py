@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.2"
+BOT_VERSION = "5.7.3"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13813,17 +13813,15 @@ class RangerGearBot(threading.Thread):
                 # ยังไปไม่ถึง misson3 -> กลับหน้าภารกิจด้วย backmisson ใหม่
                 print(f"[{self.device_id}] [PLAY-STAGE] ยังไม่ถึง misson3 - ทำ backmisson ใหม่")
                 self._ps_back_to_mission()
-                # ยังมีด่านค้าง (เล่นไม่ครบ) -> รัน tutorial-dismiss (new4/new5) แล้วโยน restart
+                # ยังมีด่านค้าง (เล่นไม่ครบ) -> โยน restart ตรงไปหาด่านใหม่
                 # กลับไปหาด่าน 30/100/150 อีกรอบ (cap 3 ครั้ง)
+                # หมายเหตุ: ไม่รัน tutorial-dismiss (new4/new5) เพราะจะกดสุ่มออกจากหน้าภารกิจ
+                #           ทำให้ mission_loop restart แล้วไม่เจอ stage
                 if wanted and done is not None and len(done) < len(wanted):
                     self._ps_claim_restarts = getattr(self, "_ps_claim_restarts", 0) + 1
                     if self._ps_claim_restarts <= 3:
                         _left = [s for s in wanted if s not in done]
-                        print(f"[{self.device_id}] [PLAY-STAGE] ด่านค้าง: {','.join(_left)} - run new4/new5 + หาใหม่ (#{self._ps_claim_restarts}/3)")
-                        try:
-                            self._ps_dismiss_tutorial_then_fixstage()
-                        except Exception as _e:
-                            print(f"[{self.device_id}] [PLAY-STAGE] tutorial-dismiss error: {_e}")
+                        print(f"[{self.device_id}] [PLAY-STAGE] ด่านค้าง: {','.join(_left)} - restart หาใหม่ (#{self._ps_claim_restarts}/3)")
                         raise self._PSRestart()
                     print(f"[{self.device_id}] [PLAY-STAGE] restart ครบ 3 ครั้ง - เลิกหาด่าน เอาเท่าที่เล่นได้")
                 tapped.clear()
