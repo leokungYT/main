@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.6"
+BOT_VERSION = "5.7.7"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14070,8 +14070,46 @@ class RangerGearBot(threading.Thread):
                 idle_since = time.time()
                 continue
 
-            # ไม่เจอด่านที่เหลือติดกัน play_stage_idle_sec -> จบ
+            # ไม่เจอด่านที่เหลือติดกัน play_stage_idle_sec -> ก่อนจบ ลอง fallback:
+            # หา go-stage.bmp ทั้งหมดบนจอ (ลด sim) - เจอ -> กดอันแรก (เล่นด่านที่เห็นก่อน)
+            # ถ้ายังไม่เจออะไร -> จบจริง ๆ
             if time.time() - idle_since >= idle_sec:
+                _go_fb_sim = float(config.get("play_stage_go_fallback_sim", 0.75))
+                _go_fb = self._find_all_in_screen(
+                    self._login_kaiby_img("img/auto-play-stage/go-stage.bmp"), _go_fb_sim)
+                if _go_fb:
+                    _gx, _gy, _gsc = sorted(_go_fb, key=lambda t: t[1])[0]
+                    print(f"[{self.device_id}] [PLAY-STAGE] idle {idle_sec:.0f}s - fallback: "
+                          f"เจอ go-stage {len(_go_fb)} ปุ่ม (sim {_gsc:.2f}) - กดแถวบนสุด ({_gx},{_gy})")
+                    self.tap(_gx, _gy)
+                    sleep(3)
+                    focus_since = None
+                    idle_since = time.time()
+                    # ลองเล่นด่านแรกใน wanted ที่ยังไม่ done (ไม่รู้ว่ากด GO ไหน แต่สมมติด่านแรก)
+                    _s_fb = next((_s for _s in wanted if _s not in done), None)
+                    if _s_fb is not None:
+                        _stage_timeout_fb = float(config.get("play_stage_stage_timeout", 40))
+                        _stage_pos_fb = self._login_kaiby_wait_click(
+                            f"img/auto-play-stage/stage{_s_fb}.png", _stage_timeout_fb, sim)
+                        if _stage_pos_fb is not None:
+                            sleep(1)
+                            print(f"[{self.device_id}] [PLAY-STAGE] fallback - เล่นด่าน {_s_fb}")
+                            if _s_fb == "100" and not getattr(self, "_ps_fix100_done", False):
+                                self._ps_fix100_done = True
+                                self._ps_flow100(sim, "ด่าน 100")
+                            self._ps_buyhelp_battle()
+                            if _s_fb == "30":
+                                _fx_sec = float(config.get("play_stage_fixnext_sec", 10))
+                                if self._login_kaiby_wait_click("img/auto-play-stage/fix-nextstage30.png", _fx_sec, sim):
+                                    sleep(1)
+                                    if self._login_kaiby_wait_click("img/auto-play-stage/fix-nextstage30ok.png", _fx_sec, sim):
+                                        sleep(1)
+                            self._ps_play_stage()
+                            done.add(_s_fb)
+                            self._ps_skip_track = {}
+                            continue
+                    print(f"[{self.device_id}] [PLAY-STAGE] fallback - กด go-stage แล้ว แต่หา stage{_s_fb}.png ไม่เจอ - จบ")
+                    break
                 print(f"[{self.device_id}] [PLAY-STAGE] ไม่เจอด่านที่เหลือ {idle_sec:.0f}s - จบ")
                 break
             sleep(1)
