@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.4"
+BOT_VERSION = "5.7.5"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13997,7 +13997,38 @@ class RangerGearBot(threading.Thread):
                                 continue
                         sleep(0.5)
                 # กดปุ่มด่าน -> next -> buyhelp -> startnew -> ยิงรัว
-                self._login_kaiby_wait_click(f"img/auto-play-stage/stage{s}.png", 0, sim)
+                # ค้างหา stage{s}.png เกิน play_stage_stage_timeout (40s) -> fallback:
+                # scan verify-stage{30/100/150} บนจอ กดอันแรกที่เจอ (เผื่อเด้งกลับมาหน้าเลือกด่าน)
+                # แล้วรอใหม่อีกรอบ - ยังไม่เจออีก -> ข้ามด่านนี้ไปต่อ
+                _stage_timeout = float(config.get("play_stage_stage_timeout", 40))
+                _stage_pos = self._login_kaiby_wait_click(
+                    f"img/auto-play-stage/stage{s}.png", _stage_timeout, sim)
+                if _stage_pos is None:
+                    print(f"[{self.device_id}] [PLAY-STAGE] stage{s}.png ไม่เจอครบ "
+                          f"{_stage_timeout:.0f}s - scan verify-stage fallback")
+                    _ver_sim_fb = float(config.get("play_stage_verify_sim", 0.75))
+                    _vpos_fb = None
+                    for _vs in ("30", "100", "150"):
+                        _vp = self._find_in_screen(
+                            self._login_kaiby_img(f"img/auto-play-stage/verify-stage{_vs}.bmp"),
+                            _ver_sim_fb)
+                        if _vp is not None:
+                            print(f"[{self.device_id}] [PLAY-STAGE] fallback - "
+                                  f"เจอ verify-stage{_vs} - กด ({_vp[0]},{_vp[1]})")
+                            self.tap(*_vp)
+                            _vpos_fb = _vp
+                            break
+                    if _vpos_fb is None:
+                        print(f"[{self.device_id}] [PLAY-STAGE] fallback - "
+                              f"ไม่เจอ verify-stage ใด ๆ บนจอ - ข้ามด่าน {s}")
+                        continue
+                    sleep(2)
+                    _stage_pos = self._login_kaiby_wait_click(
+                        f"img/auto-play-stage/stage{s}.png", _stage_timeout, sim)
+                    if _stage_pos is None:
+                        print(f"[{self.device_id}] [PLAY-STAGE] stage{s}.png "
+                              f"ยังไม่เจอหลัง fallback - ข้ามด่าน {s}")
+                        continue
                 sleep(1)
                 print(f"[{self.device_id}] [PLAY-STAGE] เล่นด่าน {s}")
                 if s == "100" and not getattr(self, "_ps_fix100_done", False):
