@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.9"
+BOT_VERSION = "5.8.0"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -9835,30 +9835,6 @@ class RangerGearBot(threading.Thread):
                     self._popups_clean_gen = gen_at_entry
                     return
 
-        # checkhero1.png float-scan: เจอค้างเกิน checkhero1_stuck_sec (40s) -> กดเฉยๆ (ไม่ restart)
-        # - เจอครั้งแรก = start timer
-        # - หายไประหว่างทาง = reset timer
-        # - ค้างครบ 40s = tap + reset timer (รอให้ค้างใหม่อีก 40s ค่อยกดอีก)
-        if self._screen is not None:
-            try:
-                _ch1_pos = self._find_in_screen("img/checkhero1.png", 0.8)
-                if _ch1_pos is not None:
-                    _ch1_since = getattr(self, "_checkhero1_since", None)
-                    if _ch1_since is None:
-                        self._checkhero1_since = time.time()
-                    else:
-                        _ch1_elapsed = time.time() - _ch1_since
-                        _ch1_limit = float(config.get("checkhero1_stuck_sec", 40))
-                        if _ch1_elapsed >= _ch1_limit:
-                            print(f"[{self.device_id}] [POPUP] checkhero1 ค้างครบ {_ch1_elapsed:.0f}s -> tap ({_ch1_pos[0]},{_ch1_pos[1]}) (fire-and-forget)")
-                            self.tap(_ch1_pos[0], _ch1_pos[1])
-                            self._checkhero1_since = time.time()   # reset นับใหม่
-                else:
-                    if getattr(self, "_checkhero1_since", None) is not None:
-                        self._checkhero1_since = None
-            except Exception:
-                pass
-
         # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png - + trigger host rotator ให้สลับ IP
         if self.exists_in_cache("img/fixnetv2.png", similarity=0.8):
             print(f"[{self.device_id}] [POPUP] fixnetv2.png detected, clicking...")
@@ -13666,27 +13642,18 @@ class RangerGearBot(threading.Thread):
             return False
         return True
 
-    # fallback coords สำหรับ _ps_wait_tap - ถ้าหารูปไม่เจอใน 60s ให้กดพิกัดเลย
-    # จาก screenshot: START button ด่าน 100 (Select a Friend) อยู่กลางล่าง
-    _PS_FALLBACK_COORDS = {
-        "next": (540, 492),      # STAGE 100 Select a Friend -> START
-        "side": (540, 492),      # similar layout
-        "buyhelp": (540, 492),
-        "startnew": (540, 492),
-    }
-
-    def _ps_wait_tap(self, name, loop=True, max_clicks=5, timeout=60):
-        """รอจนเจอรูปแล้วกด - ถ้าไม่เจอใน timeout (60s) กดพิกัด fallback
+    def _ps_wait_tap(self, name, loop=True, max_clicks=5, timeout=None):
+        """รอจนเจอรูปแล้วกด - ถ้าไม่เจอใน timeout (default play_stage_wait_tap_sec=30s)
+        -> raise _PSRestart ให้ mission_loop วนกลับไปหา misson ใหม่ (ไม่ fallback tap พิกัด)
         loop=True = กดซ้ำจนรูปหาย (สูงสุด max_clicks)"""
+        if timeout is None:
+            timeout = float(config.get("play_stage_wait_tap_sec", 30))
         path = f"img/auto-play-stage/{name}.png"
         result = self._login_kaiby_wait_click(path, timeout, 0.8)
         if result is None:
-            # หารูปไม่เจอใน timeout - fallback tap พิกัดที่น่าจะใช่
-            fb = self._PS_FALLBACK_COORDS.get(name)
-            if fb:
-                print(f"[{self.device_id}] [PLAY-STAGE] หา {name}.png ไม่เจอใน {timeout}s - fallback tap {fb}")
-                self.tap(*fb)
-            return
+            print(f"[{self.device_id}] [PLAY-STAGE] หา {name}.png ไม่เจอใน {timeout:.0f}s - "
+                  f"ไปหา misson ใหม่ (raise _PSRestart)")
+            raise self._PSRestart()
         clicks = 1
         while loop and clicks < max_clicks:
             sleep(0.6)
