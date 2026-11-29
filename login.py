@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.5"
+BOT_VERSION = "5.7.6"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -12467,6 +12467,11 @@ class RangerGearBot(threading.Thread):
                                 self.click("img/cancel.png", similarity=0.8)
                                 sleep(0.4)
                                 break
+                            # BACK รัว ๆ อาจกดเกมเด้งออก -> เช็ค pidof ทุกครั้ง
+                            if self._app_is_gone():
+                                print(f"[{self.device_id}] [DIST] เกมเด้งออก (pidof ไม่เจอ LGRGS) หลัง BACK spam - "
+                                      f"restart ตั้งแต่ start แอพ")
+                                raise RestartTimeoutError("DIST: game crashed during BACK spam")
                             if back_press_count >= 30:
                                 print(f"[{self.device_id}] [DIST] BACK spam reached 30 - proceeding to distskip step")
                                 break
@@ -12488,10 +12493,18 @@ class RangerGearBot(threading.Thread):
                         print(f"[{self.device_id}] [DIST] fixbylv1 not found in 3s - skipping to distskip step")
 
                     # 6. distskip -> stagespecal.png -> backdist -> กด ESC
+                    # ระหว่างรอทุก wait loop: เช็ค pidof เกมทุก 5s - ถ้าเกมเด้งออก restart ตั้งแต่ start แอพ
+                    def _dist_app_guard(_tag):
+                        if self._app_is_gone():
+                            print(f"[{self.device_id}] [DIST] เกมเด้งออก (pidof ไม่เจอ LGRGS) ระหว่าง {_tag} - "
+                                  f"restart ตั้งแต่ start แอพ")
+                            raise RestartTimeoutError(f"DIST: game crashed during {_tag}")
+
                     print(f"[{self.device_id}] [DIST] Waiting for distskip.png...")
                     skip_start = time.time()
                     while not self.exists("img/distskip.png", similarity=0.8):
                         if time.time() - skip_start > 60: break
+                        _dist_app_guard("wait distskip")
                         sleep(0.4)
                     self.click("img/distskip.png", similarity=0.8)
                     sleep(0.4)
@@ -12500,6 +12513,7 @@ class RangerGearBot(threading.Thread):
                     spec_start = time.time()
                     while not self.exists("img/stagespecal.png", similarity=0.8):
                         if time.time() - spec_start > 60: break
+                        _dist_app_guard("wait stagespecal")
                         sleep(0.4)
                     self.click("img/stagespecal.png", similarity=0.8)
                     sleep(0.4)
@@ -12509,6 +12523,7 @@ class RangerGearBot(threading.Thread):
                     backdist_wait_start = time.time()
                     while not self.exists("img/backdist.png", similarity=0.8):
                         if time.time() - backdist_wait_start > 60: break
+                        _dist_app_guard("wait backdist")
                         sleep(0.4)
                     # Click until it disappears
                     while True:
@@ -12524,6 +12539,7 @@ class RangerGearBot(threading.Thread):
                     back1_wait_start = time.time()
                     while not self.exists("img/backdist1.png", similarity=0.8):
                         if time.time() - back1_wait_start > 60: break
+                        _dist_app_guard("wait backdist1")
                         sleep(0.4)
                     # Click until it disappears
                     while True:
