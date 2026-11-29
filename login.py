@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.8"
+BOT_VERSION = "5.7.9"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -13441,7 +13441,8 @@ class RangerGearBot(threading.Thread):
                 pass
         # lockstage float-scan: เจอครั้งแรกเริ่มจับเวลา, ค้างครบ play_stage_lockstage_sec -> _PSLockStage
         # หายไป -> reset timer
-        if self._screen is not None:
+        # grace หลัง WIN: ข้าม lockstage check ช่วง _ps_lockstage_grace_until (ให้ รับของ/backmisson ทำงาน)
+        if self._screen is not None and time.time() >= getattr(self, "_ps_lockstage_grace_until", 0):
             try:
                 _lock_hit = False
                 _ls = self._best_match_any(self._screen, "img/lockstage.png", self.NET_SCALES)
@@ -13744,6 +13745,13 @@ class RangerGearBot(threading.Thread):
                 self._cancel_stuck()
                 if self._find_in_screen("img/auto-play-stage/win.png", 0.8) is not None:
                     print(f"[{self.device_id}] [PLAY-STAGE] WIN!")
+                    # หลัง WIN: ปิดการเช็ค lockstage ชั่วคราว - ให้ รับของ + backmisson ทำงานก่อน
+                    # (ไม่งั้น reward screen อาจ match lockstage.png เป็น false positive แล้วตัดก่อน backmisson)
+                    _grace = float(config.get("play_stage_lockstage_win_grace", 90))
+                    self._ps_lockstage_grace_until = time.time() + _grace
+                    self._ps_lockstage_since = None
+                    print(f"[{self.device_id}] [PLAY-STAGE] lockstage check ปิดชั่วคราว {_grace:.0f}s "
+                          f"- ให้ รับของ/backmisson ทำงานก่อน")
                     break
                 sleep(0.5)
         finally:
@@ -13788,6 +13796,7 @@ class RangerGearBot(threading.Thread):
         self._ps_in_flow100 = False   # กันซ้อน: flow100 กำลังทำอยู่ -> float check ข้าม
         self._ps_claim_restarts = 0   # นับครั้งที่ claim โยนกลับไปหาด่านใหม่ (cap 3)
         self._ps_lockstage_since = None   # timer lockstage.png - ค้างครบ 20s -> _PSLockStage
+        self._ps_lockstage_grace_until = 0   # หลัง WIN ปิด lockstage check ชั่วคราว (ให้ รับของ/backmisson ทำงาน)
         try:
             while True:
                 try:
