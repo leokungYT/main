@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.7.7"
+BOT_VERSION = "5.7.8"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10421,9 +10421,10 @@ class RangerGearBot(threading.Thread):
         return results
 
     def run_fixbylv_sequence(self):
-        """[FIXBYLV] วนกดตัวที่เจอ (fixbylv1 ถึง fixbylv9) จนกว่าจะไม่เจอ
-        กันกดซ้ำ: รูปเดิมกดได้สูงสุด 3 ครั้ง ครบแล้วข้ามรูปนั้นเลย (เช่นปุ่ม SKIP ที่อยู่บนจอตลอด)"""
-        print(f"[{self.device_id}] [FIXBYLV] Clicking fixbylv1-9 until gone (max 3 clicks each)...")
+        """[FIXBYLV] วนกดตัวที่เจอ (fixbylv1-5, 7-9) จนกว่าจะไม่เจอ
+        - ตัดข้าม fixbylv6 (เป็นปุ่ม OK กดแล้วออกจาก flow ทันที)
+        - กันกดซ้ำ: รูปเดิมกดได้สูงสุด 3 ครั้ง ครบแล้วข้ามรูปนั้นเลย (เช่นปุ่ม SKIP ที่อยู่บนจอตลอด)"""
+        print(f"[{self.device_id}] [FIXBYLV] Clicking fixbylv1-5,7-9 until gone (max 3 clicks each; skip 6)...")
         fixbylv_start = time.time()
         fixbylv_click_counts = {}
         while True:
@@ -10433,7 +10434,7 @@ class RangerGearBot(threading.Thread):
             self.capture_screen()
             if self.check_error_images() == "icon": self.open_app()
             clicked_any = False
-            for i in range(1, 10):
+            for i in (1, 2, 3, 4, 5, 7, 8, 9):
                 if fixbylv_click_counts.get(i, 0) >= 3:
                     continue  # กดครบ 3 ครั้งแล้ว ข้ามรูปนี้
                 fixbylv_img = f"img/fixbylv{i}.bmp"
