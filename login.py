@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.4"
+BOT_VERSION = "5.8.5"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14352,56 +14352,54 @@ class RangerGearBot(threading.Thread):
 
     def _login_kaiby_sos_sequence(self, tag="[SOS]"):
         """SOS popup flow: login-sos1->sos2->sos3 -> ESC-until-cancel -> login-sos4 -> new5 -> ESC-until-cancel
-        เรียกจาก _login_kaiby_flow (ไอเทมที่ 3) และจาก check_floating_popups (float-scan)"""
+        เรียกจาก _login_kaiby_flow (ไอเทมที่ 3) และจาก check_floating_popups (float-scan)
+
+        แต่ละ step มี timeout login_kaiby_sos_step_sec (default 15s) - ไม่เจอ -> ไม่ค้าง
+        ไม่เจอ sos2/3/4/new5 -> ข้ามไป ESC-until-cancel (เพื่อออกจาก popup ไม่ว่าจะอยู่ state ไหน)"""
         base = "img/login-kaiby"
-        step_timeout = float(config.get("login_kaiby_step_timeout", 0))
+        step_timeout = float(config.get("login_kaiby_sos_step_sec", 15))
         _max_esc = int(config.get("login_kaiby_sos_max_esc", 40))
         _esc_wait = float(config.get("event_back_wait", 0.8))
-        print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid")
-        self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
-        sleep(1)
-        if not self._login_kaiby_wait_click(f"{base}/login-raid/login-sos2.bmp", step_timeout):
-            return
-        sleep(1)
-        if not self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", step_timeout):
-            return
-        sleep(1)
-        print(f"[{self.device_id}] {tag} หลัง sos3 - รัว ESC จนเจอ cancel")
-        _n = 0
-        while _n < _max_esc:
-            self.last_activity_time = time.time()
-            try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
-            except Exception: pass
-            _n += 1
-            sleep(_esc_wait)
-            self.capture_screen()
-            if self.exists_in_cache("img/cancel.png", similarity=0.8):
-                print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
-                try: self.click("img/cancel.png", similarity=0.8)
+
+        def _esc_until_cancel(label):
+            print(f"[{self.device_id}] {tag} {label} - รัว ESC จนเจอ cancel")
+            _n = 0
+            while _n < _max_esc:
+                self.last_activity_time = time.time()
+                try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
                 except Exception: pass
-                sleep(1)
-                break
-        if not self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", step_timeout):
-            return
+                _n += 1
+                sleep(_esc_wait)
+                self.capture_screen()
+                if self.exists_in_cache("img/cancel.png", similarity=0.8):
+                    print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    try: self.click("img/cancel.png", similarity=0.8)
+                    except Exception: pass
+                    sleep(1)
+                    return
+
+        print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step timeout {step_timeout:.0f}s)")
+        _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
+        print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
-        if not self._login_kaiby_wait_click("img/new5.png", step_timeout):
-            return
-        sleep(1)
-        print(f"[{self.device_id}] {tag} หลัง new5 - รัว ESC จนเจอ cancel")
-        _n = 0
-        while _n < _max_esc:
-            self.last_activity_time = time.time()
-            try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
-            except Exception: pass
-            _n += 1
-            sleep(_esc_wait)
-            self.capture_screen()
-            if self.exists_in_cache("img/cancel.png", similarity=0.8):
-                print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
-                try: self.click("img/cancel.png", similarity=0.8)
-                except Exception: pass
-                sleep(1)
-                break
+        _p2 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos2.bmp", step_timeout)
+        print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
+        if _p2:
+            sleep(1)
+            _p3 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", step_timeout)
+            print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
+            sleep(1)
+        _esc_until_cancel("หลัง sos3 (หรือไม่เจอ sos2/sos3)")
+        _p4 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", step_timeout)
+        print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+        if _p4:
+            sleep(1)
+            _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+            print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+            sleep(1)
+            _esc_until_cancel("หลัง new5")
+        else:
+            print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {step_timeout:.0f}s - จบ SOS flow")
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
