@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.1"
+BOT_VERSION = "5.9.2"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14377,35 +14377,25 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            # sos3 รอได้นาน - หลัง sos2 เจอจอ story 'Space Station in crisis' + 'TOUCH SCREEN' คั่น
-            # ต้องแตะกลางจอเรื่อย ๆ ให้จอเล่น story เลื่อนไปเอง sos3 ถึงจะโผล่ - nudge ทุก login_kaiby_nudge_sec (8s)
-            _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))   # กลางจอล่างตรง 'TOUCH SCREEN'
-            _p3 = self._login_kaiby_wait_click(
-                f"{base}/login-raid/login-sos3.bmp", sos3_timeout,
+            # หลัง sos2: ไม่หา sos3 - รัว ESC จนเจอ cancel เลย
+            _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
+            _esc_until_cancel("หลัง sos2")
+            # sos4 ยังมี story 'TOUCH SCREEN' คั่น - nudge กลางจอล่างทุก 8s
+            _p4 = self._login_kaiby_wait_click(
+                f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
                 nudge=_nudge_xy)
-            print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
-            if _p3:
+            print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+            if _p4:
                 sleep(1)
-                # ยิง ESC-until-cancel เฉพาะเมื่อ sos3 tap สำเร็จ - ไม่สุ่ม ESC ตอน sos3 หลุด
-                _esc_until_cancel("หลัง sos3")
-                # sos4 เจอ story 'TOUCH SCREEN' คั่นเหมือน sos3 - nudge กลางจอล่าง
-                _p4 = self._login_kaiby_wait_click(
-                    f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
-                    nudge=_nudge_xy)
-                print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-                if _p4:
+                _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+                print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+                if _pn:
                     sleep(1)
-                    _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-                    print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-                    if _pn:
-                        sleep(1)
-                        _esc_until_cancel("หลัง new5")
-                    else:
-                        print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                    _esc_until_cancel("หลัง new5")
                 else:
-                    print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+                    print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
             else:
-                print(f"[{self.device_id}] {tag} sos3 wait returned None - จบ SOS flow (ไม่ ESC)")
+                print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
         else:
             print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
 
