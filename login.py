@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.0"
+BOT_VERSION = "5.8.1"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8535,9 +8535,10 @@ class RangerGearBot(threading.Thread):
                         self._fixid_bad_file = False
                         try:
                             status = self.main_login(injected_file)
-                        except WGNotUpError:
+                        except WGNotUpError as _wg_e:
                             status = "wg_retry"
-                            print(f"[{self.device_id}] VPN ไม่ขึ้น - คืนไฟล์กลับคิว (ไม่ส่ง login-failed)")
+                            _reason = str(_wg_e) or "VPN ไม่ขึ้น"
+                            print(f"[{self.device_id}] คืนไฟล์กลับคิว (ไม่ส่ง login-failed): {_reason}")
                             self.clear_and_restart()
                         except RestartTimeoutError:
                             status = "timeout"
@@ -9607,7 +9608,19 @@ class RangerGearBot(threading.Thread):
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        return os.path.basename(path)
+        # fixnet1/fixnet overclick guard: ถ้ากดเกิน fixnet1_restart_after (default 7) ครั้งในไอดีนี้
+        # -> คืนไฟล์กลับคิว + clear_and_restart (ปิดแอพ+เปิดใหม่+ล้าง state) ไม่ส่ง login-failed
+        _bn = os.path.basename(path)
+        if _bn in ("fixnet1.png", "fixnet.png"):
+            self._fixnet1_total = getattr(self, "_fixnet1_total", 0) + 1
+            _lim = int(config.get("fixnet1_restart_after", 7) or 7)
+            if self._fixnet1_total >= _lim:
+                _n = self._fixnet1_total
+                self._fixnet1_total = 0
+                print(f"[{self.device_id}] [NET] {_bn} กด {_n} ครั้งในไอดีนี้ (>= {_lim}) "
+                      f"- คืนไฟล์กลับคิว + restart แอพ")
+                raise WGNotUpError(f"{_bn} clicked {_n} times - net stuck, retry fresh")
+        return _bn
 
     def _popup_monitor_loop(self):
         """Background thread to monitor fixnetv3.png - reuses main thread's screen to save CPU"""
@@ -11200,7 +11213,8 @@ class RangerGearBot(threading.Thread):
         # 4) restart counters เริ่มที่ 0 (ไม่ใช่ None - ถ้าโค้ดอ่าน int จะ error)
         for attr in ("_event_back_total", "_dist_back_total", "_backmisson_streak",
                      "_misson_tap_count", "_watch_loop_count", "_login_idle_loops",
-                     "_ps_claim_restarts", "_misson1_streak", "_popups_clean_gen"):
+                     "_ps_claim_restarts", "_misson1_streak", "_popups_clean_gen",
+                     "_fixnet1_total"):
             try:
                 setattr(self, attr, 0)
             except Exception:
