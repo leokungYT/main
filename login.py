@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.7"
+BOT_VERSION = "5.8.8"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -9608,19 +9608,7 @@ class RangerGearBot(threading.Thread):
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        # fixnet1/fixnet overclick guard: ถ้ากดเกิน fixnet1_restart_after (default 7) ครั้งในไอดีนี้
-        # -> คืนไฟล์กลับคิว + clear_and_restart (ปิดแอพ+เปิดใหม่+ล้าง state) ไม่ส่ง login-failed
-        _bn = os.path.basename(path)
-        if _bn in ("fixnet1.png", "fixnet.png"):
-            self._fixnet1_total = getattr(self, "_fixnet1_total", 0) + 1
-            _lim = int(config.get("fixnet1_restart_after", 7) or 7)
-            if self._fixnet1_total >= _lim:
-                _n = self._fixnet1_total
-                self._fixnet1_total = 0
-                print(f"[{self.device_id}] [NET] {_bn} กด {_n} ครั้งในไอดีนี้ (>= {_lim}) "
-                      f"- คืนไฟล์กลับคิว + restart แอพ")
-                raise WGNotUpError(f"{_bn} clicked {_n} times - net stuck, retry fresh")
-        return _bn
+        return os.path.basename(path)
 
     def _popup_monitor_loop(self):
         """Background thread to monitor fixnetv3.png - reuses main thread's screen to save CPU"""
@@ -11225,8 +11213,7 @@ class RangerGearBot(threading.Thread):
         # 4) restart counters เริ่มที่ 0 (ไม่ใช่ None - ถ้าโค้ดอ่าน int จะ error)
         for attr in ("_event_back_total", "_dist_back_total", "_backmisson_streak",
                      "_misson_tap_count", "_watch_loop_count", "_login_idle_loops",
-                     "_ps_claim_restarts", "_misson1_streak", "_popups_clean_gen",
-                     "_fixnet1_total"):
+                     "_ps_claim_restarts", "_misson1_streak", "_popups_clean_gen"):
             try:
                 setattr(self, attr, 0)
             except Exception:
@@ -12105,21 +12092,7 @@ class RangerGearBot(threading.Thread):
             else:
                 self._fixokk_start_time = None
 
-            # === alert2.png Persistence Check (รอค้างครบ 8 วิ ให้ clear app แล้วเปิดใหม่) ===
-            if self.exists_in_cache("img/alert2.png", similarity=0.8):
-                if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
-                    self._alert2_start_time = time.time()
-                    print(f"[{self.device_id}] Detected alert2.png... waiting {config.get('alert2_timeout_sec', 15)}s to clear app")
-                elif time.time() - self._alert2_start_time >= float(config.get("alert2_timeout_sec", 15)):
-                    print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
-                    self._wg_strike("LINE GAME ค้าง")
-                    self.clear_and_restart()
-                    self.open_app()
-                    self._alert2_start_time = None
-                    sleep(3)
-                    continue
-            else:
-                self._alert2_start_time = None
+            # === alert2.png: รอไปเลย ไม่มี timeout / ไม่ clear / ไม่ force-stop ===
 
 
             # === fixid1.png → failed ทันที ===
