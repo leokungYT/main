@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.3"
+BOT_VERSION = "5.8.4"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -9912,8 +9912,10 @@ class RangerGearBot(threading.Thread):
 
         # login-sos1 (SOS popup "Wait! An SOS signal..."): เจอทุกที่กดทันที แล้วรัน sequence
         # (login-sos2/sos3/ESC/sos4/new5/ESC) - popup อาจเด้งนอก _login_kaiby_flow
-        if self.exists_in_cache(self._login_kaiby_img("img/login-kaiby/login-raid/login-sos1.bmp"), similarity=0.8):
-            print(f"[{self.device_id}] [POPUP] login-sos1 detected - running SOS sequence...")
+        # sim 0.7 (เดิม 0.8) - template เล็ก 56x22 กันตัวหนังสือซ้อนป๊อปอัพอื่นทำ false negative
+        _sos_sim = float(config.get("login_kaiby_sos_sim", 0.7))
+        if self.exists_in_cache(self._login_kaiby_img("img/login-kaiby/login-raid/login-sos1.bmp"), similarity=_sos_sim):
+            print(f"[{self.device_id}] [POPUP] login-sos1 detected (sim>={_sos_sim}) - running SOS sequence...")
             try:
                 self._login_kaiby_sos_sequence(tag="[POPUP-SOS]")
             except Exception as _e:
