@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.3"
+BOT_VERSION = "5.9.4"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14337,6 +14337,38 @@ class RangerGearBot(threading.Thread):
             sleep(0.5)
         print(f"[{self.device_id}] [LOGIN-KAIBY] ไม่เจอ wheel/raid-boss/login-raid {idle_sec:.0f}s - ทำงานตาม config ต่อ")
 
+    def _multi_scale_wait_click(self, path, timeout, sim, nudge=None, tag="[SCAN]"):
+        """รอจนเจอรูปที่สเกลไหนก็ได้ (NET_SCALES) แล้วแตะกลางกรอบ - คืน (x,y) หรือ None
+        timeout <= 0 = รอตลอดกาล. nudge=(x,y) = แตะพิกัดนี้ทุก login_kaiby_nudge_sec (8s) ที่ยังไม่เจอ
+        ใช้ _best_match_any ที่ same scaler ของ NET popup - ทนรูปเพี้ยน + เครื่องสเกลต่าง"""
+        start = time.time()
+        _nudge_every = float(config.get("login_kaiby_nudge_sec", 8))
+        next_nudge = start + _nudge_every
+        next_log = start + 30
+        while timeout <= 0 or time.time() < start + timeout:
+            self.last_activity_time = time.time()
+            self.capture_screen()
+            if self._screen is not None:
+                _b = self._best_match_any(self._screen, path, self.NET_SCALES)
+                if _b is not None:
+                    _score, _cx, _cy, _sc = _b[0], _b[1], _b[2], _b[3]
+                    if _score >= sim:
+                        print(f"[{self.device_id}] {tag} เจอ {os.path.basename(path)} "
+                              f"(score {_score:.2f}, x{_sc:.2f}) -> tap ({_cx},{_cy})")
+                        self.tap(_cx, _cy)
+                        return (_cx, _cy)
+            if nudge and time.time() >= next_nudge:
+                print(f"[{self.device_id}] {tag} ยังไม่เจอ {os.path.basename(path)} - nudge tap {nudge}")
+                try: self.tap(*nudge)
+                except Exception: pass
+                next_nudge = time.time() + _nudge_every
+            if time.time() >= next_log:
+                print(f"[{self.device_id}] {tag} ยังรอ {os.path.basename(path)} ({time.time() - start:.0f}s)")
+                next_log += 30
+            sleep(0.5)
+        print(f"[{self.device_id}] {tag} หมดเวลา {timeout:.0f}s ไม่เจอ {os.path.basename(path)}")
+        return None
+
     def _login_kaiby_sos_sequence(self, tag="[SOS]"):
         """SOS popup flow: sos1 -> sos2 -> sos3 (รอนาน, story screen ก่อน) -> ESC-until-cancel
         -> sos4 -> new5 -> ESC-until-cancel
@@ -14377,25 +14409,37 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            # หลัง sos2: ไม่หา sos3 - รัว ESC จนเจอ cancel เลย
+            # sos3 รอได้นาน - story 'Space Station in crisis' + 'TOUCH SCREEN' คั่น
+            # nudge กลางจอล่างทุก 8s ให้ story เลื่อน sos3 ค่อยโผล่
+            # multi-scale match (NET_SCALES) + sim ต่ำ (0.6) - template 207x26 เป็นแบนเนอร์ text
+            # เครื่องสเกลต่างกัน + anti-alias ทำ match ยาก ต้องกวาดสเกล
             _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-            _esc_until_cancel("หลัง sos2")
-            # sos4 ยังมี story 'TOUCH SCREEN' คั่น - nudge กลางจอล่างทุก 8s
-            _p4 = self._login_kaiby_wait_click(
-                f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
-                nudge=_nudge_xy)
-            print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-            if _p4:
+            _sos3_sim = float(config.get("login_kaiby_sos3_sim", 0.6))
+            _sos3_path = self._login_kaiby_img(f"{base}/login-raid/login-sos3.bmp")
+            _p3 = self._multi_scale_wait_click(
+                _sos3_path, sos3_timeout, _sos3_sim,
+                nudge=_nudge_xy, tag=f"{tag} sos3-multiscale")
+            print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
+            if _p3:
                 sleep(1)
-                _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-                print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-                if _pn:
+                _esc_until_cancel("หลัง sos3")
+                _p4 = self._login_kaiby_wait_click(
+                    f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
+                    nudge=_nudge_xy)
+                print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+                if _p4:
                     sleep(1)
-                    _esc_until_cancel("หลัง new5")
+                    _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+                    print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+                    if _pn:
+                        sleep(1)
+                        _esc_until_cancel("หลัง new5")
+                    else:
+                        print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
                 else:
-                    print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                    print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
             else:
-                print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+                print(f"[{self.device_id}] {tag} sos3 wait returned None - จบ SOS flow (ไม่ ESC)")
         else:
             print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
 
