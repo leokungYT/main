@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.9"
+BOT_VERSION = "5.9.0"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14347,7 +14347,7 @@ class RangerGearBot(threading.Thread):
         sos1/2/4/new5 รอ login_kaiby_sos_step_sec (default 15s)"""
         base = "img/login-kaiby"
         step_timeout = float(config.get("login_kaiby_sos_step_sec", 15))
-        sos3_timeout = float(config.get("login_kaiby_sos3_sec", 60))
+        sos3_timeout = float(config.get("login_kaiby_sos3_sec", 0))   # 0 = รอจนเจอ ไม่มี timeout
         sos4_timeout = float(config.get("login_kaiby_sos4_sec", 60))
         _max_esc = int(config.get("login_kaiby_sos_max_esc", 40))
         _esc_wait = float(config.get("event_back_wait", 0.8))
@@ -14398,7 +14398,7 @@ class RangerGearBot(threading.Thread):
                 else:
                     print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
             else:
-                print(f"[{self.device_id}] {tag} ไม่เจอ sos3 ใน {sos3_timeout:.0f}s - ยอมแพ้ (ไม่ ESC กัน sุ่มปิดจออื่น)")
+                print(f"[{self.device_id}] {tag} sos3 wait returned None - จบ SOS flow (ไม่ ESC)")
         else:
             print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
 
