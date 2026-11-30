@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.1"
+BOT_VERSION = "5.8.2"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14328,8 +14328,59 @@ class RangerGearBot(threading.Thread):
                 deadline = time.time() + idle_sec
                 continue
 
+            # 3) login-raid (SOS): login-sos1 -> sos2 -> sos3 -> รัว ESC จนเจอ cancel
+            #    -> login-sos4 -> new5 -> รัว ESC จนเจอ cancel
+            if self.exists_in_cache(self._login_kaiby_img(f"{base}/login-raid/login-sos1.bmp"), similarity=0.8):
+                print(f"[{self.device_id}] [LOGIN-KAIBY] เจอ login-sos1 - เริ่มทำ login-raid")
+                _max_esc = int(config.get("login_kaiby_sos_max_esc", 40))
+                _esc_wait = float(config.get("event_back_wait", 0.8))
+                self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
+                sleep(1)
+                if self._login_kaiby_wait_click(f"{base}/login-raid/login-sos2.bmp", step_timeout):
+                    sleep(1)
+                    if self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", step_timeout):
+                        sleep(1)
+                        # รัว ESC จนเจอ cancel -> กด cancel แล้วหยุด
+                        print(f"[{self.device_id}] [LOGIN-KAIBY] หลัง sos3 - รัว ESC จนเจอ cancel")
+                        _n = 0
+                        while _n < _max_esc:
+                            self.last_activity_time = time.time()
+                            try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
+                            except Exception: pass
+                            _n += 1
+                            sleep(_esc_wait)
+                            self.capture_screen()
+                            if self.exists_in_cache("img/cancel.png", similarity=0.8):
+                                print(f"[{self.device_id}] [LOGIN-KAIBY] ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                                try: self.click("img/cancel.png", similarity=0.8)
+                                except Exception: pass
+                                sleep(1)
+                                break
+                        # login-sos4 -> new5 -> รัว ESC จนเจอ cancel
+                        if self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", step_timeout):
+                            sleep(1)
+                            if self._login_kaiby_wait_click("img/new5.png", step_timeout):
+                                sleep(1)
+                                print(f"[{self.device_id}] [LOGIN-KAIBY] หลัง new5 - รัว ESC จนเจอ cancel")
+                                _n = 0
+                                while _n < _max_esc:
+                                    self.last_activity_time = time.time()
+                                    try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
+                                    except Exception: pass
+                                    _n += 1
+                                    sleep(_esc_wait)
+                                    self.capture_screen()
+                                    if self.exists_in_cache("img/cancel.png", similarity=0.8):
+                                        print(f"[{self.device_id}] [LOGIN-KAIBY] ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                                        try: self.click("img/cancel.png", similarity=0.8)
+                                        except Exception: pass
+                                        sleep(1)
+                                        break
+                deadline = time.time() + idle_sec
+                continue
+
             sleep(0.5)
-        print(f"[{self.device_id}] [LOGIN-KAIBY] ไม่เจอ wheel/raid-boss {idle_sec:.0f}s - ทำงานตาม config ต่อ")
+        print(f"[{self.device_id}] [LOGIN-KAIBY] ไม่เจอ wheel/raid-boss/login-raid {idle_sec:.0f}s - ทำงานตาม config ต่อ")
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
