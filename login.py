@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.6"
+BOT_VERSION = "5.8.7"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14351,13 +14351,17 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] [LOGIN-KAIBY] ไม่เจอ wheel/raid-boss/login-raid {idle_sec:.0f}s - ทำงานตาม config ต่อ")
 
     def _login_kaiby_sos_sequence(self, tag="[SOS]"):
-        """SOS popup flow: login-sos1->sos2->sos3 -> ESC-until-cancel -> login-sos4 -> new5 -> ESC-until-cancel
-        เรียกจาก _login_kaiby_flow (ไอเทมที่ 3) และจาก check_floating_popups (float-scan)
+        """SOS popup flow: sos1 -> sos2 -> sos3 (รอนาน, story screen ก่อน) -> ESC-until-cancel
+        -> sos4 -> new5 -> ESC-until-cancel
 
-        แต่ละ step มี timeout login_kaiby_sos_step_sec (default 15s) - ไม่เจอ -> ไม่ค้าง
-        ไม่เจอ sos2/3/4/new5 -> ข้ามไป ESC-until-cancel (เพื่อออกจาก popup ไม่ว่าจะอยู่ state ไหน)"""
+        gate: ESC-until-cancel ยิงได้เฉพาะ step ก่อนหน้า tap สำเร็จ (ไม่เจอ sos3 -> ไม่ ESC
+        กัน ESC ไปสุ่มปิดจออื่น)
+        sos3 รอ login_kaiby_sos3_sec (default 60s) - หลัง sos2 มี story screen 'To save the Space Station...' คั่น
+        sos1/2/4/new5 รอ login_kaiby_sos_step_sec (default 15s)"""
         base = "img/login-kaiby"
         step_timeout = float(config.get("login_kaiby_sos_step_sec", 15))
+        sos3_timeout = float(config.get("login_kaiby_sos3_sec", 60))
+        sos4_timeout = float(config.get("login_kaiby_sos4_sec", 60))
         _max_esc = int(config.get("login_kaiby_sos_max_esc", 40))
         _esc_wait = float(config.get("event_back_wait", 0.8))
 
@@ -14378,7 +14382,7 @@ class RangerGearBot(threading.Thread):
                     sleep(1)
                     return
 
-        print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step timeout {step_timeout:.0f}s)")
+        print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
         _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
         print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
@@ -14386,20 +14390,30 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            _p3 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", step_timeout)
+            # sos3 รอได้นาน - หลัง sos2 เจอจอ story 'Space Station in crisis' คั่นก่อน sos3 โผล่
+            _p3 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", sos3_timeout)
             print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
-            sleep(1)
-        _esc_until_cancel("หลัง sos3 (หรือไม่เจอ sos2/sos3)")
-        _p4 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", step_timeout)
-        print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-        if _p4:
-            sleep(1)
-            _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-            print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-            sleep(1)
-            _esc_until_cancel("หลัง new5")
+            if _p3:
+                sleep(1)
+                # ยิง ESC-until-cancel เฉพาะเมื่อ sos3 tap สำเร็จ - ไม่สุ่ม ESC ตอน sos3 หลุด
+                _esc_until_cancel("หลัง sos3")
+                _p4 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", sos4_timeout)
+                print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+                if _p4:
+                    sleep(1)
+                    _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+                    print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+                    if _pn:
+                        sleep(1)
+                        _esc_until_cancel("หลัง new5")
+                    else:
+                        print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                else:
+                    print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+            else:
+                print(f"[{self.device_id}] {tag} ไม่เจอ sos3 ใน {sos3_timeout:.0f}s - ยอมแพ้ (ไม่ ESC กัน sุ่มปิดจออื่น)")
         else:
-            print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {step_timeout:.0f}s - จบ SOS flow")
+            print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
