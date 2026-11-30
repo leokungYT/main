@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.8.8"
+BOT_VERSION = "5.8.9"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -12092,7 +12092,21 @@ class RangerGearBot(threading.Thread):
             else:
                 self._fixokk_start_time = None
 
-            # === alert2.png: รอไปเลย ไม่มี timeout / ไม่ clear / ไม่ force-stop ===
+            # === alert2.png Persistence Check (รอค้างครบ 8 วิ ให้ clear app แล้วเปิดใหม่) ===
+            if self.exists_in_cache("img/alert2.png", similarity=0.8):
+                if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
+                    self._alert2_start_time = time.time()
+                    print(f"[{self.device_id}] Detected alert2.png... waiting {config.get('alert2_timeout_sec', 15)}s to clear app")
+                elif time.time() - self._alert2_start_time >= float(config.get("alert2_timeout_sec", 15)):
+                    print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
+                    self._wg_strike("LINE GAME ค้าง")
+                    self.clear_and_restart()
+                    self.open_app()
+                    self._alert2_start_time = None
+                    sleep(3)
+                    continue
+            else:
+                self._alert2_start_time = None
 
 
             # === fixid1.png → failed ทันที ===
