@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.0"
+BOT_VERSION = "5.9.1"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14377,14 +14377,21 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            # sos3 รอได้นาน - หลัง sos2 เจอจอ story 'Space Station in crisis' คั่นก่อน sos3 โผล่
-            _p3 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos3.bmp", sos3_timeout)
+            # sos3 รอได้นาน - หลัง sos2 เจอจอ story 'Space Station in crisis' + 'TOUCH SCREEN' คั่น
+            # ต้องแตะกลางจอเรื่อย ๆ ให้จอเล่น story เลื่อนไปเอง sos3 ถึงจะโผล่ - nudge ทุก login_kaiby_nudge_sec (8s)
+            _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))   # กลางจอล่างตรง 'TOUCH SCREEN'
+            _p3 = self._login_kaiby_wait_click(
+                f"{base}/login-raid/login-sos3.bmp", sos3_timeout,
+                nudge=_nudge_xy)
             print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
             if _p3:
                 sleep(1)
                 # ยิง ESC-until-cancel เฉพาะเมื่อ sos3 tap สำเร็จ - ไม่สุ่ม ESC ตอน sos3 หลุด
                 _esc_until_cancel("หลัง sos3")
-                _p4 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos4.bmp", sos4_timeout)
+                # sos4 เจอ story 'TOUCH SCREEN' คั่นเหมือน sos3 - nudge กลางจอล่าง
+                _p4 = self._login_kaiby_wait_click(
+                    f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
+                    nudge=_nudge_xy)
                 print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
                 if _p4:
                     sleep(1)
