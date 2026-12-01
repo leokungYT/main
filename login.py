@@ -14412,23 +14412,17 @@ class RangerGearBot(threading.Thread):
             # (ไม่รอ fixstage1 เพราะหน้า SOS story ไม่โผล่ fixstage1)
             _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
             _esc_wait2 = float(config.get("event_back_wait", 0.8))
-            print(f"[{self.device_id}] {tag} หลัง sos2 - รัว ESC + tap nudge จนเจอ cancel")
-            _n = 0
-            while True:
+            _sos2_esc_rounds = int(config.get("login_kaiby_sos2_esc_rounds", 2))
+            print(f"[{self.device_id}] {tag} หลัง sos2 - ยิง ESC {_sos2_esc_rounds} รอบ")
+            for _n in range(1, _sos2_esc_rounds + 1):
                 self.last_activity_time = time.time()
                 self.adb_shell("input keyevent KEYCODE_ESCAPE")
-                try: self.tap(*_nudge_xy)
-                except Exception: pass
-                _n += 1
                 sleep(_esc_wait2)
                 self.capture_screen()
                 if self.exists_in_cache("img/cancel.png"):
                     print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
                     self.click("img/cancel.png")
                     sleep(1)
-                    break
-                if _n >= _max_esc:
-                    print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
                     break
             _p4 = self._login_kaiby_wait_click(
                 f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
