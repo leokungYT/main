@@ -8894,6 +8894,8 @@ class RangerGearBot(threading.Thread):
 
     def handle_no_kaiby(self, file_path):
         """ไม่เจอ verify-kaiby ก่อนเริ่ม misson -> ส่งออก no-kaiby/ ชื่อเดิม"""
+        if self._requeue_if_ruby_unavailable(file_path):
+            return
         dst_dir = "no-kaiby"
         os.makedirs(dst_dir, exist_ok=True)
         dst = os.path.join(dst_dir, os.path.basename(file_path))
@@ -8905,9 +8907,9 @@ class RangerGearBot(threading.Thread):
 
     def handle_success(self, file_path):
         # ใช้ snapshot ที่เก็บไว้ก่อน clear_and_restart (app ตายแล้ว - re-check ไม่ได้)
-        if not getattr(self, "_ruby_ticket", None):
+        if not self._ruby_ticket_has_values():
             _pend = getattr(self, "_pending_ruby_ticket", None)
-            if _pend:
+            if _pend and any(value is not None for value in _pend):
                 self._ruby_ticket = _pend
                 self._pending_ruby_ticket = None
         if getattr(self, "_account_level", None) is None:
@@ -8918,25 +8920,8 @@ class RangerGearBot(threading.Thread):
 
         # ถ้าเปิด check_ruby_ticket แต่อ่านไม่ได้ (gacha ไม่ขึ้น/เน็ตหลุด) -> ไม่ส่ง login-success
         # ย้ายกลับ input-id ให้วนมาเจอใหม่ (ไฟล์ใน login-success ต้องมี ruby[x]+ticket[y] tag เสมอ)
-        if config.get("check_ruby_ticket", 0) and not getattr(self, "_ruby_ticket", None):
-            # กัน requeue วน infinite - นับครั้งไว้ใน filename (requeue3 = 3 รอบ)
-            _base = os.path.basename(file_path)
-            _m = re.search(r'\+requeue(\d+)\+', _base)
-            _cnt = int(_m.group(1)) + 1 if _m else 1
-            _max_requeue = int(config.get("ruby_requeue_max", 3))
-            if _cnt > _max_requeue:
-                print(f"[{self.device_id}] [RUBY-REQUEUE] ครบ {_max_requeue} รอบแล้วยังอ่าน ruby ไม่ได้ - ปล่อยเข้า login-success ไม่มี tag")
-            else:
-                try:
-                    _new_base = re.sub(r'\+requeue\d+\+', '+', _base)
-                    _new_base = f"requeue{_cnt}+{_new_base}"
-                    _dst = os.path.join("input-id", _new_base)
-                    os.makedirs("input-id", exist_ok=True)
-                    shutil.move(file_path, _dst)
-                    print(f"[{self.device_id}] [RUBY-REQUEUE] อ่าน ruby/ticket ไม่ได้ (รอบ {_cnt}/{_max_requeue}) - ย้ายกลับ {_dst}")
-                    return
-                except Exception as _e:
-                    print(f"[{self.device_id}] [RUBY-REQUEUE] move error: {_e} - ปล่อยเข้า login-success")
+        if self._requeue_if_ruby_unavailable(file_path):
+            return
         # เล่นด่าน 30/100/150 (play30/100/150) จบในรอบนี้ -> ส่งออก play-stage30-100-150/ ชื่อเดิม
         if getattr(self, "_play_stage_done", False):
             self._play_stage_done = False      # ใช้ครั้งเดียวต่อไฟล์
@@ -8975,13 +8960,43 @@ class RangerGearBot(threading.Thread):
 
     def _ensure_ruby_ticket(self):
         """เปิด check_ruby_ticket แต่ไอดีนี้ยังไม่ได้อ่าน -> อ่านตอนนี้ (ใช้ก่อนส่งไฟล์ออกกลางทาง)"""
-        if not config.get("check_ruby_ticket", 0) or getattr(self, "_ruby_ticket", None):
+        if not config.get("check_ruby_ticket", 0) or self._ruby_ticket_has_values():
             return
         try:
             self.update_gui_status("Ruby/Ticket Check", "working")
             self._ruby_ticket = self.process_check_ruby_ticket(from_lobby=False)
         except Exception as e:
             print(f"[{self.device_id}] [RUBY-TICKET] อ่านก่อนเก็บไฟล์ไม่สำเร็จ: {e}")
+
+    def _ruby_ticket_has_values(self):
+        values = getattr(self, "_ruby_ticket", None)
+        return isinstance(values, (tuple, list)) and any(value is not None for value in values[:2])
+
+    def _requeue_if_ruby_unavailable(self, file_path):
+        if not config.get("check_ruby_ticket", 0) or self._ruby_ticket_has_values():
+            return False
+        base = os.path.basename(file_path)
+        match = re.search(r'(?:^|\+)requeue(\d+)\+', base)
+        count = int(match.group(1)) + 1 if match else 1
+        count = min(count, max(1, int(config.get("ruby_requeue_max", 3))))
+        base = re.sub(r'(^|\+)requeue\d+\+', r'\1', base)
+        os.makedirs("input-id", exist_ok=True)
+        stem, ext = os.path.splitext(base)
+        while True:
+            target_name = f"requeue{count}+{stem.lstrip('+')}{ext}"
+            target = os.path.join("input-id", target_name)
+            if os.path.abspath(file_path) == os.path.abspath(target):
+                print(f"[{self.device_id}] [RUBY-REQUEUE] ยังอ่าน Ruby/Ticket ไม่ได้ - คงไฟล์ไว้ใน input-id: {target_name}")
+                return True
+            if not os.path.exists(target):
+                break
+            count += 1
+        try:
+            shutil.move(file_path, target)
+            print(f"[{self.device_id}] [RUBY-REQUEUE] ยังอ่าน Ruby/Ticket ไม่ได้ - ย้ายกลับ input-id: {target_name}")
+        except Exception as error:
+            print(f"[{self.device_id}] [RUBY-REQUEUE] ย้ายกลับ input-id ไม่สำเร็จ; ไม่ส่งออกไฟล์: {error}")
+        return True
 
     def _ruby_ticket_filename(self, filename):
         """ใส่ tag ruby/ตั๋วที่อ่านได้รอบนี้ไว้หน้าชื่อไฟล์ แบบเดียวกับ ranger-gear.py
@@ -10589,6 +10604,9 @@ class RangerGearBot(threading.Thread):
 
     def backup_ranger_results(self, results, gear_results=None):
         """Save backup based on results"""
+        if config.get("check_ruby_ticket", 0) and not self._ruby_ticket_has_values():
+            print(f"[{self.device_id}] [BACKUP] ข้าม pull backup จนกว่าจะอ่าน Ruby/Ticket ได้")
+            return
         # ชื่อเดียวกับที่ handle_success จะย้ายไป (มี tag ruby/ticket) - กันไฟล์ซ้ำ 2 ชื่อ
         filename = self._ruby_ticket_filename(self.current_original_filename or "unknown.xml")
         source_path = "/data/data/com.linecorp.LGRGS/shared_prefs/_LINE_COCOS_PREF_KEY.xml"
@@ -11887,11 +11905,13 @@ class RangerGearBot(threading.Thread):
         จึง default เป็น lv-under5 / lv5+ (เปลี่ยนได้ที่ lv_low_dir / lv_high_dir)
         """
         # ใช้ snapshot ก่อน clear_and_restart (app ตายแล้ว - re-check ไม่ได้)
-        if not getattr(self, "_ruby_ticket", None):
+        if not self._ruby_ticket_has_values():
             _pend = getattr(self, "_pending_ruby_ticket", None)
-            if _pend:
+            if _pend and any(value is not None for value in _pend):
                 self._ruby_ticket = _pend
                 self._pending_ruby_ticket = None
+        if self._requeue_if_ruby_unavailable(file_path):
+            return
         lv = getattr(self, "_account_level", None)
         if lv is None:
             self.handle_success(file_path)           # อ่านไม่ได้ = ทำเหมือนสำเร็จปกติ
@@ -12794,7 +12814,8 @@ class RangerGearBot(threading.Thread):
                 _rt_done = False
                 if _lv is not None and _lv > int(config.get("lv_threshold", 4)):
                     if config.get("check_ruby_ticket", 0):
-                        print(f"[{self.device_id}] [CHECK-LV] เลเวล {_lv} เกินเกณฑ์ - ข้ามเช็ค Ruby/ตั๋ว เคลียร์แล้วคัดไฟล์เลย")
+                        self._ensure_ruby_ticket()
+                        print(f"[{self.device_id}] [CHECK-LV] เลเวล {_lv} เกินเกณฑ์ - จัดไฟล์หลังเช็ก Ruby/Ticket แล้ว")
                     self.clear_and_restart()
                     return "lv_sorted"
                 if config.get("check_ruby_ticket", 0) and config.get("check_lv", 0) and config.get("lv_only", 1):
@@ -14666,7 +14687,6 @@ class RangerGearBot(threading.Thread):
         _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
         _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
         _sos2_retry_sec = float(config.get("login_kaiby_sos2_retry_sec", 10))
-        _sos1_path = self._login_kaiby_img(f"{base}/login-raid/login-sos1.bmp")
         _lab_path = self._login_kaiby_img(f"{base}/login-raid/verify-lab.bmp")
         _lab_sim = float(config.get("login_kaiby_verify_lab_sim", 0.7))
         _lab_tap = tuple(config.get("login_kaiby_sos2_lab_tap", [777, 198]))
@@ -14674,10 +14694,8 @@ class RangerGearBot(threading.Thread):
 
         def _popup_still_up():
             self.capture_screen()
-            if sos2_pos is not None:
-                _match = self._best_match_any(self._screen, _sos2_path, self.NET_SCALES) if self._screen is not None else None
-                return bool(_match and _match[0] >= _sos2_sim)
-            return self.exists_in_cache(_sos1_path, similarity=_sos_sim if False else 0.7)
+            _match = self._best_match_any(self._screen, _sos2_path, self.NET_SCALES) if self._screen is not None else None
+            return bool(_match and _match[0] >= _sos2_sim)
 
         _p2 = None
         _retry = 0
@@ -14709,6 +14727,7 @@ class RangerGearBot(threading.Thread):
                         for _i in range(3):
                             self.tap(*_sos2_fallback)
                             sleep(0.5)
+                        _p2 = _sos2_fallback
                     except Exception: pass
             # รอ sos2_retry_sec แล้วเช็ค popup ยังอยู่ไหม
             sleep(_sos2_retry_sec)
@@ -14728,22 +14747,36 @@ class RangerGearBot(threading.Thread):
                 break
             _retry += 1
             print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ ({_retry+1})")
-        _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 + blind-tap")
-        _p4 = self._login_kaiby_wait_click(
-            f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
-            nudge=_nudge_xy)
-        print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-        if _p4:
+        if _p2:
             sleep(1)
-            _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-            print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-            if _pn:
+            _sos3_path = self._login_kaiby_img(f"{base}/login-raid/login-sos3.bmp")
+            _sos3_sim = float(config.get("login_kaiby_sos3_sim", 0.6))
+            _p3 = self._multi_scale_wait_click(
+                _sos3_path, sos3_timeout, _sos3_sim,
+                nudge=_nudge_xy, tag=f"{tag} sos3-multiscale")
+            print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
+            if _p3:
                 sleep(1)
-                _esc_until_cancel("หลัง new5")
+                _esc_until_cancel("หลัง sos3")
+                _p4 = self._login_kaiby_wait_click(
+                    f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
+                    nudge=_nudge_xy)
+                print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+                if _p4:
+                    sleep(1)
+                    _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+                    print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+                    if _pn:
+                        sleep(1)
+                        _esc_until_cancel("หลัง new5")
+                    else:
+                        print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                else:
+                    print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
             else:
-                print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                print(f"[{self.device_id}] {tag} sos3 ไม่เจอ - ไม่ยิง ESC/BACK เพื่อกันกดผิดหน้า")
         else:
-            print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+            print(f"[{self.device_id}] {tag} ไม่มีการกด SOS2 สำเร็จ - จบ SOS flow โดยไม่ยิง ESC")
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
