@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.30"
+BOT_VERSION = "5.9.31"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14596,8 +14596,20 @@ class RangerGearBot(threading.Thread):
 
         print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
         _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-        _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
-        print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
+        # ถ้าถูกเรียกจาก float-scan (POPUP tag) = sos1 ถูกยืนยันบนจอแล้ว - กดตรงที่เจอเลย
+        # ไม่ต้อง wait_click ซ้ำ (เสียเวลา + nudge อาจทำ sos1 หลุดก่อนกด)
+        _popup_sos_sim = float(config.get("login_kaiby_sos_sim", 0.7))
+        if "POPUP" in tag:
+            self.capture_screen()
+            _p1 = self._find_in_screen(f"{base}/login-raid/login-sos1.bmp", _popup_sos_sim)
+            if _p1:
+                print(f"[{self.device_id}] {tag} sos1 - กดตรง ({_p1[0]},{_p1[1]}) (POPUP shortcut)")
+                self.tap(*_p1)
+            else:
+                print(f"[{self.device_id}] {tag} sos1 (POPUP) match หลุด - ข้าม ไป sos2 เลย")
+        else:
+            _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
+            print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
         # sos2 - restore ลอจิกช่วงบ่าย v5.9.23: multi-scale + nudge + sim ต่ำ + blind-tap fallback
         # + retry loop: หลังกด ถ้าจอยังเห็น login-sos1 (popup SOS ยังอยู่) ครบ 10s -> กดซ้ำ
