@@ -8,23 +8,50 @@ import os, subprocess, sys, time
 
 DEV = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:5557"
 
-_CANDS = [
-    "F:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
-    "C:\\Program Files\\Netease\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
-    "C:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
-    "F:\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
-    "D:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
-    "E:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
-]
-ADB = next((p for p in _CANDS if os.path.exists(p)), None)
+def _find_adb():
+    env = os.environ.get("ADB")
+    if env and os.path.exists(env):
+        return env
+    # static candidates
+    cands = [
+        "F:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+        "C:\\Program Files\\Netease\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
+        "C:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+        "F:\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
+        "D:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+        "E:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+        "C:\\Program Files\\Nox\\bin\\adb.exe",
+        "C:\\Program Files (x86)\\Nox\\bin\\nox_adb.exe",
+        "C:\\LDPlayer\\LDPlayer9\\adb.exe",
+        "D:\\LDPlayer\\LDPlayer9\\adb.exe",
+        "C:\\Program Files\\BlueStacks_nxt\\HD-Adb.exe",
+        "C:\\Program Files (x86)\\Memu\\adb.exe",
+    ]
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    # search typical roots for adb.exe
+    roots = [r"C:\Program Files", r"C:\Program Files (x86)",
+             r"D:\\", r"E:\\", r"F:\\",
+             os.path.expanduser("~\\AppData\\Local\\Android\\Sdk\\platform-tools")]
+    for root in roots:
+        if not os.path.exists(root): continue
+        try:
+            for dp, _, fns in os.walk(root):
+                depth = dp[len(root):].count(os.sep)
+                if depth > 4: continue
+                for fn in fns:
+                    if fn.lower() in ("adb.exe", "nox_adb.exe", "hd-adb.exe"):
+                        return os.path.join(dp, fn)
+        except Exception: pass
+    return None
+
+ADB = _find_adb()
 if not ADB:
-    # fallback: PATH
-    try:
-        subprocess.run(["adb", "version"], capture_output=True, timeout=3, check=True)
-        ADB = "adb"
-    except Exception:
-        print("[ERR] หา adb.exe ไม่เจอ - ส่ง path เองได้: set ADB=full\\path\\adb.exe")
-        ADB = os.environ.get("ADB", "adb")
+    print("[ERR] หา adb.exe ไม่เจอ")
+    print("     set ADB=C:\\full\\path\\to\\adb.exe  แล้วรันใหม่")
+    print("     หรือ (where adb) ใน cmd ดู path")
+    sys.exit(1)
 print(f"[ADB] using: {ADB}")
 
 def sh(cmd):
