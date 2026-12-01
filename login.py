@@ -14385,21 +14385,18 @@ class RangerGearBot(threading.Thread):
         _esc_wait = float(config.get("event_back_wait", 0.8))
 
         def _esc_until_cancel(label):
-            print(f"[{self.device_id}] {tag} {label} - รัว ESC+BACK จนเจอ cancel")
+            # copy เป๊ะจาก _ps_check_fixstage (path ที่ ESC ติดแน่ ๆ): infinite loop, ESCAPE เดี่ยว, ไม่มี try/except, ใช้ default sim
+            print(f"[{self.device_id}] {tag} {label} - รัว ESC จนเจอ cancel")
             _n = 0
-            while _n < _max_esc:
+            while True:
                 self.last_activity_time = time.time()
-                try: self.adb_shell("input keyevent KEYCODE_ESCAPE")
-                except Exception: pass
-                try: self.adb_shell("input keyevent KEYCODE_BACK")
-                except Exception: pass
+                self.adb_shell("input keyevent KEYCODE_ESCAPE")
                 _n += 1
-                sleep(_esc_wait)
+                sleep(float(config.get("event_back_wait", 0.8)))
                 self.capture_screen()
-                if self.exists_in_cache("img/cancel.png", similarity=0.8):
+                if self.exists_in_cache("img/cancel.png"):
                     print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
-                    try: self.click("img/cancel.png", similarity=0.8)
-                    except Exception: pass
+                    self.click("img/cancel.png")
                     sleep(1)
                     return
 
