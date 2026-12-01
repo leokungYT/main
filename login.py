@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.17"
+BOT_VERSION = "5.9.18"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14448,22 +14448,27 @@ class RangerGearBot(threading.Thread):
         _esc_wait = float(config.get("event_back_wait", 0.8))
 
         def _esc_until_cancel(label):
-            # ใช้ KEYCODE_BACK (ESCAPE ไม่ติดบน MuMu confirmed จาก test_esc.py)
-            print(f"[{self.device_id}] {tag} {label} - รัว BACK จนเจอ cancel")
+            # BACK (สำหรับ popup modal) + tap TOUCH SCREEN (สำหรับ story screen) สลับกัน
+            # story screen 'Train Tickets...' / 'Space Station...' กิน tap ไม่กิน BACK
+            # popup SOS kill cancel กิน BACK
+            _nxy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
+            print(f"[{self.device_id}] {tag} {label} - รัว BACK + tap({_nxy[0]},{_nxy[1]}) จนเจอ cancel")
             _n = 0
             while True:
                 self.last_activity_time = time.time()
                 self.adb_shell("input keyevent KEYCODE_BACK")
+                try: self.tap(*_nxy)
+                except Exception: pass
                 _n += 1
                 sleep(float(config.get("event_back_wait", 0.8)))
                 self.capture_screen()
                 if self.exists_in_cache("img/cancel.png"):
-                    print(f"[{self.device_id}] {tag} BACK {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    print(f"[{self.device_id}] {tag} BACK+tap {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
                     self.click("img/cancel.png")
                     sleep(1)
                     return
                 if _n >= _max_esc:
-                    print(f"[{self.device_id}] {tag} BACK {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
+                    print(f"[{self.device_id}] {tag} BACK+tap {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
                     return
 
         print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
