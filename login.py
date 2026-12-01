@@ -12503,13 +12503,17 @@ class RangerGearBot(threading.Thread):
                     sleep(0.25)
                     self.capture_screen()
 
-                # [DIST CHECK] แวะเช็คหา fixbylv / distcheck / distskip 5วิ (ตามลำดับนี้)
-                print(f"[{self.device_id}] stoplogin found, checking for fixbylv/distcheck/distskip (5s)...")
+                # DIST handling is part of the optional login-kaiby flow.
+                _login_kaiby_enabled = int(config.get("login-kaiby", 0) or 0) == 1
+                if _login_kaiby_enabled:
+                    print(f"[{self.device_id}] stoplogin found, checking for fixbylv/distcheck/distskip...")
+                else:
+                    print(f"[{self.device_id}] stoplogin found, login-kaiby is off - skipping DIST and continuing configured tasks")
                 found_distcheck = False
                 found_distskip_early = False
                 found_fixbylv = False
                 _dist_deadline = time.time() + float(config.get("stoplogin_check_sec", 2.5))
-                while time.time() < _dist_deadline:
+                while _login_kaiby_enabled and time.time() < _dist_deadline:
                     # เช็ค fixbylv ก่อน โดยใช้ fixbylv1.bmp ("for you") เป็นตัวจับสัญญาณ (anchor) เท่านั้น
                     # -> จะเข้าขั้นตอน fixbylv ก็ต่อเมื่อเจอ fixbylv1.bmp เท่านั้น (กัน fixbylv2-9 ปุ่มต่างๆ ทำงานเองโดยผิด)
                     # -> similarity 0.7: fixbylv1 เป็นข้อความ ค่าจริงมักได้ ~0.75 (0.8 สูงไปเลยจับไม่ติด)
