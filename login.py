@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.19"
+BOT_VERSION = "5.9.20"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14448,27 +14448,40 @@ class RangerGearBot(threading.Thread):
         _esc_wait = float(config.get("event_back_wait", 0.8))
 
         def _esc_until_cancel(label):
-            # BACK (สำหรับ popup modal) + tap TOUCH SCREEN (สำหรับ story screen) สลับกัน
-            # story screen 'Train Tickets...' / 'Space Station...' กิน tap ไม่กิน BACK
-            # popup SOS kill cancel กิน BACK
+            # คัดลอกวิธีจาก test_esc.py ที่ user confirmed ทำงาน - ยิง ESCAPE/BACK/MENU/tap/swipe วนรอบ
+            # ใช้ subprocess ตรง (ไม่ผ่าน self.adb_shell wrapper) เหมือน test_esc.py
             _nxy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-            print(f"[{self.device_id}] {tag} {label} - รัว BACK + tap({_nxy[0]},{_nxy[1]}) จนเจอ cancel")
+            print(f"[{self.device_id}] {tag} {label} - ใช้ลำดับ test_esc.py: ESCAPE/BACK/MENU/tap({_nxy[0]},{_nxy[1]})/swipe วนจนเจอ cancel")
+
+            def _raw(cmd_parts):
+                try:
+                    subprocess.run([self.adb_cmd, "-s", self.device_id, "shell"] + cmd_parts,
+                                   capture_output=True, timeout=5)
+                except Exception: pass
+
             _n = 0
             while True:
                 self.last_activity_time = time.time()
-                self.adb_shell("input keyevent KEYCODE_BACK")
-                try: self.tap(*_nxy)
-                except Exception: pass
+                # 1) ESCAPE x3
+                for _ in range(3): _raw(["input", "keyevent", "KEYCODE_ESCAPE"]); time.sleep(0.2)
+                # 2) BACK x3
+                for _ in range(3): _raw(["input", "keyevent", "KEYCODE_BACK"]); time.sleep(0.2)
+                # 3) MENU
+                _raw(["input", "keyevent", "KEYCODE_MENU"]); time.sleep(0.2)
+                # 4) tap TOUCH SCREEN x3
+                for _ in range(3): _raw(["input", "tap", str(_nxy[0]), str(_nxy[1])]); time.sleep(0.2)
+                # 5) swipe ตรงกลางจอ
+                _raw(["input", "swipe", "480", "540", "480", "300", "200"])
                 _n += 1
                 sleep(float(config.get("event_back_wait", 0.8)))
                 self.capture_screen()
                 if self.exists_in_cache("img/cancel.png"):
-                    print(f"[{self.device_id}] {tag} BACK+tap {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    print(f"[{self.device_id}] {tag} รอบ {_n} เจอ cancel - กด แล้วหยุด")
                     self.click("img/cancel.png")
                     sleep(1)
                     return
                 if _n >= _max_esc:
-                    print(f"[{self.device_id}] {tag} BACK+tap {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
+                    print(f"[{self.device_id}] {tag} รอบ {_n} ยังไม่เจอ cancel - เลิก")
                     return
 
         print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
