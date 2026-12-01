@@ -117,8 +117,7 @@ api/maps.txt
 api/libs.txt
 api/apk/
 
-# Per-machine config - should not be synced via git (use_host_vpn, wg_* per machine)
-configmain.json
+# configmain.json ตามไปแล้ว - ให้ remote pull เขียนทับได้
 api/
 
 # ExpressVPN credentials (local-only, never commit)
