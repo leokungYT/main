@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.32"
+BOT_VERSION = "5.9.33"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10198,9 +10198,19 @@ class RangerGearBot(threading.Thread):
                 [self.adb_cmd, "-s", self.device_id, "shell", "pidof", "com.linecorp.LGRGS"],
                 capture_output=True, text=True, timeout=5, **kwargs
             )
-            self._app_gone_cached = not pid_result.stdout.strip()
+            _gone_now = not pid_result.stdout.strip()
         except Exception:
-            self._app_gone_cached = False   # can't tell -> assume alive, as before
+            _gone_now = False   # can't tell -> assume alive
+        # ยืนยัน 2 รอบติดกัน ก่อนปล่อย True (กัน adb hiccup false positive)
+        if _gone_now:
+            self._app_gone_streak = getattr(self, "_app_gone_streak", 0) + 1
+            if self._app_gone_streak >= 2:
+                self._app_gone_cached = True
+            else:
+                self._app_gone_cached = False
+        else:
+            self._app_gone_streak = 0
+            self._app_gone_cached = False
         return self._app_gone_cached
 
     def check_error_images(self, skip_fixcak=False, skip_icon=False):
