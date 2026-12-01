@@ -14625,9 +14625,7 @@ class RangerGearBot(threading.Thread):
             _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
             print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
-        # sos2 - 2 ทาง:
-        #  (A) รอเจอ verify-lab.bmp -> กดพิกัด login_kaiby_sos2_lab_tap (default 777,198) = ทาง preferred
-        #  (B) fallback: multi-scale sos2.bmp + nudge + sim ต่ำ + blind-tap (722,165)
+        # sos2: ค้นและกด login-sos2.bmp ทันที; verify-lab และ blind-tap เป็น fallback
         # retry after each check while login-sos1 remains; keep the existing ESC/BACK recovery
         _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
         _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
@@ -14646,27 +14644,25 @@ class RangerGearBot(threading.Thread):
         _p2 = None
         _retry = 0
         while True:
-            # (A) preferred: รอ verify-lab.bmp โผล่ (ไม่เกิน _lab_wait) -> กดพิกัด _lab_tap
-            _lab_deadline = time.time() + _lab_wait
-            _lab_hit = False
-            while time.time() < _lab_deadline:
-                self.capture_screen()
-                if self.exists_in_cache(_lab_path, similarity=_lab_sim):
-                    print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) - เจอ verify-lab -> tap {_lab_tap}")
-                    try: self.tap(*_lab_tap)
-                    except Exception: pass
-                    _lab_hit = True
-                    _p2 = _lab_tap
-                    break
-                sleep(0.5)
-            if not _lab_hit:
-                # (B) fallback: sos2 multi-scale + blind tap
-                _p2 = self._multi_scale_wait_click(
-                    _sos2_path, step_timeout, _sos2_sim,
-                    nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
-                print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) -> {_p2}")
-                if not _p2:
-                    print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
+            _p2 = self._multi_scale_wait_click(
+                _sos2_path, step_timeout, _sos2_sim,
+                nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
+            print(f"[{self.device_id}] {tag} sos2 image-first (try {_retry+1}) -> {_p2}")
+            if not _p2:
+                _lab_deadline = time.time() + _lab_wait
+                _lab_hit = False
+                while time.time() < _lab_deadline:
+                    self.capture_screen()
+                    if self.exists_in_cache(_lab_path, similarity=_lab_sim):
+                        print(f"[{self.device_id}] {tag} sos2 fallback - เจอ verify-lab -> tap {_lab_tap}")
+                        try: self.tap(*_lab_tap)
+                        except Exception: pass
+                        _lab_hit = True
+                        _p2 = _lab_tap
+                        break
+                    sleep(0.5)
+                if not _lab_hit:
+                    print(f"[{self.device_id}] {tag} sos2 ไม่เจอทั้งภาพและ verify-lab - blind tap {_sos2_fallback}")
                     try:
                         for _i in range(3):
                             self.tap(*_sos2_fallback)
