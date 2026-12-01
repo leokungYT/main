@@ -1,0 +1,62 @@
+"""
+test ESC/BACK keyevent ลง emulator
+usage: python test_esc.py [device]   (default 127.0.0.1:5557)
+ยิง 5 รอบ: ESCAPE, BACK, ESCAPE+BACK, tap(480,460), menu
+ดูในจอเกมว่า key ไหนทำให้ popup ปิด / cancel โผล่
+"""
+import subprocess, sys, time
+
+DEV = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:5557"
+ADB = "adb"
+
+def sh(cmd):
+    full = [ADB, "-s", DEV, "shell"] + cmd.split()
+    print(f"> {' '.join(full)}")
+    r = subprocess.run(full, capture_output=True, text=True, timeout=5)
+    if r.stdout.strip(): print(f"  stdout: {r.stdout.strip()}")
+    if r.stderr.strip(): print(f"  stderr: {r.stderr.strip()}")
+    return r
+
+def wait(s, msg=""):
+    print(f"[wait {s}s] {msg}")
+    time.sleep(s)
+
+print(f"=== testing on {DEV} ===")
+sh("getprop ro.product.model")
+
+print("\n--- 1) KEYCODE_ESCAPE x3 ---")
+for i in range(3):
+    sh("input keyevent KEYCODE_ESCAPE")
+    time.sleep(0.8)
+wait(2, "ดูจอ: popup ปิดมั้ย?")
+
+print("\n--- 2) KEYCODE_BACK x3 ---")
+for i in range(3):
+    sh("input keyevent KEYCODE_BACK")
+    time.sleep(0.8)
+wait(2, "ดูจอ: popup ปิดมั้ย?")
+
+print("\n--- 3) KEYCODE_MENU x1 ---")
+sh("input keyevent KEYCODE_MENU")
+wait(2)
+
+print("\n--- 4) tap (480,460) 'TOUCH SCREEN' x3 ---")
+for i in range(3):
+    sh("input tap 480 460")
+    time.sleep(0.8)
+wait(2, "ดูจอ: story screen ผ่านไปมั้ย?")
+
+print("\n--- 5) swipe กลางจอ ---")
+sh("input swipe 480 540 480 300 200")
+wait(2)
+
+print("\n--- 6) check current focus window ---")
+r = subprocess.run([ADB, "-s", DEV, "shell", "dumpsys", "window", "windows"],
+                   capture_output=True, text=True, timeout=5)
+for line in r.stdout.splitlines():
+    if "mCurrentFocus" in line or "mFocusedApp" in line:
+        print(f"  {line.strip()}")
+
+print("\n=== done ===")
+print("ถ้า ESC/BACK ปิด popup ได้ -> loop เรา work (อาจ sim detect cancel ผิด)")
+print("ถ้า ESC/BACK ไม่ทำอะไร -> game ไม่ bind keyevent ต้อง tap cancel button โดยตรง")
