@@ -14403,9 +14403,26 @@ class RangerGearBot(threading.Thread):
         _gate_timeout = float(config.get("login_kaiby_stoplogin_timeout", 0))   # 0 = รอจนเจอ ไม่มี timeout
         wait_until = time.time() + _gate_timeout if _gate_timeout > 0 else float("inf")
         seen_since = None
+
+        def _try_floating_sos2():
+            if int(config.get("login-kaiby", 0) or 0) != 1 or self._screen is None:
+                return False
+            _sos2_path = self._login_kaiby_img("img/login-kaiby/login-raid/login-sos2.bmp")
+            _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
+            _match = self._best_match_any(self._screen, _sos2_path, self.NET_SCALES)
+            if not _match or _match[0] < _sos2_sim:
+                return False
+            _pos = (_match[1], _match[2])
+            print(f"[{self.device_id}] [LOGIN-KAIBY] เจอ login-sos2 ลอย (score {_match[0]:.2f}, x{_match[3]:.2f}) -> เริ่ม flow จาก SOS2 ที่ {_pos}")
+            self._login_kaiby_sos_sequence(tag="[LOGIN-KAIBY-FLOAT-SOS2]", sos2_pos=_pos)
+            return True
+
         while True:
             self.last_activity_time = time.time()   # กำลังรอ checkpoint อยู่ - ไม่ให้ safety 500s รีสตาร์ท
             self.capture_screen()
+            if _try_floating_sos2():
+                seen_since = None
+                continue
             if self.exists_in_cache("img/event.png"):
                 # event เด้งมาบัง stoplogin -> รัว BACK ปิดก่อน แล้วนับ 5 วิใหม่
                 self._event_back_spam()
@@ -14431,6 +14448,9 @@ class RangerGearBot(threading.Thread):
         while time.time() < deadline or _rb_since is not None:
             self.last_activity_time = time.time()
             self.capture_screen()
+            if _try_floating_sos2():
+                deadline = time.time() + idle_sec
+                continue
 
             # 0) ค้างหน้า Event Raid (back.bmp ค้างครบ 20s) ไม่ว่าจะมาจากขั้นไหน -> กด back ออก
             #    ยังเห็น back อยู่ตอนหมดเวลา idle -> รอให้ครบ 20s ก่อน ไม่ปล่อยไปทำงานอื่นทั้งที่ค้างหน้านี้
@@ -14562,7 +14582,7 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} หมดเวลา {timeout:.0f}s ไม่เจอ {os.path.basename(path)}")
         return None
 
-    def _login_kaiby_sos_sequence(self, tag="[SOS]"):
+    def _login_kaiby_sos_sequence(self, tag="[SOS]", sos2_pos=None):
         """SOS popup flow: sos1 -> sos2 -> sos3 (รอนาน, story screen ก่อน) -> ESC-until-cancel
         -> sos4 -> new5 -> ESC-until-cancel
 
@@ -14619,12 +14639,15 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] {tag} รอบ {_n} ยังไม่เจอ cancel - เลิก")
                     return
 
-        print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
+        if sos2_pos is None:
+            print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
         _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
         # ถ้าถูกเรียกจาก float-scan (POPUP tag) = sos1 ถูกยืนยันบนจอแล้ว - กดตรงที่เจอเลย
         # ไม่ต้อง wait_click ซ้ำ (เสียเวลา + nudge อาจทำ sos1 หลุดก่อนกด)
         _popup_sos_sim = float(config.get("login_kaiby_sos_sim", 0.7))
-        if "POPUP" in tag:
+        if sos2_pos is not None:
+            print(f"[{self.device_id}] {tag} เริ่มจาก login-sos2 ที่ {sos2_pos}")
+        elif "POPUP" in tag:
             self.capture_screen()
             _p1 = self._find_in_screen(f"{base}/login-raid/login-sos1.bmp", _popup_sos_sim)
             if _p1:
@@ -14635,7 +14658,8 @@ class RangerGearBot(threading.Thread):
         else:
             _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
             print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
-        sleep(1)
+        if sos2_pos is None:
+            sleep(1)
         # sos2: ค้นและกด login-sos2.bmp ทันที; verify-lab และ blind-tap เป็น fallback
         # retry after each check while login-sos1 remains; keep the existing ESC/BACK recovery
         _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
@@ -14650,14 +14674,21 @@ class RangerGearBot(threading.Thread):
 
         def _popup_still_up():
             self.capture_screen()
+            if sos2_pos is not None:
+                _match = self._best_match_any(self._screen, _sos2_path, self.NET_SCALES) if self._screen is not None else None
+                return bool(_match and _match[0] >= _sos2_sim)
             return self.exists_in_cache(_sos1_path, similarity=_sos_sim if False else 0.7)
 
         _p2 = None
         _retry = 0
         while True:
-            _p2 = self._multi_scale_wait_click(
-                _sos2_path, step_timeout, _sos2_sim,
-                nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
+            if sos2_pos is not None and _retry == 0:
+                _p2 = sos2_pos
+                self.tap(*_p2)
+            else:
+                _p2 = self._multi_scale_wait_click(
+                    _sos2_path, step_timeout, _sos2_sim,
+                    nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
             print(f"[{self.device_id}] {tag} sos2 image-first (try {_retry+1}) -> {_p2}")
             if not _p2:
                 _lab_deadline = time.time() + _lab_wait
