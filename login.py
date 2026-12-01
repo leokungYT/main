@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.18"
+BOT_VERSION = "5.9.19"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14472,35 +14472,35 @@ class RangerGearBot(threading.Thread):
                     return
 
         print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
+        _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
         _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
         print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
-        _p2 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos2.bmp", step_timeout)
+        # sos2 - multi-scale + nudge ช่วย advance จอระหว่างทาง + sim ต่ำลง
+        _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.7))
+        _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
+        _p2 = self._multi_scale_wait_click(
+            _sos2_path, step_timeout, _sos2_sim,
+            nudge=_nudge_xy, tag=f"{tag} sos2-ms")
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
-        if _p2:
+        # เจอหรือไม่เจอ sos2 - ยิง BACK+tap ปิด popup/story screen เสมอ (เลิก gate)
+        sleep(1)
+        _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 (sos2 ไม่เจอ)")
+        _p4 = self._login_kaiby_wait_click(
+            f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
+            nudge=_nudge_xy)
+        print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+        if _p4:
             sleep(1)
-            # หลัง sos2: รัว ESC + tap nudge "TOUCH SCREEN" สลับกันจนเจอ cancel
-            # (ไม่รอ fixstage1 เพราะหน้า SOS story ไม่โผล่ fixstage1)
-            _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-            _esc_wait2 = float(config.get("event_back_wait", 0.8))
-            _esc_until_cancel("หลัง sos2")
-            _p4 = self._login_kaiby_wait_click(
-                f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
-                nudge=_nudge_xy)
-            print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-            if _p4:
+            _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+            print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+            if _pn:
                 sleep(1)
-                _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-                print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-                if _pn:
-                    sleep(1)
-                    _esc_until_cancel("หลัง new5")
-                else:
-                    print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                _esc_until_cancel("หลัง new5")
             else:
-                print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+                print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
         else:
-            print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
+            print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
