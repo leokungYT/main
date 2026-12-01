@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.16"
+BOT_VERSION = "5.9.17"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8844,6 +8844,28 @@ class RangerGearBot(threading.Thread):
             if _pl is not None:
                 self._account_level = _pl
                 self._pending_level = None
+
+        # ถ้าเปิด check_ruby_ticket แต่อ่านไม่ได้ (gacha ไม่ขึ้น/เน็ตหลุด) -> ไม่ส่ง login-success
+        # ย้ายกลับ input-id ให้วนมาเจอใหม่ (ไฟล์ใน login-success ต้องมี ruby[x]+ticket[y] tag เสมอ)
+        if config.get("check_ruby_ticket", 0) and not getattr(self, "_ruby_ticket", None):
+            # กัน requeue วน infinite - นับครั้งไว้ใน filename (requeue3 = 3 รอบ)
+            _base = os.path.basename(file_path)
+            _m = re.search(r'\+requeue(\d+)\+', _base)
+            _cnt = int(_m.group(1)) + 1 if _m else 1
+            _max_requeue = int(config.get("ruby_requeue_max", 3))
+            if _cnt > _max_requeue:
+                print(f"[{self.device_id}] [RUBY-REQUEUE] ครบ {_max_requeue} รอบแล้วยังอ่าน ruby ไม่ได้ - ปล่อยเข้า login-success ไม่มี tag")
+            else:
+                try:
+                    _new_base = re.sub(r'\+requeue\d+\+', '+', _base)
+                    _new_base = f"requeue{_cnt}+{_new_base}"
+                    _dst = os.path.join("input-id", _new_base)
+                    os.makedirs("input-id", exist_ok=True)
+                    shutil.move(file_path, _dst)
+                    print(f"[{self.device_id}] [RUBY-REQUEUE] อ่าน ruby/ticket ไม่ได้ (รอบ {_cnt}/{_max_requeue}) - ย้ายกลับ {_dst}")
+                    return
+                except Exception as _e:
+                    print(f"[{self.device_id}] [RUBY-REQUEUE] move error: {_e} - ปล่อยเข้า login-success")
         # เล่นด่าน 30/100/150 (play30/100/150) จบในรอบนี้ -> ส่งออก play-stage30-100-150/ ชื่อเดิม
         if getattr(self, "_play_stage_done", False):
             self._play_stage_done = False      # ใช้ครั้งเดียวต่อไฟล์
