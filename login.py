@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.21"
+BOT_VERSION = "5.9.22"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -58,44 +58,100 @@ def _signal_host_vpn_rotate(reason=""):
 def _ensure_swap_bot_running():
     """เช็ค swap_bot.py ว่ารันอยู่ไหม - ถ้าไม่ เปิดให้ (รัน .py ตรงๆ ไม่ใช้ .exe)
     - รันได้ทั้งจาก login.py / ranger-gear.py / .bat ต่างๆ
-    - เช็ค process ด้วยการสแกน command line (tasklist เช็คแค่ชื่อ python.exe ไม่พอ)
-    - เงียบ: ไม่ error ถ้าหา .py ไม่เจอ"""
+    - กันเปิดซ้ำด้วย: (1) global file-lock mutex (2) PID file (3) wmic scan
+    """
     try:
         import os as _os
         import sys as _sys
+        import tempfile as _tmp
         import subprocess as _sp
+        import time as _time
         _CREATE_NO_WINDOW = getattr(_sp, "CREATE_NO_WINDOW", 0x08000000)
-        # เช็ค process ด้วย wmic (ดู command line ของ python.exe มี swap_bot.py ไหม)
+
+        # (1) file-lock mutex - กัน race condition จาก login.py หลายตัวเปิดพร้อมกัน
+        _lock_path = _os.path.join(_tmp.gettempdir(), "swap_bot_launch.lock")
+        _lock_fh = None
         try:
-            r = _sp.run(["wmic", "process", "where", "name='python.exe' or name='pythonw.exe'",
-                         "get", "CommandLine", "/FORMAT:LIST"],
-                        capture_output=True, text=True, timeout=15,
-                        creationflags=_CREATE_NO_WINDOW)
-            if "swap_bot.py" in (r.stdout or "").lower():
-                print("[SWAP_BOT] already running - ไม่เปิดซ้ำ")
-                return
+            import msvcrt as _mv
+            _lock_fh = open(_lock_path, "a+b")
+            _mv.locking(_lock_fh.fileno(), _mv.LK_LOCK, 1)   # blocking lock
         except Exception:
             pass
-        # หา swap_bot.py
-        _script_dir = _os.path.dirname(_os.path.abspath(__file__))
-        candidates = [
-            _os.path.join(_script_dir, "swap_bot", "swap_bot.py"),
-            _os.path.join(_script_dir, "swap_bot.py"),
-        ]
-        py = next((p for p in candidates if _os.path.isfile(p)), None)
-        if not py:
-            print("[SWAP_BOT] ไม่พบ swap_bot.py (จะข้าม - trigger เขียนทิ้งเฉยๆ)")
-            return
-        # ใช้ pythonw.exe (ถ้ามี) เพื่อซ่อน console - UI tkinter เปิดเองอยู่แล้ว
-        exe_dir = _os.path.dirname(_sys.executable)
-        pyw = _os.path.join(exe_dir, "pythonw.exe")
-        interp = pyw if _os.path.isfile(pyw) else _sys.executable
-        print(f"[SWAP_BOT] launching: {interp} {py}")
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP - ปล่อยลอยไม่ตายตามบอท
-        _sp.Popen([interp, py], cwd=_os.path.dirname(py),
-                  creationflags=0x00000008 | 0x00000200,
-                  close_fds=True, stdin=_sp.DEVNULL,
-                  stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+
+        try:
+            # (2) PID file - ถ้า process ยังอยู่ ไม่เปิดซ้ำ
+            _pid_path = _os.path.join(_tmp.gettempdir(), "swap_bot.pid")
+            if _os.path.exists(_pid_path):
+                try:
+                    with open(_pid_path, "r") as f:
+                        _pid = int(f.read().strip())
+                    # เช็ค pid ยังรันอยู่มั้ย
+                    r = _sp.run(["tasklist", "/FI", f"PID eq {_pid}"],
+                                capture_output=True, text=True, timeout=5,
+                                creationflags=_CREATE_NO_WINDOW)
+                    if str(_pid) in (r.stdout or ""):
+                        print(f"[SWAP_BOT] already running (PID {_pid}) - ไม่เปิดซ้ำ")
+                        return
+                except Exception:
+                    pass   # pid file เสีย = เปิดใหม่
+
+            # (3) wmic scan เผื่อ pid file หาย แต่ process ยังอยู่
+            try:
+                r = _sp.run(["wmic", "process", "where", "name='python.exe' or name='pythonw.exe'",
+                             "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=_CREATE_NO_WINDOW)
+                _out = (r.stdout or "").lower()
+                if "swap_bot.py" in _out:
+                    # ดึง pid มาเขียน pid file เผื่อรอบหน้า
+                    try:
+                        import re as _re
+                        for _block in r.stdout.split("\n\n"):
+                            if "swap_bot.py" in _block.lower():
+                                _m = _re.search(r"ProcessId=(\d+)", _block)
+                                if _m:
+                                    with open(_pid_path, "w") as f:
+                                        f.write(_m.group(1))
+                                    break
+                    except Exception: pass
+                    print("[SWAP_BOT] already running - ไม่เปิดซ้ำ")
+                    return
+            except Exception:
+                pass
+
+            # หา swap_bot.py
+            _script_dir = _os.path.dirname(_os.path.abspath(__file__))
+            candidates = [
+                _os.path.join(_script_dir, "swap_bot", "swap_bot.py"),
+                _os.path.join(_script_dir, "swap_bot.py"),
+            ]
+            py = next((p for p in candidates if _os.path.isfile(p)), None)
+            if not py:
+                print("[SWAP_BOT] ไม่พบ swap_bot.py (จะข้าม - trigger เขียนทิ้งเฉยๆ)")
+                return
+            # ใช้ pythonw.exe (ถ้ามี) เพื่อซ่อน console - UI tkinter เปิดเองอยู่แล้ว
+            exe_dir = _os.path.dirname(_sys.executable)
+            pyw = _os.path.join(exe_dir, "pythonw.exe")
+            interp = pyw if _os.path.isfile(pyw) else _sys.executable
+            print(f"[SWAP_BOT] launching: {interp} {py}")
+            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP - ปล่อยลอยไม่ตายตามบอท
+            _p = _sp.Popen([interp, py], cwd=_os.path.dirname(py),
+                           creationflags=0x00000008 | 0x00000200,
+                           close_fds=True, stdin=_sp.DEVNULL,
+                           stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            # เขียน pid file กันรอบหน้าเปิดซ้ำ
+            try:
+                with open(_pid_path, "w") as f:
+                    f.write(str(_p.pid))
+            except Exception: pass
+        finally:
+            if _lock_fh is not None:
+                try:
+                    import msvcrt as _mv
+                    _mv.locking(_lock_fh.fileno(), _mv.LK_UNLCK, 1)
+                except Exception: pass
+                try: _lock_fh.close()
+                except Exception: pass
     except Exception as e:
         print(f"[SWAP_BOT] launch ล้มเหลว (ไม่กระทบบอท): {e}")
 
