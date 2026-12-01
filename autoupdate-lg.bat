@@ -191,8 +191,10 @@ for %%D in ("%USERPROFILE%\Desktop\pes" "%USERPROFILE%\Desktop\main") do (
         echo ============================================
         robocopy "%TARGET_FOLDER%" "%%~D" *.py *.bat /E ^
             /XD backup backup-id input-id logs login-success login-failed wg api .git __pycache__ old Tesseract-OCR ^
-            /XF configmain.json evpn_creds.txt creds.json ranger-gear_config.json ^
+            /XF evpn_creds.txt creds.json ranger-gear_config.json ^
             /NJH /NJS /NP /R:2 /W:1 >nul
+        :: configmain.json sync แยก (robocopy แรก filter *.py *.bat เลยไม่ shipped โดยตัวเอง)
+        if exist "%TARGET_FOLDER%\configmain.json" copy /Y "%TARGET_FOLDER%\configmain.json" "%%~D\configmain.json" >nul
         if exist "%TARGET_FOLDER%\swap_bot" (
             if not exist "%%~D\swap_bot" mkdir "%%~D\swap_bot"
             robocopy "%TARGET_FOLDER%\swap_bot" "%%~D\swap_bot" *.py /NJH /NJS /NP /R:2 /W:1 >nul
