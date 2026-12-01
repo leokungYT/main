@@ -54,6 +54,17 @@ if not ADB:
     sys.exit(1)
 print(f"[ADB] using: {ADB}")
 
+# connect ก่อน แล้วเช็ค devices
+print(f"\n[CONNECT] {DEV}")
+r = subprocess.run([ADB, "connect", DEV], capture_output=True, text=True, timeout=10)
+print(f"  {r.stdout.strip()} {r.stderr.strip()}")
+r = subprocess.run([ADB, "devices"], capture_output=True, text=True, timeout=5)
+print(f"[DEVICES]\n{r.stdout.strip()}")
+if DEV not in r.stdout or "device\n" not in r.stdout.replace(DEV + "\t", DEV + "\t"):
+    if DEV not in r.stdout:
+        print(f"[ERR] {DEV} ยังไม่ติด - เปิด MuMu / เช็ค port ที่ใช้จริง")
+        sys.exit(1)
+
 def sh(cmd):
     full = [ADB, "-s", DEV, "shell"] + cmd.split()
     print(f"> {' '.join(full)}")
