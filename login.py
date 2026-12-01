@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.31"
+BOT_VERSION = "5.9.32"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14611,15 +14611,20 @@ class RangerGearBot(threading.Thread):
             _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
             print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
-        # sos2 - restore ลอจิกช่วงบ่าย v5.9.23: multi-scale + nudge + sim ต่ำ + blind-tap fallback
-        # + retry loop: หลังกด ถ้าจอยังเห็น login-sos1 (popup SOS ยังอยู่) ครบ 10s -> กดซ้ำ
-        # วนสูงสุด login_kaiby_sos2_max_retry (default 4) ครั้ง
+        # sos2 - 2 ทาง:
+        #  (A) รอเจอ verify-lab.bmp -> กดพิกัด login_kaiby_sos2_lab_tap (default 777,198) = ทาง preferred
+        #  (B) fallback: multi-scale sos2.bmp + nudge + sim ต่ำ + blind-tap (722,165)
+        # retry loop: หลังกด ถ้าจอยังเห็น login-sos1 ครบ 10s -> กดซ้ำ (max login_kaiby_sos2_max_retry รอบ)
         _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
         _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
         _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
         _sos2_retry_sec = float(config.get("login_kaiby_sos2_retry_sec", 10))
         _sos2_max_retry = int(config.get("login_kaiby_sos2_max_retry", 4))
         _sos1_path = self._login_kaiby_img(f"{base}/login-raid/login-sos1.bmp")
+        _lab_path = self._login_kaiby_img(f"{base}/login-raid/verify-lab.bmp")
+        _lab_sim = float(config.get("login_kaiby_verify_lab_sim", 0.7))
+        _lab_tap = tuple(config.get("login_kaiby_sos2_lab_tap", [777, 198]))
+        _lab_wait = float(config.get("login_kaiby_verify_lab_wait", 15))
 
         def _popup_still_up():
             self.capture_screen()
@@ -14627,17 +14632,32 @@ class RangerGearBot(threading.Thread):
 
         _p2 = None
         for _retry in range(_sos2_max_retry + 1):
-            _p2 = self._multi_scale_wait_click(
-                _sos2_path, step_timeout, _sos2_sim,
-                nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
-            print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) -> {_p2}")
-            if not _p2:
-                print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
-                try:
-                    for _i in range(3):
-                        self.tap(*_sos2_fallback)
-                        sleep(0.5)
-                except Exception: pass
+            # (A) preferred: รอ verify-lab.bmp โผล่ (ไม่เกิน _lab_wait) -> กดพิกัด _lab_tap
+            _lab_deadline = time.time() + _lab_wait
+            _lab_hit = False
+            while time.time() < _lab_deadline:
+                self.capture_screen()
+                if self.exists_in_cache(_lab_path, similarity=_lab_sim):
+                    print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) - เจอ verify-lab -> tap {_lab_tap}")
+                    try: self.tap(*_lab_tap)
+                    except Exception: pass
+                    _lab_hit = True
+                    _p2 = _lab_tap
+                    break
+                sleep(0.5)
+            if not _lab_hit:
+                # (B) fallback: sos2 multi-scale + blind tap
+                _p2 = self._multi_scale_wait_click(
+                    _sos2_path, step_timeout, _sos2_sim,
+                    nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
+                print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) -> {_p2}")
+                if not _p2:
+                    print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
+                    try:
+                        for _i in range(3):
+                            self.tap(*_sos2_fallback)
+                            sleep(0.5)
+                    except Exception: pass
             # รอ sos2_retry_sec แล้วเช็ค popup ยังอยู่ไหม
             sleep(_sos2_retry_sec)
             if not _popup_still_up():
