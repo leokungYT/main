@@ -3367,7 +3367,6 @@ def load_config():
             with open(ui_config_file, 'r', encoding='utf-8') as f:
                 loaded = json.load(f)
                 config.update(loaded)
-            print(f"[CONFIG] UI Settings Loaded: {ui_config_file}")
         except Exception as e:
             print(f"[WARN] Error loading UI config: {e}")
 
@@ -3377,7 +3376,7 @@ def load_config():
     #    wg_enabled=0 -> ข้ามทั้ง resolve + clear + wg_gen (เสียเวลา startup ฟรี)
     #    use_host_vpn=1 -> VPN อยู่บน Windows host - ข้าม resolve + gen ทั้งหมด (ไม่แตะโฟลเดอร์ wg/)
     if _no_proxy_mode():
-        print("[CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)")
+        pass
     elif int(config.get("use_host_vpn", 0) or 0):
         print("[CONFIG] use_host_vpn=1 - ข้าม wg_profile resolve + wg_gen (VPN อยู่บน Windows host)")
     elif int(config.get("wg_enabled", 1) or 0):
@@ -6338,7 +6337,6 @@ class RangerGearBot(threading.Thread):
         sleep(0.5)
         if not self._check_device_identity():
             print(f"[{self.device_id}] [DEVICE-FP] หยุด login: device identity ซ้ำ/clone -> ข้ามไฟล์นี้ไป")
-            self.app_missing = True
             return False
         # เช็คว่าเกมติดตั้งอยู่ไหม - retry 3 รอบก่อนตัดสิน
         # (ตอน VM เพิ่งบูต pm อาจตอบว่างเปล่าทั้งที่แอปติดตั้งอยู่ -> อย่าเพิ่งฟันธงจากรอบเดียว)
@@ -6372,6 +6370,7 @@ class RangerGearBot(threading.Thread):
                 # และให้ลูปหลักหยุดหยิบไฟล์ใหม่ (ไฟล์ค้างไว้ในคิวเหมือนเดิม)
                 self.app_missing = True
                 return False
+            self.app_missing = False
         except Exception as e:
             print(f"[{self.device_id}] [WARN] เช็ค package ไม่ได้: {e} - ลองเปิดต่อ")
 
@@ -8426,6 +8425,23 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] [WARN] เช็ค package ไม่ได้ (ครั้งที่ {attempt + 1}/{tries}): {e}")
             if attempt < tries - 1:
                 sleep(3)
+        try:
+            data_res = self.adb_shell(
+                "su -c 'test -d /data/data/com.linecorp.LGRGS && echo YES'", timeout=10)
+            if b"YES" in (data_res.stdout or b""):
+                print(f"[{self.device_id}] [APP-CHECK] pm ไม่ตอบชื่อเกม แต่พบ data directory - ถือว่าติดตั้งอยู่")
+                return True
+        except Exception as e:
+            print(f"[{self.device_id}] [WARN] เช็ค app data directory ไม่ได้: {e}")
+        try:
+            proc_res = self.adb_run([
+                self.adb_cmd, "-s", self.device_id, "shell", "pidof", "com.linecorp.LGRGS"
+            ], timeout=8)
+            if (proc_res.stdout or b"").strip():
+                print(f"[{self.device_id}] [APP-CHECK] พบ process เกมที่กำลังทำงาน - ถือว่าติดตั้งอยู่")
+                return True
+        except Exception as e:
+            print(f"[{self.device_id}] [WARN] เช็ค game process ไม่ได้: {e}")
         return False if answered else None
 
     def _signal_ready(self):
@@ -8511,6 +8527,8 @@ class RangerGearBot(threading.Thread):
                       f"ไม่หยิบ/ไม่ย้ายไฟล์ใดๆ (ไฟล์อยู่ครบในคิวเหมือนเดิม)", flush=True)
                 self.update_gui_status("No app - stopped", "error")
                 return
+            if installed is True:
+                self.app_missing = False
             if installed is None:
                 # adb ตอบไม่ทัน (เปิดหลายเครื่องพร้อมกัน) - ไม่ใช่หลักฐานว่าไม่มีแอป เดินต่อ
                 # ถ้าแอปหายจริงจะไปเจอตอน open_app ระหว่างรันแล้วหยุดตรงนั้นแทน
@@ -8521,11 +8539,21 @@ class RangerGearBot(threading.Thread):
                 # 0. Reload Config
                 load_config()
 
-                # แอปหายระหว่างทาง (crash loop / ถอนแอป) → หยุดหยิบไฟล์ใหม่ทันที
+                # อย่าหยุดถาวรจากธงเก่า: ยืนยัน package ใหม่ก่อนตัดเครื่องออกจากคิว
                 if getattr(self, "app_missing", False):
-                    print(f"[{self.device_id}] ⛔ แอปหายจากเครื่องนี้ — หยุดส่งไฟล์ ไฟล์ที่เหลืออยู่ในคิวครบเหมือนเดิม", flush=True)
-                    self.update_gui_status("No app - stopped", "error")
-                    break
+                    installed = self._is_app_installed()
+                    if installed is True:
+                        self.app_missing = False
+                        print(f"[{self.device_id}] [APP-CHECK] ยืนยันว่าเกมยังติดตั้งอยู่ - ล้างธง app_missing แล้วทำ ID ต่อ", flush=True)
+                    elif installed is None:
+                        print(f"[{self.device_id}] [APP-CHECK] ADB ยังยืนยันสถานะแอปไม่ได้ - รอแล้วตรวจใหม่ ไม่หยุดเครื่อง", flush=True)
+                        self.update_gui_status("Checking app / ADB", "waiting")
+                        sleep(10)
+                        continue
+                    else:
+                        print(f"[{self.device_id}] ⛔ ยืนยันแล้วว่าไม่มีแอป com.linecorp.LGRGS — หยุดเครื่องนี้", flush=True)
+                        self.update_gui_status("No app - stopped", "error")
+                        break
                 # Strict Toggles from configmain.json
                 self.do_ranger = config.get("find_ranger", 0)
                 self.do_gear = (config.get("check-gear", 0) or 
