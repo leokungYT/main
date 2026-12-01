@@ -4,10 +4,28 @@ usage: python test_esc.py [device]   (default 127.0.0.1:5557)
 ยิง 5 รอบ: ESCAPE, BACK, ESCAPE+BACK, tap(480,460), menu
 ดูในจอเกมว่า key ไหนทำให้ popup ปิด / cancel โผล่
 """
-import subprocess, sys, time
+import os, subprocess, sys, time
 
 DEV = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:5557"
-ADB = "adb"
+
+_CANDS = [
+    "F:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+    "C:\\Program Files\\Netease\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
+    "C:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+    "F:\\MuMuPlayerGlobal-12.0\\shell\\adb.exe",
+    "D:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+    "E:\\Program Files\\Netease\\MuMuPlayer\\shell\\adb.exe",
+]
+ADB = next((p for p in _CANDS if os.path.exists(p)), None)
+if not ADB:
+    # fallback: PATH
+    try:
+        subprocess.run(["adb", "version"], capture_output=True, timeout=3, check=True)
+        ADB = "adb"
+    except Exception:
+        print("[ERR] หา adb.exe ไม่เจอ - ส่ง path เองได้: set ADB=full\\path\\adb.exe")
+        ADB = os.environ.get("ADB", "adb")
+print(f"[ADB] using: {ADB}")
 
 def sh(cmd):
     full = [ADB, "-s", DEV, "shell"] + cmd.split()
