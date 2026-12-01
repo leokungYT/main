@@ -17,7 +17,7 @@
     "check_lv": 0,
     "check_ruby_ticket": 0,
     "shopgacha": 0,
-    "swap_shop": 0,
+    "swap_shop": 1,
     "swap_shopevent": 0,
     "kaibyskip": 0,
     "kaibycheck": 0,
@@ -39,7 +39,7 @@
     "use_ocr": 0,
     "minitouch": 0,
     "pos_cache": 1,
-    "channels_img": 0,
+    "channels_img": 1,
     "box_settings": {
         "first_round": 1,
         "second_round": 0
@@ -86,10 +86,10 @@
     "adb_backoff_delay": 1.0,
     "adb_backoff_sec": 60,
     "HERO_MAPPING": {
-        "gachahero1": "Lelouch+",
-        "gachahero2": "LelouchU+",
-        "gachahero3": "Suzaku+",
-        "gachahero4": "SuzakuU+"
+        "gachahero1": "DekuU+",
+        "gachahero2": "Deku+",
+        "gachahero3": "bakugo+",
+        "gachahero4": "bakugoU+"
     },
     "warp_autostart": 0,
     "windscribe_autostart": 0,
@@ -102,8 +102,6 @@
     "host_vpn_full_tunnel": 0,
     "host_vpn_trigger_rotate": 1,
     "host_vpn_trigger_min_gap_sec": 120,
-    "host_vpn_max_tries": 0,
-    "host_vpn_open_web_on_fail": 1,
     "host_vpn_exclude_paths": [
         "ip-mullvad",
         "mullvad"
@@ -146,9 +144,7 @@
     "wg_profile": [
         "ip-chan/main-1",
         "ip-chan/main-2",
-        "ip-chan/main-3",
-        "ip-chan/main-4",
-        "ip-chan/main-5"
+        "ip-chan/main-3"
     ],
     "_wg_profile_hint": "string เดียวหรือ list. ตอนนี้: Windscribe ip-chan เท่านั้น (ตัด ip-boy ออก). backup Mullvad: [\"ip-mullvad-1\"]",
     "_wg_profile_backup_mullvad": [
