@@ -14385,19 +14385,22 @@ class RangerGearBot(threading.Thread):
         _esc_wait = float(config.get("event_back_wait", 0.8))
 
         def _esc_until_cancel(label):
-            # copy เป๊ะจาก _ps_check_fixstage (path ที่ ESC ติดแน่ ๆ): infinite loop, ESCAPE เดี่ยว, ไม่มี try/except, ใช้ default sim
-            print(f"[{self.device_id}] {tag} {label} - รัว ESC จนเจอ cancel")
+            # ใช้ KEYCODE_BACK (ESCAPE ไม่ติดบน MuMu confirmed จาก test_esc.py)
+            print(f"[{self.device_id}] {tag} {label} - รัว BACK จนเจอ cancel")
             _n = 0
             while True:
                 self.last_activity_time = time.time()
-                self.adb_shell("input keyevent KEYCODE_ESCAPE")
+                self.adb_shell("input keyevent KEYCODE_BACK")
                 _n += 1
                 sleep(float(config.get("event_back_wait", 0.8)))
                 self.capture_screen()
                 if self.exists_in_cache("img/cancel.png"):
-                    print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    print(f"[{self.device_id}] {tag} BACK {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
                     self.click("img/cancel.png")
                     sleep(1)
+                    return
+                if _n >= _max_esc:
+                    print(f"[{self.device_id}] {tag} BACK {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
                     return
 
         print(f"[{self.device_id}] {tag} เจอ login-sos1 - เริ่มทำ login-raid (step {step_timeout:.0f}s, sos3 {sos3_timeout:.0f}s)")
@@ -14413,16 +14416,14 @@ class RangerGearBot(threading.Thread):
             _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
             _esc_wait2 = float(config.get("event_back_wait", 0.8))
             _sos2_esc_rounds = int(config.get("login_kaiby_sos2_esc_rounds", 2))
-            print(f"[{self.device_id}] {tag} หลัง sos2 - ยิง BACK+ESC {_sos2_esc_rounds} รอบ")
+            print(f"[{self.device_id}] {tag} หลัง sos2 - ยิง BACK {_sos2_esc_rounds} รอบ")
             for _n in range(1, _sos2_esc_rounds + 1):
                 self.last_activity_time = time.time()
                 self.adb_shell("input keyevent KEYCODE_BACK")
-                sleep(0.3)
-                self.adb_shell("input keyevent KEYCODE_ESCAPE")
                 sleep(_esc_wait2)
                 self.capture_screen()
                 if self.exists_in_cache("img/cancel.png"):
-                    print(f"[{self.device_id}] {tag} BACK+ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    print(f"[{self.device_id}] {tag} BACK {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
                     self.click("img/cancel.png")
                     sleep(1)
                     break
