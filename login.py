@@ -14409,20 +14409,27 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            # sos3 รอได้นาน - story 'Space Station in crisis' + 'TOUCH SCREEN' คั่น
-            # nudge กลางจอล่างทุก 8s ให้ story เลื่อน sos3 ค่อยโผล่
-            # multi-scale match (NET_SCALES) + sim ต่ำ (0.6) - template 207x26 เป็นแบนเนอร์ text
-            # เครื่องสเกลต่างกัน + anti-alias ทำ match ยาก ต้องกวาดสเกล
+            # หลัง sos2 -> รอ fixstage1.bmp แล้วรัว ESC จนเจอ cancel (เหมือน path fixstage1 ปกติ)
             _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-            _sos3_sim = float(config.get("login_kaiby_sos3_sim", 0.6))
-            _sos3_path = self._login_kaiby_img(f"{base}/login-raid/login-sos3.bmp")
-            _p3 = self._multi_scale_wait_click(
-                _sos3_path, sos3_timeout, _sos3_sim,
-                nudge=_nudge_xy, tag=f"{tag} sos3-multiscale")
-            print(f"[{self.device_id}] {tag} sos3 -> {_p3}")
+            _fs_timeout = sos3_timeout if sos3_timeout > 0 else 60
+            _fs_path = self._login_kaiby_img("img/login-kaiby/fixstage/fixstage1.bmp")
+            _p3 = None
+            _t0 = time.time()
+            _last_nudge = 0.0
+            while sos3_timeout == 0 or (time.time() - _t0) < _fs_timeout:
+                self.capture_screen()
+                if self._find_in_screen(_fs_path, 0.8) is not None:
+                    _p3 = True
+                    break
+                if time.time() - _last_nudge >= 8:
+                    try: self.tap(*_nudge_xy)
+                    except Exception: pass
+                    _last_nudge = time.time()
+                sleep(0.8)
+            print(f"[{self.device_id}] {tag} fixstage1 -> {_p3}")
             if _p3:
                 sleep(1)
-                _esc_until_cancel("หลัง sos3")
+                _esc_until_cancel("หลัง sos2 (fixstage1)")
                 _p4 = self._login_kaiby_wait_click(
                     f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
                     nudge=_nudge_xy)
