@@ -12212,6 +12212,17 @@ class RangerGearBot(threading.Thread):
             #     (เดิมต้องผ่าน popup ลอย / เช็คแอพตาย / รอ fixokk ค้าง 5 วิ ก่อนถึงตา fixid เลยช้า)
             fixid_now = self.exists_in_cache("img/fixid.png", similarity=0.9)
 
+            # login-kaiby may show login-sos2 as a floating popup without sos1/event.
+            if not fixid_now and int(config.get("login-kaiby", 0) or 0) == 1 and self._screen is not None:
+                _sos2_path = self._login_kaiby_img("img/login-kaiby/login-raid/login-sos2.bmp")
+                _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
+                _sos2_match = self._best_match_any(self._screen, _sos2_path, self.NET_SCALES)
+                if _sos2_match and _sos2_match[0] >= _sos2_sim:
+                    _sos2_pos = (_sos2_match[1], _sos2_match[2])
+                    print(f"[{self.device_id}] [LOGIN-KAIBY] เจอ login-sos2 ลอย (score {_sos2_match[0]:.2f}, x{_sos2_match[3]:.2f}) -> เริ่ม flow จาก SOS2 ที่ {_sos2_pos}")
+                    self._login_kaiby_sos_sequence(tag="[LOGIN-KAIBY-FLOAT-SOS2]", sos2_pos=_sos2_pos)
+                    continue
+
             # === เช็คว่าเกมยังรันอยู่จริงไหม (เช็คทุกๆ 15 รอบ ป้องกันหน่วง) ===
             if loop_count % 15 == 0 and not fixid_now:
                 try:
