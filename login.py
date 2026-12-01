@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.24"
+BOT_VERSION = "5.9.25"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14300,6 +14300,10 @@ class RangerGearBot(threading.Thread):
         next_nudge = start + _nudge_every
         while timeout <= 0 or time.time() < start + timeout:
             self.last_activity_time = time.time()   # กำลังรอขั้นถัดไป - ไม่ให้ safety 500s รีสตาร์ท
+            # dead-game guard: pidof LGRGS หาย -> ไม่มีทางเจอรูป - โยน restart ให้ handler ข้างบน
+            if self._app_is_gone():
+                print(f"[{self.device_id}] [LOGIN-KAIBY] เกมเด้งออก (pidof ไม่เจอ) ขณะรอ {os.path.basename(path)} - raise RestartTimeoutError")
+                raise RestartTimeoutError(f"wait_click: game gone while waiting for {os.path.basename(path)}")
             self.capture_screen()
             self._ps_check_fixstage()
             self._ps_float_flow100_check()
@@ -14487,6 +14491,10 @@ class RangerGearBot(threading.Thread):
         next_log = start + 30
         while timeout <= 0 or time.time() < start + timeout:
             self.last_activity_time = time.time()
+            # dead-game guard
+            if self._app_is_gone():
+                print(f"[{self.device_id}] {tag} เกมเด้งออก (pidof ไม่เจอ) - raise RestartTimeoutError")
+                raise RestartTimeoutError(f"multi_scale_wait_click: game gone while waiting for {os.path.basename(path)}")
             self.capture_screen()
             if self._screen is not None:
                 _b = self._best_match_any(self._screen, path, self.NET_SCALES)
@@ -14537,8 +14545,13 @@ class RangerGearBot(threading.Thread):
                 except Exception: pass
 
             _n = 0
-            while True:
+            _esc_max = int(config.get("login_kaiby_sos_max_esc", 40))
+            while _n < _esc_max:
                 self.last_activity_time = time.time()
+                # dead-game guard
+                if self._app_is_gone():
+                    print(f"[{self.device_id}] {tag} {label} - เกมเด้งออก (pidof ไม่เจอ) ขณะ ESC - raise RestartTimeoutError")
+                    raise RestartTimeoutError(f"esc_until_cancel: game gone during {label}")
                 # 1) ESCAPE x3
                 for _ in range(3): _raw(["input", "keyevent", "KEYCODE_ESCAPE"]); time.sleep(0.2)
                 # 2) BACK x3
