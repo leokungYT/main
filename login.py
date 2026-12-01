@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.14"
+BOT_VERSION = "5.9.15"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8820,9 +8820,17 @@ class RangerGearBot(threading.Thread):
             print(f"[{self.device_id}] Move error ({dst_dir}): {e}")
 
     def handle_success(self, file_path):
-        # กันกรณี flow return "success" ก่อนถึง process_check_ruby_ticket ตอนท้าย
-        # -> ลองอ่าน ruby/ticket ตอนนี้ (ถ้าเปิด config + ยังไม่ได้อ่าน)
-        self._ensure_ruby_ticket()
+        # ใช้ snapshot ที่เก็บไว้ก่อน clear_and_restart (app ตายแล้ว - re-check ไม่ได้)
+        if not getattr(self, "_ruby_ticket", None):
+            _pend = getattr(self, "_pending_ruby_ticket", None)
+            if _pend:
+                self._ruby_ticket = _pend
+                self._pending_ruby_ticket = None
+        if getattr(self, "_account_level", None) is None:
+            _pl = getattr(self, "_pending_level", None)
+            if _pl is not None:
+                self._account_level = _pl
+                self._pending_level = None
         # เล่นด่าน 30/100/150 (play30/100/150) จบในรอบนี้ -> ส่งออก play-stage30-100-150/ ชื่อเดิม
         if getattr(self, "_play_stage_done", False):
             self._play_stage_done = False      # ใช้ครั้งเดียวต่อไฟล์
@@ -11239,6 +11247,17 @@ class RangerGearBot(threading.Thread):
         self.clear_specific_shared_prefs()
         self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
         sleep(2)
+        # snapshot ruby/ticket + level ก่อน _reset_per_id_state() ลบทิ้ง
+        # handle_success / handle_level_sorted เรียกหลัง clear - ถ้าไม่ snapshot ไฟล์ไม่มี tag
+        try:
+            _rt = getattr(self, "_ruby_ticket", None)
+            if _rt:
+                self._pending_ruby_ticket = _rt
+            _lv = getattr(self, "_account_level", None)
+            if _lv is not None:
+                self._pending_level = _lv
+        except Exception:
+            pass
         self._reset_per_id_state()
 
     # =========================================================
@@ -11725,8 +11744,12 @@ class RangerGearBot(threading.Thread):
         ชื่อโฟลเดอร์ห้ามมี < > : " / \ | ? *  — Windows สร้างไม่ได้
         จึง default เป็น lv-under5 / lv5+ (เปลี่ยนได้ที่ lv_low_dir / lv_high_dir)
         """
-        # กัน flow มาตรงนี้โดยไม่ได้อ่าน ruby/ticket ก่อน (ไฟล์เลยไม่มี tag)
-        self._ensure_ruby_ticket()
+        # ใช้ snapshot ก่อน clear_and_restart (app ตายแล้ว - re-check ไม่ได้)
+        if not getattr(self, "_ruby_ticket", None):
+            _pend = getattr(self, "_pending_ruby_ticket", None)
+            if _pend:
+                self._ruby_ticket = _pend
+                self._pending_ruby_ticket = None
         lv = getattr(self, "_account_level", None)
         if lv is None:
             self.handle_success(file_path)           # อ่านไม่ได้ = ทำเหมือนสำเร็จปกติ
