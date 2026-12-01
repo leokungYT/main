@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.34"
+BOT_VERSION = "5.9.33"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10015,20 +10015,17 @@ class RangerGearBot(threading.Thread):
             self.click("img/fixaccep.png")
             sleep(0.3)
 
-        # login-sos1 (SOS popup "Wait! An SOS signal..."): multi-scale match + lower sim
-        # template เล็ก 56x22 - exists_in_cache fixed-scale ที่ 0.7 พลาดบ่อย
-        # _best_match_any กวาด NET_SCALES (1.0, 0.75, 1.5, 0.67, ...) ที่ sim 0.5 จับได้แน่
-        _sos_sim = float(config.get("login_kaiby_sos_sim", 0.5))
-        _sos1_tpl = self._login_kaiby_img("img/login-kaiby/login-raid/login-sos1.bmp")
-        if self._screen is not None:
-            _b = self._best_match_any(self._screen, _sos1_tpl, self.NET_SCALES)
-            if _b is not None and _b[0] >= _sos_sim:
-                print(f"[{self.device_id}] [POPUP] login-sos1 detected (score {_b[0]:.2f}, x{_b[3]:.2f}) - running SOS sequence...")
-                try:
-                    self._login_kaiby_sos_sequence(tag="[POPUP-SOS]")
-                except Exception as _e:
-                    print(f"[{self.device_id}] [POPUP] SOS sequence error: {_e}")
-                self._raw_capture()
+        # login-sos1 (SOS popup "Wait! An SOS signal..."): เจอทุกที่กดทันที แล้วรัน sequence
+        # (login-sos2/sos3/ESC/sos4/new5/ESC) - popup อาจเด้งนอก _login_kaiby_flow
+        # sim 0.7 (เดิม 0.8) - template เล็ก 56x22 กันตัวหนังสือซ้อนป๊อปอัพอื่นทำ false negative
+        _sos_sim = float(config.get("login_kaiby_sos_sim", 0.7))
+        if self.exists_in_cache(self._login_kaiby_img("img/login-kaiby/login-raid/login-sos1.bmp"), similarity=_sos_sim):
+            print(f"[{self.device_id}] [POPUP] login-sos1 detected (sim>={_sos_sim}) - running SOS sequence...")
+            try:
+                self._login_kaiby_sos_sequence(tag="[POPUP-SOS]")
+            except Exception as _e:
+                print(f"[{self.device_id}] [POPUP] SOS sequence error: {_e}")
+            self._raw_capture()
 
         # fixnewgacha / fixgems popup (ป๊อปอัพเพชรม่วง "Not enough gems"): เจอที่ไหนก็กด
         # หา fixgems1 (ปุ่ม OK) ก่อน - ไม่เจอค่อย fallback (476,394) - วนสูงสุด 5 รอบ
@@ -14643,13 +14640,8 @@ class RangerGearBot(threading.Thread):
             self.capture_screen()
             return self.exists_in_cache(_sos1_path, similarity=_sos_sim if False else 0.7)
 
-        # sim ไล่ลดทีละ step - เริ่มสูงสุด -> ลงถึง floor จนกว่า sos2 match หรือ popup หาย
-        _sos2_sim_step = float(config.get("login_kaiby_sos2_sim_step", 0.05))
-        _sos2_sim_floor = float(config.get("login_kaiby_sos2_sim_floor", 0.35))
-        _cur_sim = _sos2_sim
         _p2 = None
-        _retry = 0
-        while True:
+        for _retry in range(_sos2_max_retry + 1):
             # (A) preferred: รอ verify-lab.bmp โผล่ (ไม่เกิน _lab_wait) -> กดพิกัด _lab_tap
             _lab_deadline = time.time() + _lab_wait
             _lab_hit = False
@@ -14664,10 +14656,9 @@ class RangerGearBot(threading.Thread):
                     break
                 sleep(0.5)
             if not _lab_hit:
-                # (B) fallback: sos2 multi-scale ที่ sim ไล่ลด
-                print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}, sim={_cur_sim:.2f})")
+                # (B) fallback: sos2 multi-scale + blind tap
                 _p2 = self._multi_scale_wait_click(
-                    _sos2_path, step_timeout, _cur_sim,
+                    _sos2_path, step_timeout, _sos2_sim,
                     nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
                 print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) -> {_p2}")
                 if not _p2:
@@ -14694,11 +14685,10 @@ class RangerGearBot(threading.Thread):
             if not _popup_still_up():
                 print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง ESC/BACK รัว")
                 break
-            # ลด sim ก่อน retry รอบถัดไป (ค่อย ๆ ผ่อน threshold จนกว่าจะเจอ)
-            _cur_sim = max(_sos2_sim_floor, _cur_sim - _sos2_sim_step)
-            _retry += 1
-            print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ รอบ {_retry+1} (sim ลดเป็น {_cur_sim:.2f})")
-            # ไม่มี cap แล้ว - วนจนกว่า popup หายไปเอง (dead-game guard ใน wait_click จะเลิกเองถ้าเกมตาย)
+            if _retry < _sos2_max_retry:
+                print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ ({_retry+2}/{_sos2_max_retry+1})")
+            else:
+                print(f"[{self.device_id}] {tag} sos2 - popup ยังค้างครบ {_sos2_max_retry} รอบ - ไปต่อ")
         _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 + blind-tap")
         _p4 = self._login_kaiby_wait_click(
             f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
