@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.12"
+BOT_VERSION = "5.9.13"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -12490,56 +12490,49 @@ class RangerGearBot(threading.Thread):
                                   f"restart ตั้งแต่ start แอพ")
                             raise RestartTimeoutError(f"DIST: game crashed during {_tag}")
 
-                    print(f"[{self.device_id}] [DIST] Waiting for distskip.png...")
-                    skip_start = time.time()
-                    while not self.exists("img/distskip.png", similarity=0.8):
-                        if time.time() - skip_start > 60: break
-                        _dist_app_guard("wait distskip")
-                        sleep(0.4)
-                    self.click("img/distskip.png", similarity=0.8)
-                    sleep(0.4)
+                    # timeout สั้น (10s) + exit เร็วถ้า template file หาย - กันค้างยาวแล้วไม่ไปต่อ config tasks (ruby/ticket/รับของ)
+                    _dist_wait_sec = float(config.get("dist_step_wait_sec", 10))
 
-                    print(f"[{self.device_id}] [DIST] Waiting for stagespecal.png...")
-                    spec_start = time.time()
-                    while not self.exists("img/stagespecal.png", similarity=0.8):
-                        if time.time() - spec_start > 60: break
-                        _dist_app_guard("wait stagespecal")
-                        sleep(0.4)
-                    self.click("img/stagespecal.png", similarity=0.8)
-                    sleep(0.4)
+                    def _dist_wait(name, path):
+                        if not os.path.exists(path):
+                            print(f"[{self.device_id}] [DIST] {name} file ไม่มี ({path}) - ข้าม")
+                            return False
+                        print(f"[{self.device_id}] [DIST] Waiting for {name} (max {_dist_wait_sec:.0f}s)...")
+                        _t0 = time.time()
+                        while not self.exists(path, similarity=0.8):
+                            if time.time() - _t0 > _dist_wait_sec:
+                                print(f"[{self.device_id}] [DIST] {name} ไม่โผล่ใน {_dist_wait_sec:.0f}s - ข้าม")
+                                return False
+                            _dist_app_guard(f"wait {name}")
+                            sleep(0.4)
+                        return True
 
-                    print(f"[{self.device_id}] [DIST] Waiting and clicking backdist.png until gone...")
-                    # Wait for it to appear first
-                    backdist_wait_start = time.time()
-                    while not self.exists("img/backdist.png", similarity=0.8):
-                        if time.time() - backdist_wait_start > 60: break
-                        _dist_app_guard("wait backdist")
+                    if _dist_wait("distskip", "img/distskip.png"):
+                        self.click("img/distskip.png", similarity=0.8)
                         sleep(0.4)
-                    # Click until it disappears
-                    while True:
-                        self.capture_screen()
-                        if self.exists_in_cache("img/backdist.png", similarity=0.8):
-                            self.click("img/backdist.png", similarity=0.8)
-                            sleep(0.6)
-                        else:
-                            break
 
-                    print(f"[{self.device_id}] [DIST] Waiting and clicking backdist1.png until gone...")
-                    # Wait for it to appear first
-                    back1_wait_start = time.time()
-                    while not self.exists("img/backdist1.png", similarity=0.8):
-                        if time.time() - back1_wait_start > 60: break
-                        _dist_app_guard("wait backdist1")
+                    if _dist_wait("stagespecal", "img/stagespecal.png"):
+                        self.click("img/stagespecal.png", similarity=0.8)
                         sleep(0.4)
-                    # Click until it disappears
-                    while True:
-                        self.capture_screen()
-                        if self.exists_in_cache("img/backdist1.png", similarity=0.8):
-                            self.click("img/backdist1.png", similarity=0.8)
-                            sleep(0.6)
-                        else:
-                            break
-                    
+
+                    if _dist_wait("backdist", "img/backdist.png"):
+                        while True:
+                            self.capture_screen()
+                            if self.exists_in_cache("img/backdist.png", similarity=0.8):
+                                self.click("img/backdist.png", similarity=0.8)
+                                sleep(0.6)
+                            else:
+                                break
+
+                    if _dist_wait("backdist1", "img/backdist1.png"):
+                        while True:
+                            self.capture_screen()
+                            if self.exists_in_cache("img/backdist1.png", similarity=0.8):
+                                self.click("img/backdist1.png", similarity=0.8)
+                                sleep(0.6)
+                            else:
+                                break
+
                     print(f"[{self.device_id}] [DIST] dist sequence complete.")
 
                 elif found_fixbylv:
