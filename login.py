@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.27"
+BOT_VERSION = "5.9.28"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14599,28 +14599,19 @@ class RangerGearBot(threading.Thread):
         _p1 = self._login_kaiby_wait_click(f"{base}/login-raid/login-sos1.bmp", step_timeout)
         print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
-        # sos2 - multi-scale + sim ต่ำ + fallback blind-tap พิกัดเดิมที่เคยเจอ
-        # ไม่ใส่ nudge: การแตะ (480,460) ระหว่างรอทำให้ sos2 popup หายไปก่อน template match ติด
-        # (sos2 อยู่หน้า popup ยืนยัน SOS ไม่ใช่ story TOUCH SCREEN)
-        _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
-        _sos2_sec = float(config.get("login_kaiby_sos2_sec", 30))
-        _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
-        _p2 = self._multi_scale_wait_click(
-            _sos2_path, _sos2_sec, _sos2_sim,
-            nudge=None, tag=f"{tag} sos2-ms")
-        print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
-        if not _p2:
-            # fallback: blind tap พิกัด sos2 button (จาก log 722,165) - ปรับผ่าน config
-            _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
-            print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
-            try:
-                for _i in range(3):
-                    self.tap(*_sos2_fallback)
-                    sleep(0.5)
-            except Exception: pass
-        # เจอหรือไม่เจอ sos2 - ยิง BACK+tap ปิด popup/story screen เสมอ (เลิก gate)
+        # sos2 - blind tap ตรง ๆ ไม่รอ template (match ไม่ติดเลยในทุก sim/scale)
+        # พิกัด (722,165) จาก log เก่าที่เคย tap ติด ปรับผ่าน config
+        _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
+        _sos2_wait_before = float(config.get("login_kaiby_sos2_wait_before", 3))
+        print(f"[{self.device_id}] {tag} sos2 - รอ {_sos2_wait_before:.0f}s ให้จอเปลี่ยน แล้ว blind tap {_sos2_fallback} x3")
+        sleep(_sos2_wait_before)
+        try:
+            for _i in range(3):
+                self.tap(*_sos2_fallback)
+                sleep(0.5)
+        except Exception: pass
         sleep(1)
-        _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 + blind-tap")
+        _esc_until_cancel("หลัง sos2 blind-tap")
         _p4 = self._login_kaiby_wait_click(
             f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
             nudge=_nudge_xy)
