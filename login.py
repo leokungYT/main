@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.20"
+BOT_VERSION = "5.9.21"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10512,11 +10512,17 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] Backed up to: {dst}")
             else:
                 # ล็อกอินสำเร็จแต่ไม่เจอ hero/gear -> เก็บเข้า login-success (ไม่ใช่ not-found)
-                success_dir = "login-success"
-                if not os.path.exists(success_dir): os.makedirs(success_dir)
-                dst = os.path.join(success_dir, filename)
-                self.adb_run([self.adb_cmd, '-s', self.device_id, 'pull', temp_remote, dst])
-                print(f"[{self.device_id}] Backed up to login-success: {dst}")
+                # กัน: เปิด check_ruby_ticket แต่อ่าน ruby ไม่ได้ -> ไม่ pull เข้า login-success
+                # (handle_success จะ requeue ไฟล์ input กลับ input-id แทน)
+                if config.get("check_ruby_ticket", 0) and not getattr(self, "_ruby_ticket", None):
+                    print(f"[{self.device_id}] [BACKUP] เปิด check_ruby_ticket แต่ยังไม่มี _ruby_ticket "
+                          f"- skip pull เข้า login-success (handle_success จะ requeue)")
+                else:
+                    success_dir = "login-success"
+                    if not os.path.exists(success_dir): os.makedirs(success_dir)
+                    dst = os.path.join(success_dir, filename)
+                    self.adb_run([self.adb_cmd, '-s', self.device_id, 'pull', temp_remote, dst])
+                    print(f"[{self.device_id}] Backed up to login-success: {dst}")
             
             self.adb_shell(f"rm -f {temp_remote}")
         except Exception as e:
