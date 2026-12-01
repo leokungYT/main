@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.23"
+BOT_VERSION = "5.9.24"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8326,9 +8326,24 @@ class RangerGearBot(threading.Thread):
                                         checked_waitgacha = True
                                         break
                                 if found_waitgacha:
-                                    fixnewgacha_pos = find_cond('img/fixnewgacha.png')
-                                    if fixnewgacha_pos:
-                                        device.tap(476, 394)
+                                    # fixnewgacha popup: หา fixgems1 (ปุ่ม OK) ก่อน - ไม่เจอค่อย fallback (476,394)
+                                    # วนกดสูงสุด 5 รอบเผื่อป๊อปอัพซ้อน (จับ fixgems.png ด้วย ถ้าภาพนั้นตรงกว่า)
+                                    _bn = find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')
+                                    if _bn:
+                                        for _try in range(5):
+                                            _ok = find_cond('img/fixgems1.png')
+                                            if _ok and len(_ok) >= 2:
+                                                _tx, _ty = _ok[0], _ok[1]
+                                                print(f"[{device.device_id}] fixnewgacha - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
+                                            else:
+                                                _tx, _ty = 476, 394
+                                                print(f"[{device.device_id}] fixnewgacha - fallback tap ({_tx},{_ty}) [try {_try+1}/5]")
+                                            device.tap(_tx, _ty)
+                                            sleep(1)
+                                            device.capture_screen()
+                                            if not (find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')):
+                                                print(f"[{device.device_id}] fixnewgacha - หายแล้วหลังกด {_try+1} ครั้ง")
+                                                break
                                         checked_waitgacha = True
                                         if check_gachaout_after_click(): return "random-Fail"
                                         break
