@@ -14408,44 +14408,43 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
         if _p2:
             sleep(1)
-            # หลัง sos2 -> รอ fixstage1.bmp แล้วรัว ESC จนเจอ cancel (เหมือน path fixstage1 ปกติ)
+            # หลัง sos2: รัว ESC + tap nudge "TOUCH SCREEN" สลับกันจนเจอ cancel
+            # (ไม่รอ fixstage1 เพราะหน้า SOS story ไม่โผล่ fixstage1)
             _nudge_xy = tuple(config.get("login_kaiby_sos3_nudge", [480, 460]))
-            _fs_timeout = sos3_timeout if sos3_timeout > 0 else 60
-            _fs_path = self._login_kaiby_img("img/login-kaiby/fixstage/fixstage1.bmp")
-            _p3 = None
-            _t0 = time.time()
-            _last_nudge = 0.0
-            while sos3_timeout == 0 or (time.time() - _t0) < _fs_timeout:
+            _esc_wait2 = float(config.get("event_back_wait", 0.8))
+            print(f"[{self.device_id}] {tag} หลัง sos2 - รัว ESC + tap nudge จนเจอ cancel")
+            _n = 0
+            while True:
+                self.last_activity_time = time.time()
+                self.adb_shell("input keyevent KEYCODE_ESCAPE")
+                try: self.tap(*_nudge_xy)
+                except Exception: pass
+                _n += 1
+                sleep(_esc_wait2)
                 self.capture_screen()
-                if self._find_in_screen(_fs_path, 0.8) is not None:
-                    _p3 = True
-                    break
-                if time.time() - _last_nudge >= 8:
-                    try: self.tap(*_nudge_xy)
-                    except Exception: pass
-                    _last_nudge = time.time()
-                sleep(0.8)
-            print(f"[{self.device_id}] {tag} fixstage1 -> {_p3}")
-            if _p3:
-                sleep(1)
-                _esc_until_cancel("หลัง sos2 (fixstage1)")
-                _p4 = self._login_kaiby_wait_click(
-                    f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
-                    nudge=_nudge_xy)
-                print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
-                if _p4:
+                if self.exists_in_cache("img/cancel.png"):
+                    print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง เจอ cancel - กด แล้วหยุด")
+                    self.click("img/cancel.png")
                     sleep(1)
-                    _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
-                    print(f"[{self.device_id}] {tag} new5 -> {_pn}")
-                    if _pn:
-                        sleep(1)
-                        _esc_until_cancel("หลัง new5")
-                    else:
-                        print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
+                    break
+                if _n >= _max_esc:
+                    print(f"[{self.device_id}] {tag} ESC {_n} ครั้ง ยังไม่เจอ cancel - เลิก")
+                    break
+            _p4 = self._login_kaiby_wait_click(
+                f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
+                nudge=_nudge_xy)
+            print(f"[{self.device_id}] {tag} sos4 -> {_p4}")
+            if _p4:
+                sleep(1)
+                _pn = self._login_kaiby_wait_click("img/new5.png", step_timeout)
+                print(f"[{self.device_id}] {tag} new5 -> {_pn}")
+                if _pn:
+                    sleep(1)
+                    _esc_until_cancel("หลัง new5")
                 else:
-                    print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
+                    print(f"[{self.device_id}] {tag} ไม่เจอ new5 ใน {step_timeout:.0f}s - จบ SOS flow (ไม่ ESC)")
             else:
-                print(f"[{self.device_id}] {tag} sos3 wait returned None - จบ SOS flow (ไม่ ESC)")
+                print(f"[{self.device_id}] {tag} ไม่เจอ sos4 ใน {sos4_timeout:.0f}s - จบ SOS flow")
         else:
             print(f"[{self.device_id}] {tag} ไม่เจอ sos2 ใน {step_timeout:.0f}s - ยอมแพ้ (ไม่ ESC)")
 
