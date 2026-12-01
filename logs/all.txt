@@ -13348,3 +13348,76 @@
 [2026-11-09 21:35:15] [WG-GEN] + Windscribe-Jakarta-Old-Town-WG.conf  (ID cgk-391-wg.whiskergalaxy.com)
 [2026-11-09 21:35:15] [WG-GEN] สร้างเพิ่ม 14 ไฟล์ - ตอนนี้มี 15 ไฟล์ใน wg/ip-chan/main-3/
 [2026-11-09 21:35:15] [CONFIG] wg_profile -> รวม 30 ไฟล์จาก 3 โฟลเดอร์ (wg/ip-chan/main-1, wg/ip-chan/main-2, wg/ip-chan/main-3) -> wg_dir='wg/.pool'
+[2026-12-01 18:27:03] ============================================
+[2026-12-01 18:27:03]   Cloudflare WARP + norandom-reid Bot
+[2026-12-01 18:27:03] ============================================
+[2026-12-01 18:27:03] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-01 18:27:03] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-01 18:27:03] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-01 18:27:03] === Auto Ranger+Gear Script v5.9.23 ===
+[2026-12-01 18:27:03] [VERSION] v5.9.23 | ไฟล์แก้ล่าสุด 2026-12-01 18:16
+[2026-12-01 18:27:03] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:27:03] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:27:03] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:27:03] [CLEANUP] Removed old shared_stats.json
+[2026-12-01 18:27:03] [ADB] Found file at c:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-01 18:27:03] [ADB] Verified: c:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-01 18:27:03] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-01 18:27:06] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-01 18:27:08] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-01 18:27:08] --- Scan Complete ---
+[2026-12-01 18:27:14] [INFO] Connected Devices (1): emulator-5562
+[2026-12-01 18:27:14] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:27:22] [INFO] Pre-loading OCR model...
+[2026-12-01 18:27:48] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-01 18:27:48] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-01 18:27:55] [OK] EasyOCR model loaded!
+[2026-12-01 18:27:55] [OK] OCR model loaded.
+[2026-12-01 18:27:55] [FILE] Found 0 files in c:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-01 18:27:55] [FILE] Found 25561 files in c:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-01 18:27:55] [FILE] คิวรวมทั้งหมด 25561 ไฟล์ (backup + input-id)
+[2026-12-01 18:27:55] [32m[START] Launching GUI Mode...[0m
+[2026-12-01 18:27:57] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-01 18:27:57] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-01 18:28:03] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:03] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:03] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:29] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:29] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:29] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:29] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:29] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:29] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:31] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:31] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:31] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:32] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:32] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:32] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:32] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:32] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:32] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:28:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:28:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:28:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:29:03] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:29:03] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:29:03] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:29:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:29:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:29:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:30:03] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:30:03] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:30:03] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:30:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:30:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:30:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:31:03] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:31:03] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:31:03] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-01 18:31:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-01 18:31:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
+[2026-12-01 18:31:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)

@@ -14624,12 +14624,11 @@ class RangerGearBot(threading.Thread):
         # sos2 - 2 ทาง:
         #  (A) รอเจอ verify-lab.bmp -> กดพิกัด login_kaiby_sos2_lab_tap (default 777,198) = ทาง preferred
         #  (B) fallback: multi-scale sos2.bmp + nudge + sim ต่ำ + blind-tap (722,165)
-        # retry loop: หลังกด ถ้าจอยังเห็น login-sos1 ครบ 10s -> กดซ้ำ (max login_kaiby_sos2_max_retry รอบ)
+        # retry after each check while login-sos1 remains; keep the existing ESC/BACK recovery
         _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
         _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
         _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
         _sos2_retry_sec = float(config.get("login_kaiby_sos2_retry_sec", 10))
-        _sos2_max_retry = int(config.get("login_kaiby_sos2_max_retry", 4))
         _sos1_path = self._login_kaiby_img(f"{base}/login-raid/login-sos1.bmp")
         _lab_path = self._login_kaiby_img(f"{base}/login-raid/verify-lab.bmp")
         _lab_sim = float(config.get("login_kaiby_verify_lab_sim", 0.7))
@@ -14641,7 +14640,8 @@ class RangerGearBot(threading.Thread):
             return self.exists_in_cache(_sos1_path, similarity=_sos_sim if False else 0.7)
 
         _p2 = None
-        for _retry in range(_sos2_max_retry + 1):
+        _retry = 0
+        while True:
             # (A) preferred: รอ verify-lab.bmp โผล่ (ไม่เกิน _lab_wait) -> กดพิกัด _lab_tap
             _lab_deadline = time.time() + _lab_wait
             _lab_hit = False
@@ -14673,8 +14673,7 @@ class RangerGearBot(threading.Thread):
             if not _popup_still_up():
                 print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง try {_retry+1}")
                 break
-            # popup ยังค้าง - ยิง ESC/BACK รัวก่อน retry
-            print(f"[{self.device_id}] {tag} sos2 - popup ยังค้างครบ {_sos2_retry_sec:.0f}s - ESC+BACK รัว ก่อนลองใหม่")
+            print(f"[{self.device_id}] {tag} sos2 - popup ยังอยู่ครบ {_sos2_retry_sec:.0f}s - ESC+BACK ก่อนลองใหม่")
             try:
                 for _k in ("KEYCODE_ESCAPE", "KEYCODE_BACK"):
                     for _ in range(3):
@@ -14683,12 +14682,10 @@ class RangerGearBot(threading.Thread):
             except Exception: pass
             sleep(1)
             if not _popup_still_up():
-                print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง ESC/BACK รัว")
+                print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง ESC/BACK")
                 break
-            if _retry < _sos2_max_retry:
-                print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ ({_retry+2}/{_sos2_max_retry+1})")
-            else:
-                print(f"[{self.device_id}] {tag} sos2 - popup ยังค้างครบ {_sos2_max_retry} รอบ - ไปต่อ")
+            _retry += 1
+            print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ ({_retry+1})")
         _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 + blind-tap")
         _p4 = self._login_kaiby_wait_click(
             f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
