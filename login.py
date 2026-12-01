@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.29"
+BOT_VERSION = "5.9.30"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14600,21 +14600,53 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] {tag} sos1 -> {_p1}")
         sleep(1)
         # sos2 - restore ลอจิกช่วงบ่าย v5.9.23: multi-scale + nudge + sim ต่ำ + blind-tap fallback
+        # + retry loop: หลังกด ถ้าจอยังเห็น login-sos1 (popup SOS ยังอยู่) ครบ 10s -> กดซ้ำ
+        # วนสูงสุด login_kaiby_sos2_max_retry (default 4) ครั้ง
         _sos2_sim = float(config.get("login_kaiby_sos2_sim", 0.6))
         _sos2_path = self._login_kaiby_img(f"{base}/login-raid/login-sos2.bmp")
-        _p2 = self._multi_scale_wait_click(
-            _sos2_path, step_timeout, _sos2_sim,
-            nudge=_nudge_xy, tag=f"{tag} sos2-ms")
-        print(f"[{self.device_id}] {tag} sos2 -> {_p2}")
-        if not _p2:
-            _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
-            print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
+        _sos2_fallback = tuple(config.get("login_kaiby_sos2_blind_tap", [722, 165]))
+        _sos2_retry_sec = float(config.get("login_kaiby_sos2_retry_sec", 10))
+        _sos2_max_retry = int(config.get("login_kaiby_sos2_max_retry", 4))
+        _sos1_path = self._login_kaiby_img(f"{base}/login-raid/login-sos1.bmp")
+
+        def _popup_still_up():
+            self.capture_screen()
+            return self.exists_in_cache(_sos1_path, similarity=_sos_sim if False else 0.7)
+
+        _p2 = None
+        for _retry in range(_sos2_max_retry + 1):
+            _p2 = self._multi_scale_wait_click(
+                _sos2_path, step_timeout, _sos2_sim,
+                nudge=_nudge_xy, tag=f"{tag} sos2-ms try {_retry+1}")
+            print(f"[{self.device_id}] {tag} sos2 (try {_retry+1}) -> {_p2}")
+            if not _p2:
+                print(f"[{self.device_id}] {tag} sos2 ไม่เจอ - blind tap {_sos2_fallback}")
+                try:
+                    for _i in range(3):
+                        self.tap(*_sos2_fallback)
+                        sleep(0.5)
+                except Exception: pass
+            # รอ sos2_retry_sec แล้วเช็ค popup ยังอยู่ไหม
+            sleep(_sos2_retry_sec)
+            if not _popup_still_up():
+                print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง try {_retry+1}")
+                break
+            # popup ยังค้าง - ยิง ESC/BACK รัวก่อน retry
+            print(f"[{self.device_id}] {tag} sos2 - popup ยังค้างครบ {_sos2_retry_sec:.0f}s - ESC+BACK รัว ก่อนลองใหม่")
             try:
-                for _i in range(3):
-                    self.tap(*_sos2_fallback)
-                    sleep(0.5)
+                for _k in ("KEYCODE_ESCAPE", "KEYCODE_BACK"):
+                    for _ in range(3):
+                        self.adb_shell(f"input keyevent {_k}")
+                        sleep(0.2)
             except Exception: pass
-        sleep(1)
+            sleep(1)
+            if not _popup_still_up():
+                print(f"[{self.device_id}] {tag} sos2 - popup ไปแล้วหลัง ESC/BACK รัว")
+                break
+            if _retry < _sos2_max_retry:
+                print(f"[{self.device_id}] {tag} sos2 - ลองใหม่ ({_retry+2}/{_sos2_max_retry+1})")
+            else:
+                print(f"[{self.device_id}] {tag} sos2 - popup ยังค้างครบ {_sos2_max_retry} รอบ - ไปต่อ")
         _esc_until_cancel("หลัง sos2" if _p2 else "หลัง sos1 + blind-tap")
         _p4 = self._login_kaiby_wait_click(
             f"{base}/login-raid/login-sos4.bmp", sos4_timeout,
