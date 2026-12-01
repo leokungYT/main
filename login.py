@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.25"
+BOT_VERSION = "5.9.26"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10026,6 +10026,26 @@ class RangerGearBot(threading.Thread):
             except Exception as _e:
                 print(f"[{self.device_id}] [POPUP] SOS sequence error: {_e}")
             self._raw_capture()
+
+        # fixnewgacha / fixgems popup (ป๊อปอัพเพชรม่วง "Not enough gems"): เจอที่ไหนก็กด
+        # หา fixgems1 (ปุ่ม OK) ก่อน - ไม่เจอค่อย fallback (476,394) - วนสูงสุด 5 รอบ
+        if (self.exists_in_cache("img/fixnewgacha.png", similarity=0.8)
+                or self.exists_in_cache("img/fixgems.png", similarity=0.8)):
+            print(f"[{self.device_id}] [POPUP] fixnewgacha/fixgems detected - clearing...")
+            for _try in range(5):
+                _ok_pos = self._find_in_screen("img/fixgems1.png", 0.8)
+                if _ok_pos:
+                    print(f"[{self.device_id}] [POPUP] fixnewgacha - กด fixgems1 ({_ok_pos[0]},{_ok_pos[1]}) [try {_try+1}/5]")
+                    self.tap(_ok_pos[0], _ok_pos[1])
+                else:
+                    print(f"[{self.device_id}] [POPUP] fixnewgacha - fallback tap (476,394) [try {_try+1}/5]")
+                    self.tap(476, 394)
+                sleep(1)
+                self._raw_capture()
+                if not (self.exists_in_cache("img/fixnewgacha.png", similarity=0.8)
+                        or self.exists_in_cache("img/fixgems.png", similarity=0.8)):
+                    print(f"[{self.device_id}] [POPUP] fixnewgacha - หายแล้วหลังกด {_try+1} ครั้ง")
+                    break
 
         # fixnetv3.png: Global Network Popup Check (Special coordinates 472, 361)
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
