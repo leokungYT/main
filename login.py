@@ -18,7 +18,7 @@ import struct
 import re
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.15"
+BOT_VERSION = "5.9.16"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8555,6 +8555,19 @@ class RangerGearBot(threading.Thread):
                             self.handle_success(xml_file)
                             ui_stats.update(success=ui_stats.success_count + 1, processed=ui_stats.processed_files + 1)
                             self.update_gui_status("Completed", "idle")
+                        elif status == "unkhow_requeue":
+                            # เจอ unkhow -> ย้ายไฟล์กลับ input-id รอรอบถัดไป
+                            try:
+                                _dst_dir = "input-id"
+                                os.makedirs(_dst_dir, exist_ok=True)
+                                _dst = os.path.join(_dst_dir, os.path.basename(xml_file))
+                                if os.path.abspath(xml_file) != os.path.abspath(_dst):
+                                    shutil.move(xml_file, _dst)
+                                print(f"[{self.device_id}] [UNKHOW] requeued -> {_dst}")
+                            except Exception as _e:
+                                print(f"[{self.device_id}] [UNKHOW] requeue error: {_e}")
+                            self.update_gui_status("Unkhow - requeued", "error")
+                            self.first_loop_done = False
                         elif status == "kaiby":
                             self.handle_kaiby(xml_file)
                             ui_stats.update_hero("❌ ไก่บี้")
@@ -12750,9 +12763,16 @@ class RangerGearBot(threading.Thread):
             
             if error_found:
                 print(f"[{self.device_id}] Error image found: {error_found}. Resetting...")
-                if error_found in ["fixbug", "unkhow"]:
-                    img = "img/fixbuglogin.png" if error_found == "fixbug" else "img/unkhow.png"
-                    self.click(img)
+                if error_found == "unkhow":
+                    # เจอ unkhow -> ไม่เอาไฟล์นี้ไป login-success, requeue กลับ input-id
+                    print(f"[{self.device_id}] [UNKHOW] กด unkhow + ส่งไฟล์กลับ input-id (ไม่เข้า login-success)")
+                    self.click("img/unkhow.png")
+                    sleep(2)
+                    self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+                    sleep(2)
+                    return "unkhow_requeue"
+                if error_found == "fixbug":
+                    self.click("img/fixbuglogin.png")
                     sleep(2)
                 self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
                 sleep(3)
