@@ -230,9 +230,10 @@
     "_no_proxy_mode_hint": "1 = ใช้ IP เครื่องตรง ๆ (ปิด VPN) + เปิด ip_meter + login_pace (sync กับ login.py)",
     "ip_meter_endpoint": "https://api.ipify.org",
     "_ip_meter_endpoint_hint": "URL ดึง public IP ของเครื่อง - แยก bucket per-IP ใน ip_meter.json; \"\" = ใช้คีย์ 'local'",
+    "ip_meter_enabled": 0,
     "ip_meter_force": 0,
     "_ip_meter_force_hint": "1 = เปิด ip_meter แม้ไม่ no_proxy_mode (ใช้ตอน VPN เพื่อตัด cap ต่อ IP ขาออก)",
-    "login_min_gap_sec": 45,
-    "_login_min_gap_sec_hint": "เว้นระยะระหว่าง login บนบอตเดียวกัน (วินาที) - jitter 0-30%; ทำงานเฉพาะ no_proxy_mode=1",
+    "login_min_gap_sec": 0,
+    "_login_min_gap_sec_hint": "เว้นระยะระหว่าง login บนบอตเดียวกัน (วินาที) - 0 = ไม่หน่วง (เปิดเกมทันที)",
     "wg_auto_gen": 0
 }

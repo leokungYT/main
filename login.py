@@ -1,4 +1,4 @@
-﻿import cv2
+import cv2
 import numpy as np
 import subprocess
 import os
@@ -16,9 +16,10 @@ except Exception:
     pass
 import struct
 import re
+import traceback
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.33"
+BOT_VERSION = "5.9.34"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -316,6 +317,17 @@ def _blind_mode():
         return False
 
 
+def _adb_prefix(adb_cmd, device_id=None):
+    """Build `[adb_exe, '-s', device_id]` cleanly whether adb_cmd is a str or list."""
+    if isinstance(adb_cmd, (list, tuple)):
+        cmd = [str(x) for x in adb_cmd]
+    else:
+        cmd = [str(adb_cmd)]
+    if device_id and "-s" not in cmd:
+        cmd.extend(["-s", str(device_id)])
+    return cmd
+
+
 def _spoof_mobile_network(adb_cmd, device_id):
     """ตั้ง system prop ให้ Android รายงานตัวเองว่าเป็น mobile data
     - gsm.operator.alpha = ชื่อ carrier (AIS/TRUE-H/DTAC)
@@ -335,6 +347,7 @@ def _spoof_mobile_network(adb_cmd, device_id):
     ]
     pick = carriers[int(_hashlib.sha1(device_id.encode()).hexdigest(), 16) % len(carriers)]
     alpha, numeric = pick
+    prefix = _adb_prefix(adb_cmd, device_id)
     cmds = [
         # SIM state - LOADED/READY = มี SIM
         ["shell", "setprop", "gsm.sim.state", "READY"],
@@ -355,7 +368,7 @@ def _spoof_mobile_network(adb_cmd, device_id):
     ]
     for c in cmds:
         try:
-            subprocess.run([*adb_cmd, *c], capture_output=True, timeout=5, check=False)
+            subprocess.run([*prefix, *c], capture_output=True, timeout=5, check=False)
         except Exception:
             pass
 
@@ -444,31 +457,34 @@ def _ensure_mitm_running():
 def _emu_set_proxy(adb_cmd, device_id, port):
     """ชี้อีมูไป mitmdump บน host - 10.0.2.2 = host-loopback จาก emulator"""
     host = "10.0.2.2"
+    prefix = _adb_prefix(adb_cmd, device_id)
     cmds = [
         ["shell", "settings", "put", "global", "http_proxy", f"{host}:{port}"],
         ["shell", "settings", "put", "global", "https_proxy", f"{host}:{port}"],
     ]
     for c in cmds:
         try:
-            subprocess.run([*adb_cmd, *c], capture_output=True, timeout=6, check=False)
+            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False)
         except Exception:
             pass
 
 
 def _emu_clear_proxy(adb_cmd, device_id):
+    prefix = _adb_prefix(adb_cmd, device_id)
     for c in (["shell", "settings", "put", "global", "http_proxy", ":0"],
               ["shell", "settings", "delete", "global", "http_proxy"],
               ["shell", "settings", "delete", "global", "https_proxy"]):
         try:
-            subprocess.run([*adb_cmd, *c], capture_output=True, timeout=6, check=False)
+            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False)
         except Exception:
             pass
 
 
-def _ensure_frida_server(adb_cmd):
+def _ensure_frida_server(adb_cmd, device_id=None):
     """push frida-server เข้าอีมูถ้ายังไม่รัน - ไฟล์วาง tools/frida-server (user ดาวน์โหลดเอง)
     skip ถ้าไม่มีไฟล์ หรือ server รันอยู่แล้ว"""
-    r = subprocess.run([*adb_cmd, "shell", "pgrep", "-f", "frida-server"],
+    prefix = _adb_prefix(adb_cmd, device_id)
+    r = subprocess.run([*prefix, "shell", "pgrep", "-f", "frida-server"],
                        capture_output=True, timeout=6)
     if r.returncode == 0 and r.stdout.strip():
         return True
@@ -476,11 +492,11 @@ def _ensure_frida_server(adb_cmd):
     if not os.path.exists(local):
         print("[FRIDA] ไม่เจอ tools/frida-server - ดาวน์โหลด android-arm64 build จาก github.com/frida/frida/releases")
         return False
-    subprocess.run([*adb_cmd, "push", local, "/data/local/tmp/frida-server"],
+    subprocess.run([*prefix, "push", local, "/data/local/tmp/frida-server"],
                    capture_output=True, timeout=30, check=False)
-    subprocess.run([*adb_cmd, "shell", "chmod", "755", "/data/local/tmp/frida-server"],
+    subprocess.run([*prefix, "shell", "chmod", "755", "/data/local/tmp/frida-server"],
                    capture_output=True, timeout=6, check=False)
-    subprocess.Popen([*adb_cmd, "shell", "/data/local/tmp/frida-server", "&"],
+    subprocess.Popen([*prefix, "shell", "/data/local/tmp/frida-server", "&"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _real_sleep(1.5)
     return True
@@ -514,7 +530,7 @@ def _bypass_arm(adb_cmd, device_id):
         if _ensure_mitm_running():
             _emu_set_proxy(adb_cmd, device_id, _mitm_port())
     if _frida_enabled():
-        _ensure_frida_server(adb_cmd)
+        _ensure_frida_server(adb_cmd, device_id)
         _frida_attach(device_id)
 
 
@@ -581,8 +597,9 @@ def _ip_meter_mark(ip):
 
 
 def _ip_meter_gate():
-    """เรียกก่อน login ทุกครั้ง: ถ้าชน cap -> ยิง trigger ให้ swap_bot สลับ IP แล้วรอสั้นๆ"""
-    if not _no_proxy_mode() and not int(globals().get("config", {}).get("ip_meter_force", 0) or 0):
+    """เรียกก่อน login ทุกครั้ง (เฉพาะเมื่อเปิด ip_meter_enabled/ip_meter_force): ถ้าชน cap -> ยิง trigger ให้ swap_bot สลับ IP แล้วรอสั้นๆ"""
+    cfg = globals().get("config", {})
+    if not (int(cfg.get("ip_meter_enabled", 0) or 0) or int(cfg.get("ip_meter_force", 0) or 0)):
         return
     ip = _current_public_ip()
     wait = _ip_meter_cap_wait(ip)
@@ -756,12 +773,13 @@ def _churn_device_fingerprint(adb_cmd, device_id):
     """ยิง build.prop ที่เกมเช็ก, Android ID, GAID, FCM, model/brand/fingerprint เผาใหม่ก่อน login
     เซิร์ฟเห็น (IP เดิม) แต่ (device signature ใหม่) -> ไม่เข้า counter เครื่องเดิม
     ของพวกนี้ไม่ผูก account - เปลี่ยนได้ทุก login ไม่กระทบ cookie/udid"""
-    if not int(globals().get("config", {}).get("fp_churn", 1) or 0):
+    if not int(globals().get("config", {}).get("fp_churn", 0) or 0):
         return
     # Android ID 16 hex - ค่าที่ /settings_secure เก็บ, แอปอ่านผ่าน Settings.Secure.ANDROID_ID
     new_aid = _hashlib.sha1(f"{device_id}:{time.time()}:{_random.random()}".encode()).hexdigest()[:16]
     # serial 16 hex uppercase - ro.serialno ที่ Build.getSerial() อ่าน
     new_serial = _hashlib.sha1(f"serial:{device_id}:{time.time()}".encode()).hexdigest()[:16].upper()
+    prefix = _adb_prefix(adb_cmd, device_id)
 
     cmds = [
         ["shell", "settings", "put", "secure", "android_id", new_aid],
@@ -797,7 +815,7 @@ def _churn_device_fingerprint(adb_cmd, device_id):
 
     for c in cmds:
         try:
-            subprocess.run([*adb_cmd, *c], capture_output=True, timeout=8, check=False)
+            subprocess.run([*prefix, *c], capture_output=True, timeout=8, check=False)
         except Exception:
             pass
 
@@ -812,13 +830,14 @@ def _airplane_bounce(adb_cmd, device_id, hold=4.0):
     """เปิด-ปิด airplane mode: เกมเสีย socket -> ตัด session server-side,
     อีมู renew DHCP ใน NAT อาจได้ internal ip ใหม่ (public ip เดิมถ้าไม่สลับ VPN)
     - ทำให้ (session_id, device_boot_id) ใหม่ แม้ public IP เดิม"""
-    if not int(globals().get("config", {}).get("airplane_bounce", 1) or 0):
+    if not int(globals().get("config", {}).get("airplane_bounce", 0) or 0):
         return
+    prefix = _adb_prefix(adb_cmd, device_id)
     try:
-        subprocess.run([*adb_cmd, "shell", "cmd", "connectivity", "airplane-mode", "enable"],
+        subprocess.run([*prefix, "shell", "cmd", "connectivity", "airplane-mode", "enable"],
                        capture_output=True, timeout=6, check=False)
         _real_sleep(hold)
-        subprocess.run([*adb_cmd, "shell", "cmd", "connectivity", "airplane-mode", "disable"],
+        subprocess.run([*prefix, "shell", "cmd", "connectivity", "airplane-mode", "disable"],
                        capture_output=True, timeout=6, check=False)
         _real_sleep(3.5)  # รอ network กลับมา
     except Exception:
@@ -827,14 +846,15 @@ def _airplane_bounce(adb_cmd, device_id, hold=4.0):
 
 _LAST_LOGIN_T = [0.0]
 def _login_pace():
-    """เว้นช่วงระหว่าง login ของบอตเดียวกัน - IP เดียวยิงถี่ = เซิร์ฟมองเป็น bot แน่นอน
-    ค่าเริ่มต้น 45s ปรับได้ด้วย login_min_gap_sec; โหมดสลับ IP ไม่ต้องเพราะ IP เปลี่ยนทุกครั้ง"""
+    """เว้นช่วงระหว่าง login ของบอตเดียวกัน (ปรับได้ด้วย login_min_gap_sec; 0 = ไม่หน่วง)"""
     if not _no_proxy_mode():
         return
     try:
-        gap = float(globals().get("config", {}).get("login_min_gap_sec", 45) or 0)
+        gap = float(globals().get("config", {}).get("login_min_gap_sec", 0) or 0)
     except Exception:
-        gap = 45.0
+        gap = 0.0
+    if gap <= 0:
+        return
     import random as _r
     wait = (_LAST_LOGIN_T[0] + gap + _r.uniform(0, gap * 0.3)) - time.time()
     if wait > 0:
@@ -1557,7 +1577,7 @@ class SimpleUIStats:
                     "login_time_count": getattr(self, "login_time_count", 0)
                 }
                 path = self._get_shared_file()
-                tmp_path = path + ".tmp"
+                tmp_path = f"{path}.{os.getpid()}.tmp"
                 with open(tmp_path, "w", encoding="utf-8") as f:
                     json.dump(data, f, ensure_ascii=False, indent=2)
                 
@@ -2363,6 +2383,10 @@ if GUI_AVAILABLE:
             self.devices = devices
             self.args = args
             self.bot_threads = []
+            self._bot_processes = {}
+            self._bot_restart_attempts = {}
+            self._bot_retry_at = {}
+            self._bot_started_at = {}
             self.device_monitors = {}
             self.hero_stats_labels = {}
             self.hero_rows = {}
@@ -2377,6 +2401,7 @@ if GUI_AVAILABLE:
 
             # Use after to start the stats loop without blocking the constructor
             self.after(100, self.update_realtime_stats)
+            self.after(5000, self._monitor_bot_processes)
             # Scheduled file-move checker (login-success → input-id)
             self.after(5000, self.check_scheduled_move)
             
@@ -2567,38 +2592,33 @@ if GUI_AVAILABLE:
             ctk.CTkLabel(bottom_bar, text=f"v{BOT_VERSION}", font=ctk.CTkFont(size=10), text_color="#888888").pack(side="right", padx=8)
 
         def connect_missing_devices(self):
-            """Scan for missing adb connections and start them dynamically"""
+            """Scan for missing adb connections and start them dynamically without dropping active ADB sessions."""
             self.log("INFO", "Scanning for missing emulators...")
-            # Automatically perform port scan before checking devices
-            connect_known_ports()
-            
+            connect_known_ports(restart_server=False)
+
             current_devices = get_connected_devices()
             emulator_devices = [d for d in current_devices if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
-            
+            known_ports = {p for p in (_device_adb_port(d) for d in self.devices) if p is not None}
+
             new_count = 0
             for dev in emulator_devices:
-                if dev not in self.devices:
-                    new_count += 1
-                    self.devices.append(dev)
-                    # Add to UI
-                    m = DeviceMonitorWidget(self.dev_scroll, dev, len(self.devices))
-                    m.pack(fill="x", pady=1)
-                    self.device_monitors[dev] = m
-                    
-                    # Start bot process (แยก process เหมือน CLI mode)
-                    if getattr(self, 'is_started', False) and not getattr(self.args, 'no_start', False):
-                        import multiprocessing
-                        args_dict = vars(self.args) if hasattr(self.args, '__dict__') else {}
-                        p = multiprocessing.Process(
-                            target=run_bot_process,
-                            args=(dev, args_dict, getattr(self, "_ready_q", None)),
-                            name=f"Bot-{dev}"
-                        )
-                        p.daemon = True
-                        p.start()
-                        self.bot_threads.append(p)
-                    self.log("SUCCESS", f"Connected new device: {dev}")
-            
+                dev_port = _device_adb_port(dev)
+                if dev in self.devices or (dev_port is not None and dev_port in known_ports):
+                    continue
+                new_count += 1
+                self.devices.append(dev)
+                if dev_port is not None:
+                    known_ports.add(dev_port)
+                # Add to UI
+                m = DeviceMonitorWidget(self.dev_scroll, dev, len(self.devices))
+                m.pack(fill="x", pady=1)
+                self.device_monitors[dev] = m
+
+                # Start bot process (แยก process เหมือน CLI mode)
+                if getattr(self, 'is_started', False) and not getattr(self.args, 'no_start', False):
+                    self._start_single_bot(dev)
+                self.log("SUCCESS", f"Connected new device: {dev}")
+
             if new_count > 0:
                 self.lbl_status.configure(text=f"   ● ONLINE ({len(self.devices)})")
             else:
@@ -2630,6 +2650,9 @@ if GUI_AVAILABLE:
 
         def _start_single_bot(self, device_id):
             import multiprocessing
+            current = self._bot_processes.get(device_id)
+            if current is not None and current.is_alive():
+                return
             args_dict = vars(self.args) if hasattr(self.args, '__dict__') else {}
             p = multiprocessing.Process(
                 target=run_bot_process,
@@ -2639,7 +2662,45 @@ if GUI_AVAILABLE:
             p.daemon = True
             p.start()
             self.bot_threads.append(p)
+            self._bot_processes[device_id] = p
+            self._bot_started_at[device_id] = time.time()
+            self._bot_retry_at.pop(device_id, None)
             self.log("INFO", f"🚀 Started bot process on {device_id} (PID: {p.pid})")
+
+        def _monitor_bot_processes(self):
+            now = time.time()
+            try:
+                for device_id, process in list(self._bot_processes.items()):
+                    if process.is_alive():
+                        if now - self._bot_started_at.get(device_id, now) >= 300:
+                            self._bot_restart_attempts.pop(device_id, None)
+                        continue
+
+                    exit_code = process.exitcode
+                    self._bot_processes.pop(device_id, None)
+                    self._bot_started_at.pop(device_id, None)
+                    if process in self.bot_threads:
+                        self.bot_threads.remove(process)
+                    process.close()
+                    if exit_code == 0:
+                        self.log("WARN", f"{device_id} bot process stopped normally; automatic restart skipped")
+                        continue
+
+                    if device_id not in self._bot_retry_at:
+                        attempt = self._bot_restart_attempts.get(device_id, 0) + 1
+                        self._bot_restart_attempts[device_id] = attempt
+                        delay = min(60, 5 * (2 ** min(attempt - 1, 4)))
+                        self._bot_retry_at[device_id] = now + delay
+                        self.log("ERROR", f"{device_id} bot process exited ({exit_code}); retrying in {delay}s")
+
+                for device_id, retry_at in list(self._bot_retry_at.items()):
+                    if now >= retry_at:
+                        self.log("INFO", f"Restarting bot process on {device_id}")
+                        self._start_single_bot(device_id)
+            except Exception as e:
+                self.log("ERROR", f"Bot process monitor error: {e}")
+            finally:
+                self.after(5000, self._monitor_bot_processes)
 
         def _ramp_tick(self):
             """ปล่อยบอทตัวถัดไปทันทีที่ตัวก่อนหน้าพร้อม - ไม่นอนรอเวลาเปล่า ๆ
@@ -4627,14 +4688,15 @@ def relaunch_self(reason=""):
     return True
 
 
-def connect_known_ports():
+def connect_known_ports(restart_server=True):
     """Auto-scan ALL emulator ports, connect everything that responds"""
     try:
-        # Kill & start adb server
-        subprocess.run([adb_path, "kill-server"], capture_output=True, timeout=3)
-        time.sleep(0.1)
-        subprocess.run([adb_path, "start-server"], capture_output=True, timeout=3)
-        time.sleep(0.5)
+        if restart_server:
+            # Kill & start adb server
+            subprocess.run([adb_path, "kill-server"], capture_output=True, timeout=3)
+            time.sleep(0.1)
+            subprocess.run([adb_path, "start-server"], capture_output=True, timeout=3)
+            time.sleep(0.5)
 
         # สแกนพอร์ตคี่ตั้งแต่ 5555-5755 (รองรับ 100 จอ MuMu)
         ports = list(range(5555, 5756, 2))  # [5555, 5557, 5559, ..., 5755]
@@ -4676,6 +4738,20 @@ def connect_known_ports():
         print(f"[ADB] Port scan error: {e}")
 
 
+def _device_adb_port(device_id):
+    """Map `emulator-5556` or `127.0.0.1:5557` to the odd ADB port number for deduplication."""
+    if not device_id:
+        return None
+    try:
+        if device_id.startswith("emulator-"):
+            return int(device_id.replace("emulator-", "")) + 1
+        if device_id.startswith("127.0.0.1:"):
+            return int(device_id.split(":", 1)[1])
+    except ValueError:
+        return None
+    return None
+
+
 def get_connected_devices():
     """ดึงรายชื่อ devices ที่ online จาก adb devices (ไม่จำกัดจำนวน, กรองซ้ำ)"""
     try:
@@ -4697,11 +4773,9 @@ def get_connected_devices():
         emulator_adb_ports = set()  # เก็บพอร์ต ADB (คี่) ที่ emulator-xxx ครอง
         for d in raw_devices:
             if d.startswith("emulator-"):
-                try:
-                    console_port = int(d.replace("emulator-", ""))
-                    emulator_adb_ports.add(console_port + 1)  # emulator-5556 -> ADB port 5557
-                except ValueError:
-                    pass
+                adb_port = _device_adb_port(d)
+                if adb_port is not None:
+                    emulator_adb_ports.add(adb_port)  # emulator-5556 -> ADB port 5557
         
         final_devices = []
         seen = set()
@@ -4710,12 +4784,9 @@ def get_connected_devices():
                 continue
             # ถ้าเป็น 127.0.0.1:port แล้วมี emulator- ครองอยู่แล้ว -> ข้าม
             if d.startswith("127.0.0.1:"):
-                try:
-                    port = int(d.split(":")[1])
-                    if port in emulator_adb_ports:
-                        continue  # ซ้ำกับ emulator-xxxx
-                except ValueError:
-                    pass
+                port = _device_adb_port(d)
+                if port in emulator_adb_ports:
+                    continue  # ซ้ำกับ emulator-xxxx
             seen.add(d)
             final_devices.append(d)
         
@@ -8476,7 +8547,8 @@ class RangerGearBot(threading.Thread):
                 crash_count += 1
                 print(f"[{self.device_id}] Thread Crash #{crash_count}: {e} - recover", flush=True)
                 try:
-                    traceback.print_exc()
+                    for line in traceback.format_exc().rstrip().splitlines():
+                        print(f"[{self.device_id}] [TRACE] {line}", flush=True)
                 except Exception:
                     pass
                 try:
@@ -12174,6 +12246,25 @@ class RangerGearBot(threading.Thread):
                 return os.path.basename(path)
         return None
 
+    def _open_app_or_abort(self, where=""):
+        """Launch app and return None on success, or a requeue/abort status string on failure."""
+        if self.open_app():
+            return None
+        if getattr(self, "app_missing", False):
+            print(f"[{self.device_id}] [APP] {where or 'open_app'}: ไม่พบแอปบนเครื่องนี้ - หยุดรอบนี้ทันที")
+            return "app_missing"
+        if getattr(self, "device_identity_issue", False):
+            print(f"[{self.device_id}] [DEVICE-FP] {where or 'open_app'}: device identity ซ้ำ - หยุดรอบนี้ทันที")
+            return "device_identity_skip"
+        print(f"[{self.device_id}] [APP] {where or 'open_app'}: เปิดเกมไม่สำเร็จ - กู้ ADB แล้วลองใหม่ 1 ครั้ง")
+        try:
+            self._adb_recover_device()
+        except Exception:
+            pass
+        if self.open_app():
+            return None
+        return "open_app_failed"
+
     def main_login(self, current_filename):
         print(f"[{self.device_id}] Starting Main Login...")
         windscribe_count_account()   # ครบ N ไอดี -> สลับ IP Windscribe (windscribe_rotate_every)
@@ -12190,7 +12281,9 @@ class RangerGearBot(threading.Thread):
         sleep(0.8)
         
         # เปิดแอปด้วย am start (เร็วกว่าและเสถียรกว่าคลิก icon.png)
-        self.open_app()
+        _abort = self._open_app_or_abort("start")
+        if _abort:
+            return _abort
         sleep(1.5)
         
         # === Black Screen Check หลังเปิดแอพ (8 วิ ถ้ายังดำ/เทา > 75% → clear + restart) ===
@@ -12222,7 +12315,9 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] [BLACK] Dark screen 8s after launch! (attempt {black_attempt+1}/3) Clearing...")
                 self._wg_strike("จอดำหลังเปิดเกม")
                 self.clear_and_restart()
-                self.open_app()
+                _abort = self._open_app_or_abort("black-screen")
+                if _abort:
+                    return _abort
                 sleep(3)
             else:
                 break  # แอพโหลดสำเร็จ ออกจาก loop
@@ -12246,7 +12341,9 @@ class RangerGearBot(threading.Thread):
                 self.clear_and_restart()
                 if getattr(self, "_need_vpn_cycle", False):
                     self._need_vpn_cycle = False
-                self.open_app()
+                _abort = self._open_app_or_abort("need_restart")
+                if _abort:
+                    return _abort
                 sleep(5)
                 continue
 
@@ -12280,7 +12377,9 @@ class RangerGearBot(threading.Thread):
                     )
                     if not pid_result.stdout.strip():
                         print(f"[{self.device_id}] [CRASH] App not running! Relaunching...")
-                        self.open_app()
+                        _abort = self._open_app_or_abort("crash-loop-15")
+                        if _abort:
+                            return _abort
                         sleep(5)
                         continue
                 except:
@@ -12330,7 +12429,9 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
-                    self.open_app()
+                    _abort = self._open_app_or_abort("alert2")
+                    if _abort:
+                        return _abort
                     self._alert2_start_time = None
                     sleep(3)
                     continue
@@ -12493,7 +12594,9 @@ class RangerGearBot(threading.Thread):
                 )
                 if not pid_result.stdout.strip():
                     print(f"[{self.device_id}] App crashed during login. Relaunching...")
-                    self.open_app()
+                    _abort = self._open_app_or_abort("crash-loop-3")
+                    if _abort:
+                        return _abort
                     sleep(5)
                     loop_count = 0
                     continue
@@ -12969,7 +13072,9 @@ class RangerGearBot(threading.Thread):
                     sleep(2)
                 self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
                 sleep(3)
-                self.open_app()
+                _abort = self._open_app_or_abort("error-reset")
+                if _abort:
+                    return _abort
                 sleep(5)
                 loop_count = 0
                 continue
@@ -14957,7 +15062,10 @@ def run_bot_process(device_id, cli_args_dict, ready_q=None):
     except KeyboardInterrupt:
         pass
     except Exception as e:
-        print(f"[{device_id}] Process crashed: {e}")
+        print(f"[{device_id}] Process crashed: {e}", flush=True)
+        for line in traceback.format_exc().rstrip().splitlines():
+            print(f"[{device_id}] [TRACE] {line}", flush=True)
+        raise
 
 
 if __name__ == "__main__":
@@ -15059,15 +15167,26 @@ if __name__ == "__main__":
     if args.device:
         devices = [args.device]
     else:
-        for attempt in range(3):
-            devices = get_connected_devices()
-            emulator_devices = [d for d in devices if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+        running_vms = 0
+        try:
+            running_vms = len([x for x in mumu_list_instances() if x.get("running")])
+        except Exception:
+            running_vms = 0
+        for attempt in range(5):
+            raw_devs = get_connected_devices()
+            emulator_devices = [d for d in raw_devs if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
             if emulator_devices:
                 devices = emulator_devices
-                break
-            if attempt < 2:
+                if not running_vms or len(devices) >= running_vms:
+                    break
+                print(f"[DEV] เจอแล้ว {len(devices)}/{running_vms} จอ - รอจอที่เหลืออีก 2s...")
+                sleep(2)
+                connect_known_ports(restart_server=False)
+                continue
+            if attempt < 4:
                 print(f"[DEV] Attempt {attempt+1}: No devices found yet, waiting 3s...")
                 sleep(3)
+                connect_known_ports(restart_server=False)
     
     if not devices:
         print("[ERROR] No devices connected. Make sure your emulator is running.")
