@@ -18,6 +18,7 @@ LOG_FILE = Path("vpn_rotator.log")
 # เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
 # ตัดประเทศยอดนิยม (US/UK/SG/JP/DE/NL/FR/CA ฯลฯ) ออก
 RARE_COUNTRIES = [
+    # เล็กๆ / คนใช้น้อย / ไม่มีใครเลือก
     "Uruguay", "Uzbekistan", "Venezuela",
     "Bangladesh", "Belarus", "Bermuda", "Bhutan", "Bolivia",
     "Bosnia and Herzegovina", "Bulgaria",
@@ -32,6 +33,19 @@ RARE_COUNTRIES = [
     "Paraguay", "Peru", "Serbia", "Slovakia", "Slovenia",
     "Sri Lanka", "Tajikistan", "Trinidad and Tobago",
     "Tunisia", "Turkmenistan", "Jersey", "Isle of Man",
+    # เพิ่มอีก batch — micro/no-name/obscure
+    "Jamaica", "Bahamas", "Barbados", "Belize", "Haiti",
+    "El Salvador", "Suriname", "Guyana", "Aruba",
+    "Cayman Islands", "British Virgin Islands",
+    "Puerto Rico", "Greenland", "Faroe Islands",
+    "Gibraltar", "Guernsey", "San Marino", "Vatican City",
+    "Kosovo", "Mauritius", "Morocco", "Nigeria", "Ghana",
+    "Angola", "Ethiopia", "Zimbabwe", "Zambia", "Senegal",
+    "Rwanda", "Uganda", "Tanzania", "Mozambique", "Botswana",
+    "Cameroon", "Madagascar", "Mali", "Namibia", "Jordan",
+    "Lebanon", "Oman", "Bahrain", "Qatar", "Kuwait", "Iraq",
+    "Palestine", "Afghanistan", "Maldives",
+    "Papua New Guinea", "Fiji",
 ]
 FALLBACK_LOCATIONS = RARE_COUNTRIES
 SEARCH_DIRS = [
@@ -195,32 +209,13 @@ class VPNRotatorApp:
             if s and len(s) > 1:
                 locations.append(s)
                 
-        # เลือกเฉพาะประเทศ "no name" / คนใช้น้อย — ตัดประเทศยอดนิยมทิ้ง
+        # STRICT whitelist: เฉพาะที่อยู่ใน RARE_COUNTRIES เท่านั้น
+        # ไม่มี fallback — ประเทศยอดนิยม/ไม่รู้จัก = ไม่เอา
         rare_lower = {c.lower() for c in RARE_COUNTRIES}
-        popular_bans = ("united states", "united kingdom", " uk ", "uk -", "uk-",
-                        "germany", "netherlands", "france", "japan", "singapore",
-                        "canada", "australia", "spain", "italy", "sweden",
-                        "switzerland", "hong kong", "south korea", "taiwan",
-                        "india", "brazil", "mexico", "turkey", "israel",
-                        "poland", "romania", "ukraine", "thailand", "indonesia",
-                        "malaysia", "philippines", "ireland", "denmark",
-                        "norway", "finland", "austria", "belgium", "new zealand",
-                        "argentina", "south africa", "czech", "greece", "egypt",
-                        "estonia", "hungary", "portugal",
-                        # ASEAN รอบไทย — ตัดทิ้งหมด
-                        "vietnam", "cambodia", "laos", "myanmar", "brunei",
-                        "macau", "china")
         picked = set()
         for loc in locations:
             low = loc.lower()
-            if any(b in low for b in popular_bans):
-                continue
-            # ตรงกับ whitelist ได้เลย
             if any(rare in low for rare in rare_lower):
-                picked.add(loc)
-                continue
-            # fallback: ถ้าเป็นชื่อประเทศเดี่ยวๆ (ไม่มี " - " แยกเมือง) ก็เก็บ
-            if " - " not in loc and " – " not in loc:
                 picked.add(loc)
         self.locations = sorted(picked)
 
