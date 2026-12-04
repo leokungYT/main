@@ -11,9 +11,29 @@ import time
 from datetime import datetime
 from pathlib import Path
 import ctypes
+import hashlib
+import socket
 
 LOG_FILE = Path("vpn_rotator.log")
-FALLBACK_LOCATIONS = ["Brunei", "Cambodia", "Indonesia", "Laos", "Malaysia", "Myanmar", "Philippines", "Singapore", "Thailand", "Vietnam"]
+# เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
+# ตัดประเทศยอดนิยม (US/UK/SG/JP/DE/NL/FR/CA ฯลฯ) ออก
+RARE_COUNTRIES = [
+    "Uruguay", "Uzbekistan", "Venezuela", "Vietnam",
+    "Bangladesh", "Belarus", "Bermuda", "Bhutan", "Bolivia",
+    "Bosnia and Herzegovina", "Brunei", "Bulgaria", "Cambodia",
+    "Chile", "Colombia", "Costa Rica", "Croatia", "Cuba", "Cyprus",
+    "Dominican Republic", "Ecuador",
+    "Albania", "Algeria", "Andorra", "Armenia", "Azerbaijan",
+    "Georgia", "Guatemala", "Honduras", "Iceland", "Kazakhstan",
+    "Kenya", "Kyrgyzstan", "Laos", "Latvia", "Liechtenstein",
+    "Lithuania", "Luxembourg", "Macau", "Malta", "Mongolia",
+    "Montenegro", "Moldova", "Monaco", "Myanmar", "Nepal",
+    "Nicaragua", "North Macedonia", "Pakistan", "Panama",
+    "Paraguay", "Peru", "Serbia", "Slovakia", "Slovenia",
+    "Sri Lanka", "Tajikistan", "Trinidad and Tobago",
+    "Tunisia", "Turkmenistan", "Jersey", "Isle of Man",
+]
+FALLBACK_LOCATIONS = RARE_COUNTRIES
 SEARCH_DIRS = [
     r"C:\Program Files (x86)\ExpressVPN\services",
     r"C:\Program Files\ExpressVPN\services",
@@ -38,7 +58,7 @@ def ensure_admin():
 class VPNRotatorApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("ExpressVPN Rotator (ASEAN)")
+        self.root.title("ExpressVPN Rotator (Rare Countries — shard per host)")
         self.root.geometry("600x560")
         self.is_running = False
         self.cli = None
@@ -47,6 +67,14 @@ class VPNRotatorApp:
         self.server_stats = {}  # location -> ping ms (ล่าสุด)
         self._cached_gw = None
         self._cached_if = None
+        # shard pool ตาม hostname -> 10 เครื่องจะไม่ไปซ้ำกันบ่อย
+        # hash hostname -> seed -> rotate pool per machine
+        try:
+            self.machine_id = socket.gethostname() or "unknown"
+        except Exception:
+            self.machine_id = "unknown"
+        self.machine_seed = int(hashlib.sha1(self.machine_id.encode("utf-8")).hexdigest(), 16)
+        self.recent_locations = []  # history กัน rotate ซ้ำตัวเองเร็วๆ
 
         self.setup_ui()
         self.find_vpn_cli()
@@ -167,14 +195,44 @@ class VPNRotatorApp:
             if s and len(s) > 1:
                 locations.append(s)
                 
-        asean_keywords = ["brunei", "cambodia", "indonesia", "laos", "malaysia", "myanmar", "philippines", "singapore", "thailand", "vietnam"]
-        self.locations = [loc for loc in set(locations) if any(kw in loc.lower() for kw in asean_keywords)]
-        
+        # เลือกเฉพาะประเทศ "no name" / คนใช้น้อย — ตัดประเทศยอดนิยมทิ้ง
+        rare_lower = {c.lower() for c in RARE_COUNTRIES}
+        popular_bans = ("united states", "united kingdom", " uk ", "uk -", "uk-",
+                        "germany", "netherlands", "france", "japan", "singapore",
+                        "canada", "australia", "spain", "italy", "sweden",
+                        "switzerland", "hong kong", "south korea", "taiwan",
+                        "india", "brazil", "mexico", "turkey", "israel",
+                        "poland", "romania", "ukraine", "thailand", "indonesia",
+                        "malaysia", "philippines", "ireland", "denmark",
+                        "norway", "finland", "austria", "belgium", "new zealand",
+                        "argentina", "south africa", "czech", "greece", "egypt",
+                        "estonia", "hungary", "portugal")
+        picked = set()
+        for loc in locations:
+            low = loc.lower()
+            if any(b in low for b in popular_bans):
+                continue
+            # ตรงกับ whitelist ได้เลย
+            if any(rare in low for rare in rare_lower):
+                picked.add(loc)
+                continue
+            # fallback: ถ้าเป็นชื่อประเทศเดี่ยวๆ (ไม่มี " - " แยกเมือง) ก็เก็บ
+            if " - " not in loc and " – " not in loc:
+                picked.add(loc)
+        self.locations = sorted(picked)
+
         if not self.locations:
-            self.locations = FALLBACK_LOCATIONS
-            self.log("ดึงข้อมูลไม่สำเร็จ ใช้รายชื่อเซิร์ฟเวอร์สำรอง (Fallback)")
-            
-        self.log(f"พบ {len(self.locations)} เซิร์ฟเวอร์ใน ASEAN พร้อมทำงาน")
+            self.locations = list(FALLBACK_LOCATIONS)
+            self.log("ดึงข้อมูลไม่สำเร็จ ใช้รายชื่อประเทศ rare สำรอง (Fallback)")
+
+        # shard pool ตาม hostname: หมุน list ให้แต่ละเครื่องเริ่มคนละตำแหน่ง
+        # เครื่อง A กับ B จะหยิบประเทศคนละก้อนก่อน -> ลด overlap
+        n = len(self.locations)
+        if n > 0:
+            offset = self.machine_seed % n
+            self.locations = self.locations[offset:] + self.locations[:offset]
+
+        self.log(f"พบ {len(self.locations)} ประเทศ rare (host={self.machine_id}, offset={self.machine_seed % max(n,1)})")
 
     def get_rdp_client_ips(self):
         """คืน IP ของเครื่องที่ remote เข้ามาที่ port 3389"""
@@ -506,26 +564,48 @@ class VPNRotatorApp:
             self.log(f"วัด ping ไม่สำเร็จ: {e}")
         return None
 
+    def _shard_pool(self):
+        """คืน slice ของ self.locations ที่เป็น 'โซนของเครื่องนี้'
+        10 เครื่อง แต่ละเครื่องกินก้อนขนาด ~len/5 เริ่มคนละตำแหน่ง -> ลดชน
+        ก้อน 1/5 แทน 1/10 เพื่อมี headroom เวลา epsilon random"""
+        n = len(self.locations)
+        if n <= 0:
+            return []
+        shard_size = max(3, n // 5)
+        start = self.machine_seed % n
+        # วน list แบบ circular
+        pool = (self.locations * 2)[start:start + shard_size]
+        return pool
+
     def pick_next_location(self, last):
-        """เลือก location รอบต่อไป — ให้คะแนนจาก ping ล่าสุด"""
-        candidates = [x for x in self.locations if x != last] or list(self.locations)
+        """เลือก location รอบต่อไป — shard ตาม hostname + recent history + ping"""
+        # กัน rotate ซ้ำเครื่องตัวเองใน 4 ครั้งล่าสุด
+        recent_ban = set(self.recent_locations[-4:])
+        if last:
+            recent_ban.add(last)
+
+        full = [x for x in self.locations if x not in recent_ban] or \
+               [x for x in self.locations if x != last] or list(self.locations)
+
+        # shard: 80% หยิบจากโซนของเครื่องนี้ก่อน (ลดชนเครื่องอื่น)
+        shard = [x for x in self._shard_pool() if x not in recent_ban]
+        candidates = shard if (shard and random.random() < 0.8) else full
 
         if not self.prefer_low_load_var.get() or not self.shuffle_var.get():
             if self.shuffle_var.get():
                 return random.choice(candidates)
-            return None  # ให้ caller จัดการแบบ round-robin
+            return None  # caller จะจัดการ round-robin
 
-        # ยังไม่เคยลอง — ให้ได้สำรวจก่อน
+        # ยังไม่เคยลอง — สำรวจก่อน
         untested = [x for x in candidates if x not in self.server_stats]
         if untested:
             return random.choice(untested)
 
-        # มี stats แล้ว: เรียงตาม ping น้อย -> มาก, เลือกสุ่มจาก top 40%
+        # มี stats: top 40% ของ shard, epsilon 15% สุ่มจากทั้ง pool
         ranked = sorted(candidates, key=lambda x: self.server_stats.get(x, 99999))
         top_n = max(1, (len(ranked) * 2) // 5)
-        # epsilon 15%: สุ่มจากทั้งหมดบ้าง กันติดในกลุ่มเดิม + เปิดโอกาสวัด ping ใหม่
         if random.random() < 0.15:
-            return random.choice(candidates)
+            return random.choice(full)
         return random.choice(ranked[:top_n])
 
     # keyword ที่บอกว่า "server นี้เต็ม/ใช้ไม่ได้" -> ให้สลับ server ใหม่ทันที
@@ -629,6 +709,9 @@ class VPNRotatorApp:
 
             if self.connect_vpn(loc):
                 last = loc
+                self.recent_locations.append(loc)
+                if len(self.recent_locations) > 20:
+                    self.recent_locations = self.recent_locations[-20:]
                 if self.protect_rdp_var.get():
                     self.ensure_bypass_routes()
                 if self.bypass_lan_var.get():
