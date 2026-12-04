@@ -18,16 +18,16 @@ LOG_FILE = Path("vpn_rotator.log")
 # เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
 # ตัดประเทศยอดนิยม (US/UK/SG/JP/DE/NL/FR/CA ฯลฯ) ออก
 RARE_COUNTRIES = [
-    "Uruguay", "Uzbekistan", "Venezuela", "Vietnam",
+    "Uruguay", "Uzbekistan", "Venezuela",
     "Bangladesh", "Belarus", "Bermuda", "Bhutan", "Bolivia",
-    "Bosnia and Herzegovina", "Brunei", "Bulgaria", "Cambodia",
+    "Bosnia and Herzegovina", "Bulgaria",
     "Chile", "Colombia", "Costa Rica", "Croatia", "Cuba", "Cyprus",
     "Dominican Republic", "Ecuador",
     "Albania", "Algeria", "Andorra", "Armenia", "Azerbaijan",
     "Georgia", "Guatemala", "Honduras", "Iceland", "Kazakhstan",
-    "Kenya", "Kyrgyzstan", "Laos", "Latvia", "Liechtenstein",
-    "Lithuania", "Luxembourg", "Macau", "Malta", "Mongolia",
-    "Montenegro", "Moldova", "Monaco", "Myanmar", "Nepal",
+    "Kenya", "Kyrgyzstan", "Latvia", "Liechtenstein",
+    "Lithuania", "Luxembourg", "Malta", "Mongolia",
+    "Montenegro", "Moldova", "Monaco", "Nepal",
     "Nicaragua", "North Macedonia", "Pakistan", "Panama",
     "Paraguay", "Peru", "Serbia", "Slovakia", "Slovenia",
     "Sri Lanka", "Tajikistan", "Trinidad and Tobago",
@@ -206,7 +206,10 @@ class VPNRotatorApp:
                         "malaysia", "philippines", "ireland", "denmark",
                         "norway", "finland", "austria", "belgium", "new zealand",
                         "argentina", "south africa", "czech", "greece", "egypt",
-                        "estonia", "hungary", "portugal")
+                        "estonia", "hungary", "portugal",
+                        # ASEAN รอบไทย — ตัดทิ้งหมด
+                        "vietnam", "cambodia", "laos", "myanmar", "brunei",
+                        "macau", "china")
         picked = set()
         for loc in locations:
             low = loc.lower()
