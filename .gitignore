@@ -117,8 +117,25 @@ api/maps.txt
 api/libs.txt
 api/apk/
 
-# configmain.json ตามไปแล้ว - ให้ remote pull เขียนทับได้
-api/
+# api/: track code, ignore secrets + generated data
+api/creds.json
+api/creds.json.*
+api/creds.part*.json*
+api/_ENC_LF_AC.txt
+api/_UDID.txt
+api/*.log
+api/__pycache__/
+api/dumps/
+api/pulled/
+api/output/
+api/logs/
+api/gacha_data/
+api/jar/
+api/tools/
+api/web/
+api/LF
+api/flow_*.txt
+api/creds.part8443.json.active
 
 # ExpressVPN credentials (local-only, never commit)
 evpn_creds.txt
