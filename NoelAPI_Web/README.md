@@ -4,12 +4,13 @@
 
 ## ติดตั้งครั้งแรก
 
+ดับเบิลคลิก `install-pip.bat` ได้เลย หรือรันคำสั่ง:
+
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+pip install -r requirements.txt
 ```
 
-(หรือถ้าติดตั้งใน Python หลักอยู่แล้ว: `pip install -r requirements.txt`)
+(ถ้าต้องการแยก `.venv`: `python -m venv .venv` แล้วค่อยรัน `install-pip.bat`)
 
 ## วิธีรัน
 
