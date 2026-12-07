@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# Runtime / Account Secrets (ห้ามขึ้น Git)
+lgrgs_api/accounts/
+lgrgs_api/_data/
+*.xml
+*.log
+*.tmp
+*.bak
+*.zip
