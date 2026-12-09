@@ -13421,3 +13421,826 @@
 [2026-12-01 18:31:33] [CONFIG] Base Loaded: c:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
 [2026-12-01 18:31:33] [CONFIG] UI Settings Loaded: c:\Users\Administrator\Downloads\LGR\configmain.json
 [2026-12-01 18:31:33] [CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 18:37:57] ============================================
+[2026-12-09 18:37:57]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 18:37:57] ============================================
+[2026-12-09 18:37:57] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 18:37:57] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 18:37:57] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 18:37:57] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 18:37:57] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-04 18:54
+[2026-12-09 18:37:57] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:37:57] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 18:37:57] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 18:37:57] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 18:37:57] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 18:37:57] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 18:38:00] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 18:38:02] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 18:38:02] --- Scan Complete ---
+[2026-12-09 18:38:16] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 18:38:16] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 18:38:20] [INFO] Pre-loading OCR model...
+[2026-12-09 18:38:29] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 18:38:29] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 18:38:38] [OK] EasyOCR model loaded!
+[2026-12-09 18:38:38] [OK] OCR model loaded.
+[2026-12-09 18:38:38] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 18:38:38] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 18:38:38] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 18:38:38] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 18:38:41] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 18:38:41] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 18:38:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:38:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:39:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:39:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:40:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:40:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:41:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:41:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:42:14] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:42:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:42:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:43:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:43:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:44:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:44:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:45:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:45:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:46:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:46:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:47:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:47:46] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:48:16] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:49:18] ============================================
+[2026-12-09 18:49:18]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 18:49:18] ============================================
+[2026-12-09 18:49:18] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 18:49:18] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 18:49:18] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 18:49:18] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 18:49:18] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-04 18:54
+[2026-12-09 18:49:18] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:49:18] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 18:49:18] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 18:49:18] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 18:49:18] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 18:49:18] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 18:49:20] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 18:49:23] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 18:49:23] --- Scan Complete ---
+[2026-12-09 18:49:28] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 18:49:28] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 18:49:42] [INFO] Pre-loading OCR model...
+[2026-12-09 18:49:49] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 18:49:49] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 18:49:53] [OK] EasyOCR model loaded!
+[2026-12-09 18:49:53] [OK] OCR model loaded.
+[2026-12-09 18:49:53] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 18:49:53] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 18:49:53] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 18:49:53] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 18:49:54] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 18:49:54] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 18:49:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:50:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:50:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:51:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:51:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:52:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:52:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:53:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:53:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:54:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:54:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:55:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:55:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:56:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:56:59] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 18:57:29] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:53:51] ============================================
+[2026-12-09 19:53:51]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 19:53:51] ============================================
+[2026-12-09 19:53:51] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 19:53:51] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 19:53:51] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 19:53:51] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 19:53:51] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-04 18:54
+[2026-12-09 19:53:51] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:53:51] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 19:53:51] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 19:53:51] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 19:53:51] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 19:53:54] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 19:53:56] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 19:53:56] --- Scan Complete ---
+[2026-12-09 19:54:00] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 19:54:00] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 19:54:07] [INFO] Pre-loading OCR model...
+[2026-12-09 19:54:14] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 19:54:14] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 19:54:19] [OK] EasyOCR model loaded!
+[2026-12-09 19:54:19] [OK] OCR model loaded.
+[2026-12-09 19:54:19] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 19:54:19] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 19:54:19] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-09 19:54:19] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 19:54:20] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 19:54:20] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 19:54:25] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:54:55] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:55:25] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:55:55] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:56:25] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:56:55] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:57:25] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:57:55] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 19:58:25] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:04:45] ============================================
+[2026-12-09 20:04:45]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 20:04:45] ============================================
+[2026-12-09 20:04:45] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 20:04:45] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 20:04:45] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 20:04:45] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 20:04:45] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 20:02
+[2026-12-09 20:04:45] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:04:45] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 20:04:45] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 20:04:45] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 20:04:45] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 20:04:45] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 20:04:48] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 20:04:50] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 20:04:50] --- Scan Complete ---
+[2026-12-09 20:04:56] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 20:04:56] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 20:04:59] [INFO] Pre-loading OCR model...
+[2026-12-09 20:05:07] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 20:05:07] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 20:05:16] [OK] EasyOCR model loaded!
+[2026-12-09 20:05:16] [OK] OCR model loaded.
+[2026-12-09 20:05:16] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 20:05:16] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 20:05:16] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-09 20:05:16] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 20:05:19] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 20:05:19] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 20:05:24] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:05:54] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:06:24] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:06:54] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:07:24] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:07:48] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:07:54] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:08:24] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:08:54] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:09:24] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:21:12] ============================================
+[2026-12-09 20:21:12]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 20:21:12] ============================================
+[2026-12-09 20:21:12] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 20:21:12] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 20:21:12] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 20:21:12] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 20:21:12] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 20:18
+[2026-12-09 20:21:12] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:21:12] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 20:21:12] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 20:21:12] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 20:21:12] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 20:21:12] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 20:21:14] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 20:21:17] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 20:21:17] --- Scan Complete ---
+[2026-12-09 20:21:26] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 20:21:26] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 20:21:32] [INFO] Pre-loading OCR model...
+[2026-12-09 20:21:39] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 20:21:39] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 20:21:42] [OK] EasyOCR model loaded!
+[2026-12-09 20:21:42] [OK] OCR model loaded.
+[2026-12-09 20:21:42] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 20:21:42] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 20:21:42] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-09 20:21:42] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 20:21:44] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 20:21:44] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 20:21:48] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:22:18] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:22:48] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:23:18] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:23:48] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:24:18] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:24:48] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 20:25:18] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:13:34] ============================================
+[2026-12-09 21:13:34]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:13:34] ============================================
+[2026-12-09 21:13:34] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:13:34] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:13:34] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:13:34] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:13:34] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:12
+[2026-12-09 21:13:34] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:13:34] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 21:13:34] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:13:34] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:13:34] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:13:34] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:13:37] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:13:40] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:13:40] --- Scan Complete ---
+[2026-12-09 21:13:50] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 21:13:50] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:13:57] [INFO] Pre-loading OCR model...
+[2026-12-09 21:14:08] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:14:08] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:14:15] [OK] EasyOCR model loaded!
+[2026-12-09 21:14:15] [OK] OCR model loaded.
+[2026-12-09 21:14:15] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:14:15] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:14:15] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-09 21:14:15] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:14:18] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:14:18] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 21:14:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:14:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:15:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:15:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:16:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:16:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:17:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:17:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:18:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:18:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:19:22] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:19:52] [CONFIG] Base Loaded: C:\Users\Administrator\Downloads\LGR\ranger-gear_config.json
+[2026-12-09 21:22:18] ============================================
+[2026-12-09 21:22:18]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:22:18] ============================================
+[2026-12-09 21:22:18] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:22:18] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:22:18] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:22:18] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:22:18] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:21
+[2026-12-09 21:22:18] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 21:22:18] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:22:18] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:22:18] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:22:18] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:22:21] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:22:23] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:22:23] --- Scan Complete ---
+[2026-12-09 21:22:29] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 21:22:29] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:23:43] ============================================
+[2026-12-09 21:23:43]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:23:43] ============================================
+[2026-12-09 21:23:43] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:23:43] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:23:43] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:23:43] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:23:43] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:21
+[2026-12-09 21:23:43] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:23:43] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:23:43] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:23:43] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:23:45] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:23:48] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:23:48] --- Scan Complete ---
+[2026-12-09 21:23:52] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 21:23:52] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:23:56] [INFO] Pre-loading OCR model...
+[2026-12-09 21:24:22] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:24:22] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:24:27] [OK] EasyOCR model loaded!
+[2026-12-09 21:24:27] [OK] OCR model loaded.
+[2026-12-09 21:24:27] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:24:27] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:24:27] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-09 21:24:27] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:24:28] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:24:28] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 21:28:47] ============================================
+[2026-12-09 21:28:47]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:28:47] ============================================
+[2026-12-09 21:28:47] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:28:47] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:28:47] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:28:47] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:28:47] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:28
+[2026-12-09 21:28:47] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 21:28:47] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:28:47] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:28:48] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:28:48] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:28:50] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:28:52] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:28:52] --- Scan Complete ---
+[2026-12-09 21:28:58] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 21:28:58] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:29:09] [INFO] Pre-loading OCR model...
+[2026-12-09 21:29:14] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:29:14] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:29:17] [OK] EasyOCR model loaded!
+[2026-12-09 21:29:17] [OK] OCR model loaded.
+[2026-12-09 21:29:17] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:29:17] [FILE] Found 8 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:29:17] [FILE] คิวรวมทั้งหมด 8 ไฟล์ (backup + input-id)
+[2026-12-09 21:29:17] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:29:19] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:29:19] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 21:36:07] ============================================
+[2026-12-09 21:36:07]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:36:07] ============================================
+[2026-12-09 21:36:07] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:36:07] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:36:07] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:36:07] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:36:07] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:35
+[2026-12-09 21:36:07] [CLEANUP] Removed 2 stale .lock file(s)
+[2026-12-09 21:36:07] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:36:07] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:36:07] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:36:07] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:36:10] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:36:12] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:36:12] --- Scan Complete ---
+[2026-12-09 21:36:17] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 21:36:17] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:36:28] [INFO] Pre-loading OCR model...
+[2026-12-09 21:36:34] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:36:34] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:36:37] [OK] EasyOCR model loaded!
+[2026-12-09 21:36:37] [OK] OCR model loaded.
+[2026-12-09 21:36:37] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:36:37] [FILE] Found 8 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:36:37] [FILE] คิวรวมทั้งหมด 8 ไฟล์ (backup + input-id)
+[2026-12-09 21:36:37] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:36:38] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:36:38] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 21:41:27] ============================================
+[2026-12-09 21:41:27]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:41:27] ============================================
+[2026-12-09 21:41:27] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:41:27] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:41:27] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:41:27] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:41:27] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:40
+[2026-12-09 21:41:27] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 21:41:27] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:41:27] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:41:27] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:41:27] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:41:31] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:41:33] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:41:33] --- Scan Complete ---
+[2026-12-09 21:41:57] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 21:41:57] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:42:56] ============================================
+[2026-12-09 21:42:56]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:42:56] ============================================
+[2026-12-09 21:42:56] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:42:56] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:42:56] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:42:56] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:42:56] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:40
+[2026-12-09 21:42:56] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:42:56] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:42:56] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:42:56] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:42:59] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:43:01] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:43:01] --- Scan Complete ---
+[2026-12-09 21:43:05] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 21:43:05] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:43:45] [INFO] Pre-loading OCR model...
+[2026-12-09 21:43:56] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:43:56] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:44:05] [OK] EasyOCR model loaded!
+[2026-12-09 21:44:05] [OK] OCR model loaded.
+[2026-12-09 21:44:05] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:44:05] [FILE] Found 7 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:44:05] [FILE] คิวรวมทั้งหมด 7 ไฟล์ (backup + input-id)
+[2026-12-09 21:44:05] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:44:07] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:44:07] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 21:49:05] ============================================
+[2026-12-09 21:49:05]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 21:49:05] ============================================
+[2026-12-09 21:49:05] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 21:49:05] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 21:49:05] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 21:49:05] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 21:49:05] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:48
+[2026-12-09 21:49:05] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 21:49:05] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 21:49:05] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 21:49:05] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 21:49:05] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 21:49:08] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 21:49:10] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 21:49:10] --- Scan Complete ---
+[2026-12-09 21:49:18] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 21:49:18] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 21:49:55] [INFO] Pre-loading OCR model...
+[2026-12-09 21:50:27] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 21:50:27] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 21:50:37] [OK] EasyOCR model loaded!
+[2026-12-09 21:50:37] [OK] OCR model loaded.
+[2026-12-09 21:50:37] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:50:37] [FILE] Found 6 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 21:50:37] [FILE] คิวรวมทั้งหมด 6 ไฟล์ (backup + input-id)
+[2026-12-09 21:50:37] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 21:50:40] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 21:50:40] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 22:00:20] ============================================
+[2026-12-09 22:00:20]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 22:00:20] ============================================
+[2026-12-09 22:00:20] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 22:00:20] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 22:00:20] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 22:00:20] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 22:00:20] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:59
+[2026-12-09 22:00:20] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 22:00:20] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 22:00:20] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 22:00:20] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 22:00:20] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 22:00:23] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 22:00:25] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 22:00:25] --- Scan Complete ---
+[2026-12-09 22:00:31] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 22:00:31] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 22:00:53] [INFO] Pre-loading OCR model...
+[2026-12-09 22:01:01] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 22:01:01] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 22:01:05] [OK] EasyOCR model loaded!
+[2026-12-09 22:01:05] [OK] OCR model loaded.
+[2026-12-09 22:01:05] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:01:05] [FILE] Found 4 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:01:05] [FILE] คิวรวมทั้งหมด 4 ไฟล์ (backup + input-id)
+[2026-12-09 22:01:05] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 22:01:08] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 22:01:08] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 22:05:10] ============================================
+[2026-12-09 22:05:10]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 22:05:10] ============================================
+[2026-12-09 22:05:10] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 22:05:10] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 22:05:10] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 22:05:10] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 22:05:10] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 21:59
+[2026-12-09 22:05:10] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 22:05:10] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 22:05:10] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 22:05:10] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 22:05:10] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 22:05:12] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 22:05:15] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 22:05:15] --- Scan Complete ---
+[2026-12-09 22:05:20] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 22:05:20] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 22:05:32] [INFO] Pre-loading OCR model...
+[2026-12-09 22:05:40] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 22:05:40] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 22:05:42] [OK] EasyOCR model loaded!
+[2026-12-09 22:05:42] [OK] OCR model loaded.
+[2026-12-09 22:05:42] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:05:42] [FILE] Found 2 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:05:42] [FILE] คิวรวมทั้งหมด 2 ไฟล์ (backup + input-id)
+[2026-12-09 22:05:42] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 22:05:43] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 22:05:43] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 22:21:29] ============================================
+[2026-12-09 22:21:29]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 22:21:29] ============================================
+[2026-12-09 22:21:29] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 22:21:29] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 22:21:29] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 22:21:29] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 22:21:29] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 22:10
+[2026-12-09 22:21:29] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 22:21:29] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 22:21:29] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 22:21:29] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 22:21:29] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 22:21:32] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 22:21:34] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 22:21:34] --- Scan Complete ---
+[2026-12-09 22:21:41] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-09 22:21:41] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 22:21:54] [INFO] Pre-loading OCR model...
+[2026-12-09 22:22:03] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 22:22:03] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 22:22:14] [OK] EasyOCR model loaded!
+[2026-12-09 22:22:14] [OK] OCR model loaded.
+[2026-12-09 22:22:14] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:22:14] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 22:22:14] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 22:22:14] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 22:22:26] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 22:22:26] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 23:27:50] ============================================
+[2026-12-09 23:27:50]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 23:27:50] ============================================
+[2026-12-09 23:27:50] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 23:27:50] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 23:27:50] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 23:27:50] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 23:27:50] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 23:25
+[2026-12-09 23:27:50] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 23:27:50] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 23:27:50] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 23:27:50] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 23:27:50] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 23:27:53] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 23:27:55] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 23:27:55] --- Scan Complete ---
+[2026-12-09 23:28:01] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 23:28:01] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 23:28:03] [INFO] Pre-loading OCR model...
+[2026-12-09 23:28:14] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 23:28:14] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 23:28:20] [OK] EasyOCR model loaded!
+[2026-12-09 23:28:20] [OK] OCR model loaded.
+[2026-12-09 23:28:20] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:28:20] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:28:20] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 23:28:20] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 23:28:23] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 23:28:23] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 23:35:59] ============================================
+[2026-12-09 23:35:59]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 23:35:59] ============================================
+[2026-12-09 23:35:59] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 23:35:59] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 23:35:59] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 23:35:59] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 23:35:59] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 23:35
+[2026-12-09 23:35:59] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 23:35:59] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 23:35:59] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 23:35:59] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 23:35:59] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 23:36:02] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 23:36:04] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 23:36:04] --- Scan Complete ---
+[2026-12-09 23:36:17] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 23:36:17] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 23:36:19] [INFO] Pre-loading OCR model...
+[2026-12-09 23:36:39] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 23:36:39] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 23:36:43] [OK] EasyOCR model loaded!
+[2026-12-09 23:36:43] [OK] OCR model loaded.
+[2026-12-09 23:36:43] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:36:43] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:36:43] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 23:36:43] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 23:36:45] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 23:36:45] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-09 23:55:45] ============================================
+[2026-12-09 23:55:45]   Cloudflare WARP + norandom-reid Bot
+[2026-12-09 23:55:45] ============================================
+[2026-12-09 23:55:45] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-09 23:55:45] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-09 23:55:45] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-09 23:55:45] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-09 23:55:45] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 23:48
+[2026-12-09 23:55:45] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-09 23:55:45] [CLEANUP] Removed old shared_stats.json
+[2026-12-09 23:55:45] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-09 23:55:46] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-09 23:55:46] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-09 23:55:49] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-09 23:55:51] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-09 23:55:51] --- Scan Complete ---
+[2026-12-09 23:55:58] [INFO] Connected Devices (1): emulator-5562
+[2026-12-09 23:55:58] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-09 23:56:00] [INFO] Pre-loading OCR model...
+[2026-12-09 23:56:12] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-09 23:56:12] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-09 23:56:24] [OK] EasyOCR model loaded!
+[2026-12-09 23:56:24] [OK] OCR model loaded.
+[2026-12-09 23:56:24] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:56:24] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-09 23:56:24] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-09 23:56:24] [32m[START] Launching GUI Mode...[0m
+[2026-12-09 23:56:28] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-09 23:56:28] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 00:01:27] ============================================
+[2026-12-10 00:01:27]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 00:01:27] ============================================
+[2026-12-10 00:01:27] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 00:01:27] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 00:01:27] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 00:01:27] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 00:01:27] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-09 23:48
+[2026-12-10 00:01:27] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-10 00:01:27] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 00:01:27] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 00:01:27] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 00:01:27] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 00:01:30] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 00:01:32] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 00:01:32] --- Scan Complete ---
+[2026-12-10 00:01:38] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-10 00:01:38] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 00:02:39] [INFO] Pre-loading OCR model...
+[2026-12-10 00:02:54] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 00:02:54] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 00:03:19] [OK] EasyOCR model loaded!
+[2026-12-10 00:03:19] [OK] OCR model loaded.
+[2026-12-10 00:03:19] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:03:19] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:03:19] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-10 00:03:19] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 00:03:23] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 00:03:23] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 00:17:47] ============================================
+[2026-12-10 00:17:47]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 00:17:47] ============================================
+[2026-12-10 00:17:47] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 00:17:47] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 00:17:47] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 00:17:47] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 00:17:47] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 00:14
+[2026-12-10 00:17:47] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-10 00:17:47] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 00:17:47] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 00:17:47] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 00:17:47] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 00:17:50] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 00:17:53] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 00:17:53] --- Scan Complete ---
+[2026-12-10 00:18:23] [INFO] Connected Devices (1): emulator-5562
+[2026-12-10 00:18:23] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 00:18:25] [INFO] Pre-loading OCR model...
+[2026-12-10 00:18:38] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 00:18:38] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 00:18:58] [OK] EasyOCR model loaded!
+[2026-12-10 00:18:58] [OK] OCR model loaded.
+[2026-12-10 00:18:58] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:18:58] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:18:58] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-10 00:18:58] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 00:19:01] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 00:19:01] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 00:27:30] ============================================
+[2026-12-10 00:27:30]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 00:27:30] ============================================
+[2026-12-10 00:27:30] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 00:27:30] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 00:27:31] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 00:27:31] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 00:27:31] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 00:25
+[2026-12-10 00:27:31] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-10 00:27:31] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 00:27:31] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 00:27:31] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 00:27:31] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 00:27:34] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 00:27:36] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 00:27:36] --- Scan Complete ---
+[2026-12-10 00:27:53] [INFO] Connected Devices (1): emulator-5562
+[2026-12-10 00:27:53] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 00:27:55] [INFO] Pre-loading OCR model...
+[2026-12-10 00:28:07] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 00:28:07] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 00:28:15] [OK] EasyOCR model loaded!
+[2026-12-10 00:28:15] [OK] OCR model loaded.
+[2026-12-10 00:28:15] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:28:15] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:28:15] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-10 00:28:15] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 00:28:18] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 00:28:18] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 00:43:16] ============================================
+[2026-12-10 00:43:16]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 00:43:16] ============================================
+[2026-12-10 00:43:16] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 00:43:16] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 00:43:16] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 00:43:16] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 00:43:16] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 00:41
+[2026-12-10 00:43:16] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 00:43:16] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 00:43:16] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 00:43:16] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 00:43:19] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 00:43:21] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 00:43:21] --- Scan Complete ---
+[2026-12-10 00:43:27] [INFO] Connected Devices (1): emulator-5562
+[2026-12-10 00:43:27] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 00:43:29] [INFO] Pre-loading OCR model...
+[2026-12-10 00:43:38] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 00:43:38] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 00:43:45] [OK] EasyOCR model loaded!
+[2026-12-10 00:43:45] [OK] OCR model loaded.
+[2026-12-10 00:43:45] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:43:45] [FILE] Found 1 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 00:43:45] [FILE] คิวรวมทั้งหมด 1 ไฟล์ (backup + input-id)
+[2026-12-10 00:43:45] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 00:43:47] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 00:43:47] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 00:58:11] ============================================
+[2026-12-10 00:58:11]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 00:58:11] ============================================
+[2026-12-10 00:58:11] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 00:58:11] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 00:58:11] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 00:58:11] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 00:58:11] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 00:55
+[2026-12-10 00:58:11] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 00:58:11] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 00:58:12] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 00:58:12] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 00:58:16] [ADB] Port scan error: Command '['C:\\Users\\Administrator\\Downloads\\LGR\\adb\\adb.exe', 'start-server']' timed out after 3 seconds
+[2026-12-10 01:14:26] ============================================
+[2026-12-10 01:14:26]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 01:14:26] ============================================
+[2026-12-10 01:14:26] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 01:14:26] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 01:14:26] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 01:14:26] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 01:14:26] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 00:55
+[2026-12-10 01:14:26] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 01:14:26] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 01:14:26] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 01:14:26] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 01:14:31] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 01:14:33] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 01:14:33] --- Scan Complete ---
+[2026-12-10 01:14:43] [INFO] Connected Devices (1): emulator-5562
+[2026-12-10 01:14:43] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 01:14:46] [INFO] Pre-loading OCR model...
+[2026-12-10 01:15:17] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 01:15:17] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 01:15:22] [OK] EasyOCR model loaded!
+[2026-12-10 01:15:22] [OK] OCR model loaded.
+[2026-12-10 01:15:22] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:15:22] [FILE] Found 9 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:15:22] [FILE] คิวรวมทั้งหมด 9 ไฟล์ (backup + input-id)
+[2026-12-10 01:15:22] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 01:15:23] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 01:15:23] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 01:39:51] ============================================
+[2026-12-10 01:39:51]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 01:39:51] ============================================
+[2026-12-10 01:39:51] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 01:39:51] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 01:39:51] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 01:39:51] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 01:39:51] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 01:37
+[2026-12-10 01:39:51] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-10 01:39:51] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 01:39:51] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 01:39:51] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 01:39:51] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 01:39:53] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 01:39:56] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 01:39:56] --- Scan Complete ---
+[2026-12-10 01:39:59] [INFO] Connected Devices (1): 127.0.0.1:5563
+[2026-12-10 01:39:59] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 01:40:05] [INFO] Pre-loading OCR model...
+[2026-12-10 01:40:14] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 01:40:14] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 01:40:20] [OK] EasyOCR model loaded!
+[2026-12-10 01:40:20] [OK] OCR model loaded.
+[2026-12-10 01:40:20] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:40:20] [FILE] Found 7 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:40:20] [FILE] คิวรวมทั้งหมด 7 ไฟล์ (backup + input-id)
+[2026-12-10 01:40:20] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 01:40:22] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 01:40:22] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที
+[2026-12-10 01:44:55] ============================================
+[2026-12-10 01:44:55]   Cloudflare WARP + norandom-reid Bot
+[2026-12-10 01:44:55] ============================================
+[2026-12-10 01:44:55] [WARP] ปิด autostart อยู่ (configmain.json: warp_autostart = 0) - ข้าม
+[2026-12-10 01:44:55] [PIP] เช็คแพ็กเกจที่บอทต้องใช้...
+[2026-12-10 01:44:55] [PIP] ครบทุกตัวแล้ว (9 แพ็กเกจ) - ไม่ต้องลงอะไร
+[2026-12-10 01:44:55] === Auto Ranger+Gear Script v5.9.34 ===
+[2026-12-10 01:44:55] [VERSION] v5.9.34 | ไฟล์แก้ล่าสุด 2026-12-10 01:37
+[2026-12-10 01:44:55] [CLEANUP] Removed 1 stale .lock file(s)
+[2026-12-10 01:44:55] [CLEANUP] Removed old shared_stats.json
+[2026-12-10 01:44:55] [ADB] Found file at C:\Users\Administrator\Downloads\LGR\adb\adb.exe, testing...
+[2026-12-10 01:44:55] [ADB] Verified: C:\Users\Administrator\Downloads\LGR\adb\adb.exe
+[2026-12-10 01:44:55] [INFO] Connecting to all MuMu ports (ADB Restart inside)...
+[2026-12-10 01:44:58] --- [ADB] Auto-scanning 101 ports (5555-5755 odd) ---
+[2026-12-10 01:45:00] [ADB] Port scan found 1 device(s): 127.0.0.1:5563
+[2026-12-10 01:45:00] --- Scan Complete ---
+[2026-12-10 01:45:05] [INFO] Connected Devices (1): emulator-5562
+[2026-12-10 01:45:05] [NET-RESET] no_proxy_mode / KILL_VPN=on - ข้าม VPN reset / WG-INSTALL / hard-reset ทั้งหมด (ใช้ IP เครื่องตรง ๆ)
+[2026-12-10 01:45:09] [INFO] Pre-loading OCR model...
+[2026-12-10 01:45:14] [INFO] Loading EasyOCR model (first time only)...
+[2026-12-10 01:45:14] Using CPU. Note: This module is much faster with a GPU.
+[2026-12-10 01:45:17] [OK] EasyOCR model loaded!
+[2026-12-10 01:45:17] [OK] OCR model loaded.
+[2026-12-10 01:45:17] [FILE] Found 0 files in C:\Users\Administrator\Downloads\LGR\backup (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:45:17] [FILE] Found 7 files in C:\Users\Administrator\Downloads\LGR\input-id (รวมโฟลเดอร์ย่อย)
+[2026-12-10 01:45:17] [FILE] คิวรวมทั้งหมด 7 ไฟล์ (backup + input-id)
+[2026-12-10 01:45:17] [32m[START] Launching GUI Mode...[0m
+[2026-12-10 01:45:18] [GUI] Launched Successfully. Waiting for manual start.
+[2026-12-10 01:45:18] [GUI] cloud_fast_start=1 - จะเริ่มบอทอัตโนมัติใน 2.0 วินาที

@@ -19,7 +19,7 @@ import re
 import traceback
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.34"
+BOT_VERSION = "5.9.35"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1745,7 +1745,7 @@ if GUI_AVAILABLE:
             _ac_frame.pack(fill="x", padx=40, pady=(0, 4))
             ctk.CTkLabel(_ac_frame, text="↳ จำนวนเลื่อนหาตัว:", anchor="w", width=150).pack(side="left")
             self.auto_cap_rounds = ctk.CTkEntry(_ac_frame, width=60)
-            self.auto_cap_rounds.insert(0, str(self.cfg.get("auto_cap_scroll_rounds", 70)))
+            self.auto_cap_rounds.insert(0, str(self.cfg.get("auto_cap_scroll_rounds", 40)))
             self.auto_cap_rounds.pack(side="left", padx=5)
             ctk.CTkLabel(_ac_frame, text="ครั้ง", anchor="w").pack(side="left")
             self.add_switch(scroll_frame, "   ↳ 📸 cab-sell (แคปทั้งจอ + รวมรูป ruby/ตั๋ว)", "cab-sell")
@@ -2080,7 +2080,7 @@ if GUI_AVAILABLE:
                 try:
                     self.cfg["auto_cap_scroll_rounds"] = max(1, int(self.auto_cap_rounds.get()))
                 except Exception:
-                    self.cfg["auto_cap_scroll_rounds"] = 70
+                    self.cfg["auto_cap_scroll_rounds"] = 40
                 for _key, (_e, _default) in self.login_kaiby_entries.items():
                     try:
                         self.cfg[_key] = max(0 if _key == "login_kaiby_step_timeout" else 1, int(_e.get()))
@@ -3417,7 +3417,6 @@ def load_config():
             for mode_key in ("find_ranger", "find_gear", "find_all"):
                 loaded.pop(mode_key, None)
             config.update(loaded)
-            print(f"[CONFIG] Base Loaded: {main_config_file}")
         except Exception as e:
             print(f"[WARN] Error loading base config: {e}")
 
@@ -5350,6 +5349,16 @@ class RangerGearBot(threading.Thread):
         # minitouch is started lazily on the first tap so startup stays fast.
         self._minitouch = None
         self._minitouch_tried = False
+
+        # ประสานงานระหว่าง thread หลักกับ monitor thread:
+        # - _cap_lock: กันยิง exec-out screencap ซ้อนกัน 2 thread บนจอเดียวกัน
+        # - _hung_restarting / _hung_done_event: ให้ thread หลักหยุดรอเมื่อ monitor สั่ง MuMu รีสตาร์ทจอ
+        # - _pause_monitor_cap: พัก monitor screencap ระหว่างเช็คแอป/inject/WG-CLEAR/เปิดแอป
+        self._cap_lock = threading.Lock()
+        self._hung_restarting = False
+        self._hung_done_event = threading.Event()
+        self._hung_done_event.set()
+        self._pause_monitor_cap = True
 
         # Allow capture_auto to reuse the WireGuard recovery methods without
         # starting a second screen-monitor thread for the same emulator.
@@ -7572,27 +7581,27 @@ class RangerGearBot(threading.Thread):
         return None
 
     def process_auto_cap(self):
-        """Auto-Cap (config "auto_cap") - ทำหลังเจอ stoplogin
-        1) กด findranger -> findranger1 -> findranger2 -> okfinranger -> sort-by1 -> sort-by2 -> sort-by3
-           (รูปจาก img/ รอจนกว่าจะเจอ ไม่มี timeout)
-        2) เลื่อนลิสต์ auto_cap_scroll_rounds รอบ (default 70) ทุกจอหา "รูปตัวที่ต้องการ" (auto_cap_heroes
-           จากโฟลเดอร์ auto_cap_dir) เจอที่ไหนกดตรงนั้น - เจอหลายตัวในจอเดียวกดทุกตัว
-        คืน dict {ชื่อ: จำนวนที่เจอ} (เก็บที่ self.auto_cap_found ด้วย)"""
+        """Auto-Cap (config "auto_cap") - ทำหลังเจอ stoplogin แบ่งเป็น 3 รอบแล้วสรุปยอดรวม:
+        รอบ 1:
+          findranger -> findranger1 -> findranger2 -> okfinranger -> sort-by1 -> sort-by2
+          -> new-sort1 -> เลื่อน 5 รอบ (254,392 -> 247,173) -> หา/กด new-sort2 -> okfinranger
+          -> sort-by3 -> เลื่อนหาตัวที่ต้องการ (จำยอดรอบ 1 + แคปหน้าจอไว้)
+        รอบ 2:
+          new-sort1 -> resetfind -> เลื่อนลงเบา ๆ -> fit-drak -> fit-light -> okfinranger
+          -> sort-by3 -> เลื่อนหาตัวที่ต้องการ (จำยอดรอบ 2 + แคปหน้าจอไว้)
+        รอบ 3:
+          new-sort1 -> resetfind -> เลื่อน 5 รอบ (254,392 -> 247,173) -> หา/กด new-sort3 -> okfinranger
+          -> sort-by3 -> เลื่อนหาตัวที่ต้องการ (จำยอดรอบ 3 + แคปหน้าจอไว้)
+        รวมรูปรอบที่ติ๊กได้ + สรุปยอดรวมทั้ง 3 รอบแล้วค่อยออก + เช็ค Ruby/ตั๋ว + เก็บลง math-ranger/
+        คืน dict {ชื่อ: จำนวนที่เจอรวมทั้ง 3 รอบ} (เก็บที่ self.auto_cap_found ด้วย)"""
         d = str(config.get("auto_cap_dir", "img/auto-cap")).rstrip("/\\")
         sim = float(config.get("auto_cap_similarity", 0.85))
         found = {}
         self.auto_cap_found = found
-        print(f"[{self.device_id}] [AUTO-CAP] เริ่ม")
+        self.auto_cap_found_rounds = {}
+        print(f"[{self.device_id}] [AUTO-CAP] เริ่ม (โหมด 3 รอบ)")
 
-        # 1) กรอง + เรียงตัว - รอจนกว่าจะเจอทุกขั้น
-        for name in ("findranger.png", "findranger1.png", "findranger2.png", "okfinranger.png",
-                     "sort-by1.png", "sort-by2.png", "sort-by3.png"):
-            print(f"[{self.device_id}] [AUTO-CAP] รอกด {name} ...")
-            self.wait_and_click_image(os.path.join("img", name), timeout=10 ** 9, similarity=sim)
-            sleep(0.8)
-
-        # 2) เลื่อนหา + กดทุกตัวที่ตรง
-        # auto_cap_heroes ว่าง = ใช้ทุกรูปในโฟลเดอร์ auto_cap_dir (วางรูปเพิ่มก็หาเพิ่มเอง ไม่ต้องแก้ config)
+        # โหลดรายชื่อรูปตัวละครที่จะหา (auto_cap_heroes ว่าง = ใช้ทุกรูปในโฟลเดอร์ auto_cap_dir)
         heroes = [h for h in (config.get("auto_cap_heroes") or []) if h]
         if not heroes and os.path.isdir(d):
             heroes = sorted(f for f in os.listdir(d) if f.lower().endswith((".png", ".bmp", ".jpg"))
@@ -7601,8 +7610,50 @@ class RangerGearBot(threading.Thread):
             print(f"[{self.device_id}] [AUTO-CAP] ไม่มีรูปตัวละครใน {d}/ - จบ")
             return found
         print(f"[{self.device_id}] [AUTO-CAP] หา {len(heroes)} ตัว: {', '.join(os.path.splitext(h)[0] for h in heroes)}")
+
         sw = config.get("auto_cap_swipe") or [257, 455, 3, 442, 5000]
-        rounds = int(config.get("auto_cap_scroll_rounds", 70))
+        fsw = config.get("auto_cap_filter_swipe") or [254, 392, 247, 173, 300]
+        fx1, fy1, fx2, fy2 = int(fsw[0]), int(fsw[1]), int(fsw[2]), int(fsw[3])
+        fdur = int(fsw[4]) if len(fsw) > 4 else 300
+        # รอบ 2 เลื่อนลงนิดเดียวแบบช้า ๆ ไม่ให้เหวี่ยงเลย Dark/Light (ปรับได้ผ่าน auto_cap_filter_swipe_r2)
+        fsw2 = config.get("auto_cap_filter_swipe_r2") or [254, 392, 247, 292, 1200]
+        f2x1, f2y1, f2x2, f2y2 = int(fsw2[0]), int(fsw2[1]), int(fsw2[2]), int(fsw2[3])
+        f2dur = int(fsw2[4]) if len(fsw2) > 4 else 1200
+        rounds = int(config.get("auto_cap_scroll_rounds", 40))
+        rounds_r2 = int(config.get("auto_cap_scroll_rounds_r2", 15))
+        rounds_r3 = int(config.get("auto_cap_scroll_rounds_r3", 3))
+
+        def _click_img(name, pause=0.8):
+            print(f"[{self.device_id}] [AUTO-CAP] รอกด {name} ...")
+            self.wait_and_click_image(os.path.join("img", name), timeout=10 ** 9, similarity=sim)
+            if pause:
+                sleep(pause)
+
+        def _filter_swipe(times, label="", gentle=False):
+            x1, y1, x2, y2, dur = (f2x1, f2y1, f2x2, f2y2, f2dur) if gentle else (fx1, fy1, fx2, fy2, fdur)
+            for i in range(1, times + 1):
+                print(f"[{self.device_id}] [AUTO-CAP] {label}เลื่อนตัวกรอง ({x1},{y1} -> {x2},{y2}, {dur}ms) รอบ {i}/{times}")
+                self.swipe(x1, y1, x2, y2, dur)
+                _real_sleep(0.45)
+
+        def _wait_filter_closed():
+            _real_sleep(0.6)
+            _t0 = time.time()
+            while time.time() - _t0 < 3.0:
+                self.capture_screen()
+                if not self._find_in_screen(os.path.join("img", "okfinranger.png"), similarity=sim):
+                    break
+                _real_sleep(0.3)
+
+        out_img = os.path.join(d, "out.png")
+
+        def _ensure_sell_mode(pass_label):
+            """เข้าหน้า SELL (sort-by3.png) - ถ้าอยู่ในหน้า SELL อยู่แล้ว (เห็น out.png) ห้ามกดซ้ำ (ปุ่ม SELL เป็นสีแดง = กดขาย)"""
+            self.capture_screen()
+            if os.path.exists(out_img) and self._find_in_screen(out_img, similarity=0.85):
+                print(f"[{self.device_id}] [AUTO-CAP] [{pass_label}] อยู่ในโหมด SELL อยู่แล้ว (เจอ out.png) - ข้ามการกด sort-by3.png")
+                return
+            _click_img("sort-by3.png", pause=0.8)
 
         def _find_all(path):
             """ทุกตำแหน่งที่รูปนี้ตรงบนจอ (ตัดตำแหน่งซ้อนกันออก)"""
@@ -7649,46 +7700,188 @@ class RangerGearBot(threading.Thread):
             b, g, r = roi[..., 0], roi[..., 1], roi[..., 2]
             return int(((r > 170) & (g < 90) & (b < 90)).sum()) > 100
 
-        for rnd in range(1, rounds + 1):
-            sleep(0.8)
+        def _scan_pass(pass_label, pass_rounds):
+            """เลื่อนหา + กดทุกตัวที่ตรงในรอบนี้ (จำยอดแยกของรอบ + สะสมลง found รวม)"""
+            pass_found = {}
+            for rnd in range(1, pass_rounds + 1):
+                sleep(0.8)
+                self.capture_screen()
+                for h in heroes:
+                    pts = _find_all(os.path.join(d, h))
+                    if not pts:
+                        continue
+                    name = os.path.splitext(os.path.basename(h))[0]
+                    for (x, y) in pts:
+                        if _already_selected(x, y):
+                            continue
+                        print(f"[{self.device_id}] [AUTO-CAP] [{pass_label}] รอบเลื่อน {rnd}: เจอ {name} ที่ ({x},{y}) -> กด")
+                        self.tap(x, y)
+                        sleep(0.6)
+                        self.capture_screen()
+                        if _already_selected(x, y):
+                            pass_found[name] = pass_found.get(name, 0) + 1
+                            found[name] = found.get(name, 0) + 1
+                        else:
+                            print(f"[{self.device_id}] [AUTO-CAP] [{pass_label}] กด {name} แล้วยังไม่เห็นรูปยืนยัน ({os.path.basename(verify)}) - ไม่นับ")
+                if rnd < pass_rounds:
+                    self.swipe(sw[0], sw[1], sw[2], sw[3], int(sw[4]))
+                    _got_pass = sum(pass_found.values())
+                    _got_all = sum(found.values())
+                    print(f"[{self.device_id}] [AUTO-CAP] [{pass_label}] เลื่อนแล้ว {rnd}/{pass_rounds - 1} ครั้ง | รอบนี้ {_got_pass} ตัว | รวม {_got_all} ตัว"
+                          + (f" ({', '.join(f'{k} x{v}' for k, v in found.items())})" if found else ""))
+            if pass_found:
+                print(f"[{self.device_id}] [AUTO-CAP] จบ [{pass_label}] จำไว้ได้: " + ", ".join(f"{k} x{v}" for k, v in pass_found.items()))
+            else:
+                print(f"[{self.device_id}] [AUTO-CAP] จบ [{pass_label}] เลื่อนครบ {pass_rounds} รอบ ไม่เจอตัวที่ต้องการในรอบนี้")
+            return pass_found
+
+        self._in_auto_cap = True
+        try:
+            # ===== รอบที่ 1: กรอง + เรียง -> new-sort1 -> เลื่อน 5 รอบ -> new-sort2 -> okfinranger -> sort-by3 -> สแกน =====
+            print(f"[{self.device_id}] [AUTO-CAP] === เริ่มรอบที่ 1/3 (new-sort2) ===")
+            for name in ("findranger.png", "findranger1.png", "findranger2.png", "okfinranger.png",
+                         "sort-by1.png", "sort-by2.png"):
+                _click_img(name, pause=0.8)
+
+            _click_img("new-sort1.bmp", pause=0)
+            _real_sleep(0.6)
+            _filter_swipe(5, "[รอบ 1/3] ")
+            while True:
+                print(f"[{self.device_id}] [AUTO-CAP] [รอบ 1/3] หาและกด new-sort2.bmp ...")
+                if self.wait_and_click_image(os.path.join("img", "new-sort2.bmp"), timeout=4, similarity=sim):
+                    sleep(0.8)
+                    break
+                print(f"[{self.device_id}] [AUTO-CAP] [รอบ 1/3] ยังไม่เจอ new-sort2.bmp -> เลื่อนเพิ่ม 1 รอบ")
+                _filter_swipe(1, "[รอบ 1/3] ")
+            _click_img("okfinranger.png", pause=0)
+            _wait_filter_closed()
+            _ensure_sell_mode("รอบ 1/3")
+            found_r1 = _scan_pass("รอบ 1/3", rounds)
+            # แคปหน้าจอรอบ 1 เก็บไว้ก่อน (รอบถัดไปจะรีเซ็ตตัวที่เลือกในเกม)
+            sleep(0.4)
             self.capture_screen()
-            for h in heroes:
-                pts = _find_all(os.path.join(d, h))
-                if not pts:
-                    continue
-                name = os.path.splitext(os.path.basename(h))[0]
-                for (x, y) in pts:
-                    if _already_selected(x, y):
-                        continue                       # กดไปแล้ว (เลื่อนมาเจอซ้ำ) - ข้าม
-                    print(f"[{self.device_id}] [AUTO-CAP] รอบ {rnd}: เจอ {name} ที่ ({x},{y}) -> กด")
-                    self.tap(x, y)
-                    sleep(0.6)
-                    self.capture_screen()
-                    if _already_selected(x, y):    # ยืนยันด้วย verify-math ว่ากดติดแล้ว
-                        found[name] = found.get(name, 0) + 1
-                    else:
-                        print(f"[{self.device_id}] [AUTO-CAP] กด {name} แล้วยังไม่เห็นรูปยืนยัน ({os.path.basename(verify)}) - ไม่นับ")
-            if rnd < rounds:
-                self.swipe(sw[0], sw[1], sw[2], sw[3], int(sw[4]))
-                _got = sum(found.values())
-                print(f"[{self.device_id}] [AUTO-CAP] เลื่อนแล้ว {rnd}/{rounds - 1} ครั้ง | กดไปแล้ว {_got} ตัว"
-                      + (f" ({', '.join(f'{k} x{v}' for k, v in found.items())})" if found else ""))
-        if found:
-            print(f"[{self.device_id}] [AUTO-CAP] เจอ: " + ", ".join(f"{k} x{v}" for k, v in found.items()))
+            r1_screen = self._screen_color.copy() if getattr(self, "_screen_color", None) is not None else None
+            print(f"[{self.device_id}] [AUTO-CAP] แคปหน้าจอรอบ 1 ไว้แล้ว")
+
+            # ===== รอบที่ 2: new-sort1 -> resetfind -> เลื่อนลงนิดเดียวแบบนุ่มนวล -> fit-drak -> fit-light -> okfinranger -> sort-by3 -> สแกน =====
+            print(f"[{self.device_id}] [AUTO-CAP] === เริ่มรอบที่ 2/3 (fit-drak + fit-light) ===")
+            _click_img("new-sort1.bmp", pause=0)
+            _real_sleep(0.6)
+            _click_img("resetfind.png", pause=0)
+            _real_sleep(0.6)
+            _filter_swipe(1, "[รอบ 2/3] ", gentle=True)
+            _r2_nudge = 0
+            while True:
+                print(f"[{self.device_id}] [AUTO-CAP] [รอบ 2/3] หาและกด fit-drak.bmp ...")
+                if self.wait_and_click_image(os.path.join("img", "fit-drak.bmp"), timeout=3, similarity=sim):
+                    sleep(0.8)
+                    break
+                _r2_nudge += 1
+                if _r2_nudge <= 4:
+                    print(f"[{self.device_id}] [AUTO-CAP] [รอบ 2/3] ยังไม่เจอ fit-drak.bmp -> ขยับลงเบา ๆ เพิ่ม ({_r2_nudge}/4)")
+                    _filter_swipe(1, "[รอบ 2/3] ", gentle=True)
+                else:
+                    # กันกรณีเลื่อนเกินไปแล้ว -> กด resetfind แล้วเริ่มเลื่อนเบา ๆ ใหม่
+                    print(f"[{self.device_id}] [AUTO-CAP] [รอบ 2/3] ไม่เจอ fit-drak.bmp -> กด resetfind แล้วเลื่อนเบา ๆ ใหม่")
+                    _r2_nudge = 0
+                    _click_img("resetfind.png", pause=0)
+                    _real_sleep(0.6)
+                    _filter_swipe(1, "[รอบ 2/3] ", gentle=True)
+            _click_img("fit-light.bmp", pause=0.8)
+            _click_img("okfinranger.png", pause=0)
+            _wait_filter_closed()
+            _ensure_sell_mode("รอบ 2/3")
+            found_r2 = _scan_pass("รอบ 2/3", rounds_r2)
+            sleep(0.4)
+            self.capture_screen()
+            r2_screen = self._screen_color.copy() if getattr(self, "_screen_color", None) is not None else None
+            print(f"[{self.device_id}] [AUTO-CAP] แคปหน้าจอรอบ 2 ไว้แล้ว")
+
+            # ===== รอบที่ 3: new-sort1 -> resetfind -> เลื่อน 5 รอบ -> new-sort3 -> okfinranger -> sort-by3 -> สแกน =====
+            print(f"[{self.device_id}] [AUTO-CAP] === เริ่มรอบที่ 3/3 (new-sort3) ===")
+            _click_img("new-sort1.bmp", pause=0)
+            _real_sleep(0.6)
+            _click_img("resetfind.png", pause=0)
+            _real_sleep(0.6)
+            _filter_swipe(5, "[รอบ 3/3] ")
+            while True:
+                print(f"[{self.device_id}] [AUTO-CAP] [รอบ 3/3] หาและกด new-sort3.bmp ...")
+                if self.wait_and_click_image(os.path.join("img", "new-sort3.bmp"), timeout=4, similarity=sim):
+                    sleep(0.8)
+                    break
+                print(f"[{self.device_id}] [AUTO-CAP] [รอบ 3/3] ยังไม่เจอ new-sort3.bmp -> เลื่อนเพิ่ม 1 รอบ")
+                _filter_swipe(1, "[รอบ 3/3] ")
+            _click_img("okfinranger.png", pause=0)
+            _wait_filter_closed()
+            _ensure_sell_mode("รอบ 3/3")
+            found_r3 = _scan_pass("รอบ 3/3", rounds_r3)
+            sleep(0.4)
+            self.capture_screen()
+            r3_screen = self._screen_color.copy() if getattr(self, "_screen_color", None) is not None else None
+            print(f"[{self.device_id}] [AUTO-CAP] แคปหน้าจอรอบ 3 ไว้แล้ว")
+        finally:
+            self._in_auto_cap = False
+
+        # รวมภาพเฉพาะรอบที่ติ๊กตัวได้ (รอบที่ไม่เจออะไรไม่แปะแถบว่างลงรูป)
+        rx1, ry1, rx2, ry2 = [int(v) for v in (config.get("auto_cap_r2_crop") or [5, 233, 544, 301])]
+        px, py = [int(v) for v in (config.get("auto_cap_r2_paste_xy") or [5, 301])]
+        pasted_bottom = 0
+        hit_rounds = [
+            (lbl, scr) for lbl, scr, f in (
+                ("รอบ 1", r1_screen, found_r1),
+                ("รอบ 2", r2_screen, found_r2),
+                ("รอบ 3", r3_screen, found_r3),
+            ) if f and scr is not None
+        ]
+        if not hit_rounds:
+            combined_screen = (r3_screen if r3_screen is not None
+                               else (r2_screen if r2_screen is not None else r1_screen))
+            if combined_screen is not None:
+                combined_screen = combined_screen.copy()
         else:
-            print(f"[{self.device_id}] [AUTO-CAP] เลื่อนครบ {rounds} รอบ ไม่เจอตัวที่ต้องการเลย")
-        self._auto_cap_out_and_ruby(found)
+            base_lbl, base_scr = hit_rounds[0]
+            combined_screen = base_scr.copy()
+            cur_y = py
+            for extra_lbl, extra_scr in hit_rounds[1:]:
+                h2, w2 = extra_scr.shape[:2]
+                hb, wb = combined_screen.shape[:2]
+                cx1, cx2 = max(0, min(rx1, w2)), max(0, min(rx2, w2))
+                cy1, cy2 = max(0, min(ry1, h2)), max(0, min(ry2, h2))
+                cw, ch = cx2 - cx1, cy2 - cy1
+                if cw > 0 and ch > 0 and cur_y < hb and px < wb:
+                    pw = min(cw, wb - px)
+                    ph = min(ch, hb - cur_y)
+                    combined_screen[cur_y:cur_y + ph, px:px + pw] = extra_scr[cy1:cy1 + ph, cx1:cx1 + pw]
+                    pasted_bottom = max(pasted_bottom, cur_y + ph)
+                    print(f"[{self.device_id}] [AUTO-CAP] รวมรูป {base_lbl} + แถบ{extra_lbl} ({cx1},{cy1}->{cx2},{cy2}) วางที่ ({px},{cur_y}) แล้ว")
+                    cur_y += ph
+            if len(hit_rounds) == 1:
+                print(f"[{self.device_id}] [AUTO-CAP] ติ๊กได้เฉพาะ{base_lbl} - ใช้รูป{base_lbl} อย่างเดียว (ไม่แปะแถบว่างจากรอบอื่น)")
+
+        # ===== สรุปยอดรวมทั้ง 3 รอบแล้วค่อยจบการทำงาน =====
+        self.auto_cap_found_rounds = {"round1": found_r1, "round2": found_r2, "round3": found_r3}
+        _fmt = lambda d_: ", ".join(f"{k} x{v}" for k, v in d_.items()) if d_ else "ไม่เจอ"
+        print(f"[{self.device_id}] [AUTO-CAP] ===== สรุปยอดรวมทั้งหมด (3 รอบ) =====")
+        print(f"[{self.device_id}] [AUTO-CAP]   รอบ 1 (new-sort2): {_fmt(found_r1)}")
+        print(f"[{self.device_id}] [AUTO-CAP]   รอบ 2 (fit-drak+fit-light): {_fmt(found_r2)}")
+        print(f"[{self.device_id}] [AUTO-CAP]   รอบ 3 (new-sort3): {_fmt(found_r3)}")
+        if found:
+            print(f"[{self.device_id}] [AUTO-CAP]   ยอดรวมทั้งหมด ({sum(found.values())} ตัว): {_fmt(found)}")
+        else:
+            print(f"[{self.device_id}] [AUTO-CAP]   ยอดรวมทั้งหมด: ไม่เจอตัวที่ต้องการเลยทั้ง 3 รอบ")
+        self._auto_cap_out_and_ruby(found, combined_screen=combined_screen, min_crop_y2=pasted_bottom)
         return found
 
-    def _auto_cap_out_and_ruby(self, found):
+    def _auto_cap_out_and_ruby(self, found, combined_screen=None, min_crop_y2=0):
         """หลังเลื่อนหาเสร็จ:
         1) แคปพื้นที่ทีม (auto_cap_team_crop, default 1,250-994,352) ก่อนกด out
+           (ถ้ารวมรูป 2 รอบส่งมาใน combined_screen จะใช้รูปนั้นเป็น team.png / merged.png)
         2) out: กด out.png (X) แล้วกดลูกศรกลับจนเห็น stoplogin (Lobby)
         3) เช็ค Ruby/ตั๋ว แล้วแคปแถบบน (auto_cap_crop, default 373,9-628,44)
         4) เก็บลง math-ranger/<ตัวที่เจอ>/<ชื่อไอดี>/ :
              ruby-check.png, team.png, ruby[x]+ticket[y]+kappax1+ชื่อเดิม.xml"""
-        def _crop(box):
-            img_c = getattr(self, "_screen_color", None)
+        def _crop(box, src_img=None):
+            img_c = src_img if src_img is not None else getattr(self, "_screen_color", None)
             if img_c is None:
                 return None
             hh, ww = img_c.shape[:2]
@@ -7707,12 +7900,19 @@ class RangerGearBot(threading.Thread):
             return ok
 
         # 1) แคปทีมก่อนออก (cab-sell = 1 -> แคปทั้งหน้าจอ แล้วรวมกับรูป ruby-check ตอนท้าย)
-        self.capture_screen()
-        cab_sell = int(config.get("cab-sell", 0) or 0)
-        if cab_sell and getattr(self, "_screen_color", None) is not None:
-            team_img = self._screen_color.copy()
+        if combined_screen is None:
+            self.capture_screen()
+            src_team = getattr(self, "_screen_color", None)
         else:
-            team_img = _crop(config.get("auto_cap_team_crop") or [4, 191, 950, 304])
+            src_team = combined_screen
+        cab_sell = int(config.get("cab-sell", 0) or 0)
+        if cab_sell and src_team is not None:
+            team_img = src_team.copy()
+        else:
+            box = list(config.get("auto_cap_team_crop") or [4, 191, 950, 304])
+            if min_crop_y2 and int(box[3]) < int(min_crop_y2):
+                box[3] = int(min_crop_y2)
+            team_img = _crop(box, src_img=src_team)
 
         # 2) out
         d = str(config.get("auto_cap_dir", "img/auto-cap")).rstrip("/\\")
@@ -7724,16 +7924,20 @@ class RangerGearBot(threading.Thread):
         back = config.get("auto_cap_back_xy") or [33, 27]
         for _ in range(int(config.get("auto_cap_back_max", 6))):
             self.capture_screen()
-            if self._find_in_screen("img/stoplogin.png", 0.8):
+            if self._at_lobby(similarity=0.8):
                 break
             self.tap(back[0], back[1])
             sleep(1.5)
-        print(f"[{self.device_id}] [AUTO-CAP] ออกจากหน้าทีมแล้ว - เช็ค Ruby/ตั๋วต่อ")
-
-        # 3) Ruby/ตั๋ว + แคปแถบบน
-        ruby, ticket = self.process_check_ruby_ticket(from_lobby=True)
-        self._ruby_ticket = (ruby, ticket)
-        self._auto_cap_rt = True              # อ่านแล้ว ไม่ต้องอ่านซ้ำตอนท้าย
+        # 3) เช็ค Ruby/ตั๋ว + แคปแถบบน (Auto-Cap ทำเสมอเพื่อเอา ruby/ticket ไปแปะ merged.png และตั้งชื่อ xml; ปิดได้ด้วย auto_cap_check_ruby=0)
+        if int(config.get("auto_cap_check_ruby", 1) or 0):
+            print(f"[{self.device_id}] [AUTO-CAP] ออกจากหน้าทีมแล้ว - เช็ค Ruby/ตั๋วต่อ")
+            ruby, ticket = self.process_check_ruby_ticket(from_lobby=True)
+            self._ruby_ticket = (ruby, ticket)
+            self._auto_cap_rt = True              # อ่านแล้ว ไม่ต้องอ่านซ้ำตอนท้าย
+        else:
+            print(f"[{self.device_id}] [AUTO-CAP] ออกจากหน้าทีมแล้ว - ข้าม Ruby/ตั๋ว (ปิด auto_cap_check_ruby)")
+            ruby, ticket = None, None
+            self._auto_cap_rt = False
         self.capture_screen()
         ruby_img = _crop(config.get("auto_cap_crop") or [373, 9, 628, 44])
 
@@ -7741,8 +7945,8 @@ class RangerGearBot(threading.Thread):
         safe = lambda s: re.sub(r'[\\/:*?"<>|]', "_", s)
         tag_dir = "+".join(sorted(found)) if found else "none"
         base = os.path.splitext(self.current_original_filename or self.device_id.replace(":", "_"))[0]
-        # ตัดหัวชื่อที่บอทเคยเติมไว้ (เช่น "Suzaku+-ruby[19]+ticket[3]+") ไม่ให้ชื่อยาวซ้ำซ้อน
-        base = re.sub(r'^(?:[^+\[\]]*\+-?)?(?:ruby\[[^\]]*\]\+)?(?:ticket\[[^\]]*\]\+)?', "", base) or base
+        # ตัดหัวชื่อที่บอทเคยเติมไว้ (เช่น "Suzaku+-", "ruby[19]+ticket[3]+", "SuzakuUx1+Izukux1+Narumix2+", "none+") ไม่ให้ซ้ำซ้อน
+        base = re.sub(r'^(?:[^+\[\]]*\+-)?(?:(?:ruby\[[^\]]*\]|ticket\[[^\]]*\]|none|[^+\[\]]+x\d+)\+)*', "", base) or base
         id_dir = os.path.join(str(config.get("auto_cap_shot_dir", "math-ranger")), safe(tag_dir), safe(base))
         # path ยาวเกิน 260 ตัว (ชื่อไอดียาว) Windows เขียนไฟล์ไม่ได้ -> ไฟล์ใช้ path แบบยาว (\\?\ นำหน้า)
         _bs = chr(92)
@@ -8692,6 +8896,7 @@ class RangerGearBot(threading.Thread):
                     else:
                         self.first_loop_done = True
                     
+                    self._wait_if_restarting()
                     print(f"[{self.device_id}] Processing file: {self.current_original_filename}")
                     self.update_gui_status(f"Injecting: {self.current_original_filename}")
 
@@ -8803,9 +9008,15 @@ class RangerGearBot(threading.Thread):
                                 self.update_gui_status(f"Error: {status}", "error")
                     else:
                         print(f"[{self.device_id}] Injection failed for {xml_file}")
+                        _offline_or_restarting = getattr(self, "_hung_restarting", False) or (not self.device_is_online())
                         self.handle_dead_file(xml_file) # Move to failed if we can't even inject
-                        ui_stats.update(fail=ui_stats.fail_count + 1)
-                        self.update_gui_status("Inject Failed", "error")
+                        if _offline_or_restarting:
+                            self.update_gui_status("ADB Offline / Restarting", "error")
+                            if not self._wait_if_restarting():
+                                _real_sleep(5)
+                        else:
+                            ui_stats.update(fail=ui_stats.fail_count + 1)
+                            self.update_gui_status("Inject Failed", "error")
                     
                     # Always ensure lock is removed after processing (handle_success/failure moves the file)
                     self._release_file_lock(xml_file)
@@ -9366,6 +9577,9 @@ class RangerGearBot(threading.Thread):
         """ไม่ย้ายไฟล์ไปไหน ปล่อยคาคิวไว้ให้รอบหน้าหยิบใหม่"""
         print(f"[{self.device_id}] ⛔ {reason} — ไม่ย้ายไฟล์ {os.path.basename(file_path)} ปล่อยไว้ที่เดิม")
         if "offline" in str(reason):
+            if self._wait_if_restarting():
+                self._offline_n = 0
+                return
             # จอ offline ติดกัน = adbd ในจอค้าง ต่อใหม่ไม่ช่วย -> สั่ง MuMu รีสตาร์ทจอนี้
             self._offline_n = getattr(self, "_offline_n", 0) + 1
             if self._offline_n >= 2:
@@ -9438,6 +9652,8 @@ class RangerGearBot(threading.Thread):
 
     def capture_screen(self):
         """Capture screen and load into RAM (raw screencap + lazy color decode)"""
+        self._wait_if_restarting()
+        self._pause_monitor_cap = False
         try:
             kwargs = {}
             if os.name == 'nt':
@@ -9445,31 +9661,34 @@ class RangerGearBot(threading.Thread):
 
             # ไม่มี -p = ไม่ encode PNG บนเครื่อง Android และไม่ต้อง decode ฝั่งนี้
             # timeout 10 -> 20 วิ (หลายจอแย่ง adb บน host บางรอบใช้เวลา 12-15 วิ)
-            result = subprocess.run(
-                [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
-                capture_output=True, timeout=20, **kwargs
-            )
+            _cap_lock = getattr(self, "_cap_lock", None)
+            _ctx = _cap_lock if _cap_lock is not None else contextlib.nullcontext()
+            with _ctx:
+                result = subprocess.run(
+                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                    capture_output=True, timeout=20, **kwargs
+                )
 
-            if result.returncode == 0 and len(result.stdout) > 100:
-                if not self._decode_raw_screencap(result.stdout):
-                    # Fallback: some emulators hand back PNG regardless
-                    img_array = np.frombuffer(result.stdout, np.uint8)
-                    self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
-                    self._screen_raw_png = result.stdout
+                if result.returncode == 0 and len(result.stdout) > 100:
+                    if not self._decode_raw_screencap(result.stdout):
+                        # Fallback: some emulators hand back PNG regardless
+                        img_array = np.frombuffer(result.stdout, np.uint8)
+                        self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
+                        self._screen_raw_png = result.stdout
+                        self._screen_rgba = None
+                        self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+                else:
+                    with open(self.filename, "wb") as f:
+                        f.write(result.stdout)
+                    self._screen = cv2.imread(self.filename, 0)
+                    self._screen_raw_png = None
                     self._screen_rgba = None
-                    self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-            else:
-                with open(self.filename, "wb") as f:
-                    f.write(result.stdout)
-                self._screen = cv2.imread(self.filename, 0)
-                self._screen_raw_png = None
-                self._screen_rgba = None
-                self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                    self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
 
-            # New frame -> any popup-free verdict from the previous frame is stale.
-            self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
-            self._screen_gen += 1
-            self._cap_fail = 0
+                # New frame -> any popup-free verdict from the previous frame is stale.
+                self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
+                self._screen_gen += 1
+                self._cap_fail = 0
             # เช็คป๊อปอัพเน็ตหลายสเกลทุกเฟรม x 15 จอ กิน CPU หนัก -> เช็คทุก net_check_every ภาพ (default 3 แบบเดิม)
             self._net_cap_n = getattr(self, "_net_cap_n", 0) + 1
             if self._net_cap_n % max(1, int(config.get("net_check_every", 3) or 1)) == 0 and not getattr(self, "_in_net_check", False):
@@ -9790,14 +10009,12 @@ class RangerGearBot(threading.Thread):
         scales=None       -> ใช้สเกลที่เคยเจอ (เริ่ม 1.0) ราคาถูก เรียกได้ทุกครั้งที่จับจอ
         scales=NET_SCALES -> ไล่ทุกสเกล (monitor เบื้องหลังใช้) เจอสเกลไหนจำไว้ให้รอบต่อไป
         คะแนนไม่ถึง similarity แต่ >= NET_SIM_GREEN และกรอบนั้นเป็นปุ่มเขียวจริง -> นับว่าเจอ (ทนรูปเพี้ยนเล็กน้อย)
-        ไม่ถึงทั้งคู่แต่ >= NET_NEAR_MISS ตอนไล่หลายสเกล -> log "เกือบเจอ" + เก็บภาพ ให้ไล่สาเหตุจาก log ได้
         """
         if screen is None:
             return None
         if scales is None:
             scales = (getattr(self, "_net_scale", 1.0),)
         hit = None    # (score, path_to_report, cx, cy, scale)
-        near = None   # (score, path, scale) ดีสุดที่ยังไม่ถึงเกณฑ์
         for path in self._net_popup_paths():
             b = self._best_match_any(screen, path, scales)
             if not b:
@@ -9806,8 +10023,6 @@ class RangerGearBot(threading.Thread):
             if score >= similarity or (score >= self.NET_SIM_GREEN and self._is_green_button(cx, cy, tw, th)):
                 if hit is None or score > hit[0]:
                     hit = (score, path, cx, cy, sc)
-            elif score >= self.NET_NEAR_MISS and (near is None or score > near[0]):
-                near = (score, path, sc)
         if hit is None:
             for detect, target in self.NET_DETECT_THEN_TAP:
                 d = self._best_match(screen, detect, similarity, scales)
@@ -9820,8 +10035,6 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] [NET] เจอ {os.path.basename(detect)} แต่ยังไม่เห็นปุ่ม {os.path.basename(target)} - รอเฟรมถัดไป")
                 break
         if hit is None:
-            if near is not None and len(scales) > 1:   # log เฉพาะตอนกวาดหลายสเกล (monitor) ไม่ให้ท่วมทุกเฟรม
-                self._log_net_near_miss(*near)
             return None
         score, path, cx, cy, sc = hit
         now = time.time()
@@ -9847,6 +10060,9 @@ class RangerGearBot(threading.Thread):
         while self._running:
             self._log_pos_cache()
             try:
+                if getattr(self, "_hung_restarting", False) or getattr(self, "_pause_monitor_cap", False):
+                    time.sleep(2)
+                    continue
                 # Reuse the main thread's last captured screen instead of doing a separate screencap
                 # thread หลักตาย/ค้างในคำสั่งยาว -> เฟรมไม่ขยับ monitor จับจอเองจะได้ยังเห็นป๊อปอัพ
                 if time.time() - getattr(self, "_screen_ts", 0) > 5 and not getattr(self, "_in_net_check", False):
@@ -10057,7 +10273,7 @@ class RangerGearBot(threading.Thread):
         # fixnew5.png: evolution/Special Stages tutorial banner - เจอที่ไหนกดที่นั้น
         # (lv80+ ค้าง lobby ตอนไหนก็ได้ ต้องสแกนตลอด ไม่ใช่แค่ใน tut-skip helper)
         # template เป็น text crop lowres -> multi-scale + similarity 0.65 กัน scale/aa variance
-        if self._screen is not None:
+        if self._screen is not None and not getattr(self, "_in_auto_cap", False):
             _fn5 = self._best_match_any(self._screen, "img/fixnew5.png", self.NET_SCALES)
             if _fn5 is not None:
                 _fs, _fx, _fy, _fsc, _, _ = _fn5
@@ -10185,32 +10401,50 @@ class RangerGearBot(threading.Thread):
         if self._screen_gen == gen_at_entry and self._tap_count == taps_at_entry:
             self._popups_clean_gen = gen_at_entry
 
+    def _wait_if_restarting(self):
+        """ถ้าจอกำลังถูกสั่งรีสตาร์ทจากอีก thread ให้หยุดรอจนบูตกลับมาพร้อมก่อน ไม่ยิง adb/inject ชน"""
+        if not getattr(self, "_hung_restarting", False):
+            return False
+        ev = getattr(self, "_hung_done_event", None)
+        if ev is not None:
+            print(f"[{self.device_id}] [HUNG] จอกำลังรีสตาร์ท - รอให้บูตเสร็จก่อนทำงานต่อ...")
+            ev.wait(timeout=float(config.get("hung_boot_wait", 120)) + 45)
+        return True
+
     def _raw_capture(self):
         """Capture screen WITHOUT triggering popup checks (ป้องกันวนซ้อน)"""
+        if getattr(self, "_hung_restarting", False):
+            return
         try:
             kwargs = {}
             if os.name == 'nt':
                 kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-            result = subprocess.run(
-                [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
-                capture_output=True, timeout=10, **kwargs
-            )
-            if result.returncode == 0 and len(result.stdout) > 100:
-                if not self._decode_raw_screencap(result.stdout):
-                    img_array = np.frombuffer(result.stdout, np.uint8)
-                    self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
-                    self._screen_raw_png = result.stdout
+            _cap_lock = getattr(self, "_cap_lock", None)
+            _ctx = _cap_lock if _cap_lock is not None else contextlib.nullcontext()
+            _sc_timeout = float(config.get("screencap_timeout", 20))
+            with _ctx:
+                if getattr(self, "_hung_restarting", False):
+                    return
+                result = subprocess.run(
+                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                    capture_output=True, timeout=_sc_timeout, **kwargs
+                )
+                if result.returncode == 0 and len(result.stdout) > 100:
+                    if not self._decode_raw_screencap(result.stdout):
+                        img_array = np.frombuffer(result.stdout, np.uint8)
+                        self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
+                        self._screen_raw_png = result.stdout
+                        self._screen_rgba = None
+                        self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+                else:
+                    with open(self.filename, "wb") as f:
+                        f.write(result.stdout)
+                    self._screen = cv2.imread(self.filename, 0)
+                    self._screen_raw_png = None
                     self._screen_rgba = None
-                    self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-            else:
-                with open(self.filename, "wb") as f:
-                    f.write(result.stdout)
-                self._screen = cv2.imread(self.filename, 0)
-                self._screen_raw_png = None
-                self._screen_rgba = None
-                self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
-            self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
-            self._screen_gen += 1
+                    self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
+                self._screen_gen += 1
             # เช็คป๊อปอัพเน็ตทุก net_check_every ภาพ (default 3 แบบเดิม) - ทุกเฟรม x 15 จอ กิน CPU หนัก
             self._net_cap_n = getattr(self, "_net_cap_n", 0) + 1
             if self._net_cap_n % max(1, int(config.get("net_check_every", 3) or 1)) == 0 and not getattr(self, "_in_net_check", False):
@@ -10222,10 +10456,11 @@ class RangerGearBot(threading.Thread):
                 finally:
                     self._in_net_check = False
         except Exception as e:
+            if getattr(self, "_hung_restarting", False):
+                return
             print(f"[{self.device_id}] Raw capture error: {e}")
             if "timed out" in str(e):
                 self._adb_slow_until = time.time() + float(config.get("adb_backoff_sec", 60))
-            if "timed out" in str(e):
                 _hung_timeout_seen[self.device_id] = time.time()
                 self._cap_timeouts = getattr(self, "_cap_timeouts", 0) + 1
                 if self._cap_timeouts >= int(config.get("hung_restart_after", 6)):
@@ -10236,6 +10471,9 @@ class RangerGearBot(threading.Thread):
         """จอค้าง (adb screencap/push timeout ติดกัน) -> สั่ง MuMu รีสตาร์ทจอนี้ แล้วรอบูตกลับมา
         เดิมบอทวนรอ timeout ไม่จบ จอนั้นทำงานไม่ได้จนกว่าจะปิดเปิดเอง (config hung_restart_after=0 ปิด)"""
         if not int(config.get("hung_restart_after", 6) or 0):
+            return
+        if getattr(self, "_hung_restarting", False):
+            self._wait_if_restarting()
             return
         global _hung_last_restart
         now = time.time()
@@ -10269,29 +10507,57 @@ class RangerGearBot(threading.Thread):
         if idx is None or idx < 0 or not mgr:
             print(f"[{self.device_id}] [HUNG] จอค้าง แต่หาเลขจอ/MuMuManager ไม่ได้ - รีสตาร์ทเองไม่ได้")
             return
-        print(f"[{self.device_id}] [HUNG] จอค้าง (adb timeout ติดกัน) - สั่ง MuMu รีสตาร์ทจอ #{idx}...")
+        ev = getattr(self, "_hung_done_event", None)
+        if ev is None:
+            ev = threading.Event()
+            self._hung_done_event = ev
+        self._hung_restarting = True
+        self._pause_monitor_cap = True
+        ev.clear()
         try:
-            _mumu_run_v(mgr, "control", idx, "restart", timeout=120)
-        except Exception as e:
-            print(f"[{self.device_id}] [HUNG] สั่งรีสตาร์ทไม่สำเร็จ: {e}")
-            return
-        self.last_activity_time = time.time()
-        deadline = time.time() + float(config.get("hung_boot_wait", 120))
-        while time.time() < deadline:
-            _real_sleep(5)
+            print(f"[{self.device_id}] [HUNG] จอค้าง (adb timeout ติดกัน) - สั่ง MuMu รีสตาร์ทจอ #{idx}...")
             try:
-                if not self.device_id.startswith("emulator-"):
-                    self.adb_run([self.adb_cmd, "connect", self.device_id], timeout=8)
-                r = self.adb_shell("getprop sys.boot_completed", timeout=8)
-                if b"1" in (r.stdout or b""):
-                    print(f"[{self.device_id}] [HUNG] จอกลับมาแล้ว - ทำงานต่อ")
-                    self._wg_conf_applied = None      # VPN หายไปกับการรีสตาร์ท -> open_app ต่อใหม่
-                    self._wg_conf_written = None
-                    self.last_activity_time = time.time()
-                    return
-            except Exception:
-                pass
-        print(f"[{self.device_id}] [HUNG] รอจอบูตเกิน {config.get('hung_boot_wait', 120)} วิ - ไปต่อ")
+                _mumu_run_v(mgr, "control", idx, "restart", timeout=120)
+            except Exception as e:
+                print(f"[{self.device_id}] [HUNG] สั่งรีสตาร์ทไม่สำเร็จ: {e}")
+                return
+            self.last_activity_time = time.time()
+            deadline = time.time() + float(config.get("hung_boot_wait", 120))
+            while time.time() < deadline:
+                _real_sleep(5)
+                try:
+                    if not self.device_id.startswith("emulator-"):
+                        self.adb_run([self.adb_cmd, "connect", self.device_id], timeout=8)
+                    r = self.adb_shell("getprop sys.boot_completed", timeout=8)
+                    if b"1" in (r.stdout or b""):
+                        print(f"[{self.device_id}] [HUNG] จอบูตเสร็จแล้ว - รอระบบจอ (screencap) พร้อม...")
+                        _real_sleep(5)
+                        for _ in range(4):
+                            try:
+                                _sc = self.adb_run(
+                                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"],
+                                    timeout=12
+                                )
+                                if _sc.returncode == 0 and len(_sc.stdout or b"") > 100:
+                                    break
+                            except Exception:
+                                pass
+                            _real_sleep(3)
+                        print(f"[{self.device_id}] [HUNG] จอกลับมาแล้ว - ทำงานต่อ")
+                        self._wg_conf_applied = None      # VPN หายไปกับการรีสตาร์ท -> open_app ต่อใหม่
+                        self._wg_conf_written = None
+                        self._cap_timeouts = 0
+                        self._cap_fail = 0
+                        self._screen_ts = time.time()
+                        _PUT_FAIL_STREAK[self.device_id] = 0
+                        self.last_activity_time = time.time()
+                        return
+                except Exception:
+                    pass
+            print(f"[{self.device_id}] [HUNG] รอจอบูตเกิน {config.get('hung_boot_wait', 120)} วิ - ไปต่อ")
+        finally:
+            self._hung_restarting = False
+            ev.set()
 
     def _app_is_gone(self):
         """True when the game process is not running.
@@ -10917,6 +11183,8 @@ class RangerGearBot(threading.Thread):
         return True, len(data)
 
     def inject_file(self, local_xml_path):
+        self._wait_if_restarting()
+        self._pause_monitor_cap = True   # พัก monitor screencap ช่วง inject / force-stop / WG-CLEAR / เปิดเกม (capture_screen จะเปิดคืนเอง)
         print(f"[{self.device_id}] Injecting file (Robust Mode)...")
         # VPN เปิดค้างไว้ตลอด ไม่ปิดตอนส่งไฟล์ (เปลี่ยนเฉพาะตอน IP โดนบล็อก)
 
@@ -10949,18 +11217,22 @@ class RangerGearBot(threading.Thread):
 
         max_retries = 3
         for attempt in range(1, max_retries + 1):
+            if self._wait_if_restarting():
+                pass
             try:
                 # 1) วางไฟล์ลง /data/local/tmp ก่อน (base64 ผ่าน shell, สำรองด้วย adb push)
                 ok, local_size = self._put_remote_file(src, tmp)
                 if not local_size:
                     return None                    # ไฟล์ต้นทางพัง/ว่าง - ไม่ต้องลองซ้ำ
                 if not ok:
+                    if self._wait_if_restarting():
+                        continue
                     print(f"[{self.device_id}] Put attempt {attempt}: ส่งไฟล์เข้าเครื่องไม่สำเร็จ - ต่อ adb ใหม่แล้วลองอีกครั้ง")
                     try:
                         self.adb_run([self.adb_cmd, "connect", self.device_id], timeout=8)   # หลุด "device not found"
                     except Exception:
                         pass
-                    sleep(2)
+                    _real_sleep(2)
                     continue
 
                 # 2) แอปที่เพิ่งลง/เพิ่งถูกล้างจะยังไม่มีโฟลเดอร์ shared_prefs -> cp ล้มเงียบ ๆ
@@ -11013,9 +11285,13 @@ class RangerGearBot(threading.Thread):
 
             except Exception as e:
                 print(f"[{self.device_id}] Attempt {attempt} error: {e}")
-                sleep(2)
+                _real_sleep(2)
 
         print(f"[{self.device_id}] Injection FAILED after {max_retries} attempts!")
+        if getattr(self, "_hung_restarting", False):
+            # กำลังรีสตาร์ท MuMu อยู่แล้ว - ไม่สั่ง disconnect/reboot ชนกัน รอให้บูตเสร็จ
+            self._wait_if_restarting()
+            return None
         # auto-recover: push ล้มเหลวติดต่อกัน -> emu/adb เน่า (md5 mismatch, ADB protocol corrupt)
         # 3 ไฟล์ติด -> reconnect adb ; 5 ไฟล์ติด -> adb reboot เฉพาะจอนี้
         _PUT_FAIL_STREAK[self.device_id] = _PUT_FAIL_STREAK.get(self.device_id, 0) + 1
@@ -11030,7 +11306,7 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] [RECOVER] push ล้ม 3 ไฟล์ติด - ต่อ adb ใหม่")
                 subprocess.run([self.adb_cmd, "disconnect", self.device_id],
                                capture_output=True, timeout=10)
-                sleep(1)
+                _real_sleep(1)
                 subprocess.run([self.adb_cmd, "connect", self.device_id],
                                capture_output=True, timeout=10)
         except Exception as _e:
@@ -12067,8 +12343,9 @@ class RangerGearBot(threading.Thread):
         """Read number from specified region using EasyOCR"""
         try:
             h, w = img.shape[:2]
+            is_rt = ("RUBY" in label or "TICKET" in label)
             # RUBY/TICKET ใช้ pad น้อย กันขยายกรอบไปจับไอคอนข้างๆ (ไอคอนทำ OCR สับสน)
-            PAD = 2 if ("RUBY" in label or "TICKET" in label) else 10
+            PAD = 2 if is_rt else 10
             x1 = max(0, int(x) - PAD)
             y1 = max(0, int(y) - PAD)
             x2 = min(w, int(x + width) + PAD)
@@ -12087,11 +12364,16 @@ class RangerGearBot(threading.Thread):
                 safe_dev = self.device_id.replace(":", "_")
                 cv2.imwrite(os.path.join(debug_dir, f"debug_ocr_{safe_dev}_{label}.png"), debug_img)
 
-            gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY)
+            # RUBY/TICKET เป็นตัวเลขสีขาวล้วนบนพื้นเข้ม: ใช้ min(B,G,R) ตัดปุ่ม '+' สีเหลือง (B≈0) ออกได้ขาด
+            if is_rt and cropped.ndim == 3:
+                src_1ch = np.min(cropped, axis=2)
+                thr = 165
+            else:
+                src_1ch = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
+                thr = 180
             scale = 6 if height < 30 else 3
-            v_scaled = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            # manual_180 แม่นกับตัวหนังสือขาวบนพื้นเข้ม
-            _, v_bin = cv2.threshold(v_scaled, 180, 255, cv2.THRESH_BINARY_INV)
+            v_scaled = cv2.resize(src_1ch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            _, v_bin = cv2.threshold(v_scaled, thr, 255, cv2.THRESH_BINARY_INV)
             # เติมขอบขาวรอบภาพ ช่วยให้ EasyOCR ตรวจเลขหลักเดียวโดดๆ (เช่น "4") ได้
             v_bin = cv2.copyMakeBorder(v_bin, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
 
@@ -12102,6 +12384,34 @@ class RangerGearBot(threading.Thread):
             if results:
                 print(f"[{self.device_id}] [STRICT-OCR] {label} raw={results}")
                 final_digits = "".join(c for c in "".join(results) if c.isdigit())
+                # แก้ฟอนต์ LINE Rangers ที่เลข '1' มีหัวตัดบนซ้ายจน EasyOCR มักอ่านผิดเป็น '7':
+                # เลข '1' แคบ (w/h ≈ 0.44) และก้านล่างตรงอยู่ฝั่งขวา (bot_cx ≈ 0.71)
+                # ส่วนเลข '7' กว้าง (w/h ≈ 0.73) และหางเอียงซ้าย (bot_cx ≈ 0.46)
+                if is_rt and "7" in final_digits:
+                    ink = (v_bin == 0).astype(np.uint8)
+                    _n, _, _stats, _ = cv2.connectedComponentsWithStats(ink)
+                    _comps = []
+                    _max_h = max((int(_stats[i][cv2.CC_STAT_HEIGHT]) for i in range(1, _n)), default=0)
+                    for i in range(1, _n):
+                        cx, cy, cw, ch = (int(_stats[i][cv2.CC_STAT_LEFT]), int(_stats[i][cv2.CC_STAT_TOP]),
+                                          int(_stats[i][cv2.CC_STAT_WIDTH]), int(_stats[i][cv2.CC_STAT_HEIGHT]))
+                        if _max_h > 0 and ch >= int(_max_h * 0.6):   # กรองลูกน้ำ/จุดรบกวนออก เหลือเฉพาะหลักตัวเลข
+                            _comps.append((cx, cy, cw, ch))
+                    _comps.sort(key=lambda c: c[0])
+                    if len(_comps) == len(final_digits):
+                        fixed = list(final_digits)
+                        for idx_d, ch_d in enumerate(fixed):
+                            if ch_d != "7":
+                                continue
+                            cx, cy, cw, ch = _comps[idx_d]
+                            sub = ink[cy:cy + ch, cx:cx + cw]
+                            bot_x = np.where(sub[ch // 2:, :] > 0)[1]
+                            bot_cx = float(bot_x.mean()) / cw if len(bot_x) else 0.0
+                            wh = cw / max(1, ch)
+                            if wh < 0.58 and bot_cx >= 0.58:
+                                fixed[idx_d] = "1"
+                                print(f"[{self.device_id}] [STRICT-OCR] {label} fix 7->1 (w/h={wh:.2f}, bot_cx={bot_cx:.2f})")
+                        final_digits = "".join(fixed)
                 if final_digits:
                     print(f"[{self.device_id}] [STRICT-OCR] {label} Final: {final_digits}")
                     return final_digits
@@ -12117,7 +12427,7 @@ class RangerGearBot(threading.Thread):
             return None, None
 
         # --- HYBRID PRECISION ROI (จอ 960x540) ---
-        ruby_value = self.read_number_from_region(img, 427, 20, 51, 16, label="RUBY")
+        ruby_value = self.read_number_from_region(img, 427, 20, 47, 16, label="RUBY")
         ticket_value = self.read_number_from_region(img, 558, 20, 56, 16, label="TICKET")
 
         # Backup: Template search แยกอิสระต่อค่า (เจอตัวไหน None ก็ backup ตัวนั้น)
@@ -12207,7 +12517,8 @@ class RangerGearBot(threading.Thread):
     # รูปหลักที่ลูป login รอดูอยู่ - ใช้ตอนรายงานว่า "เห็นอะไรบ้าง"
     LOGIN_WATCH_IMAGES = ("img/event.png", "img/stoplogin.png", "img/fixok.png",
                           "img/fixokk.png", "img/fixid.png", "img/refresh.png",
-                          "img/check.png", "img/cancel.png", "img/alert2.png")
+                          "img/check.png", "img/cancel.png", "img/alert2.png",
+                          "img/gacha.png", "img/misson.png", "img/box1.png")
 
     def _report_login_screen(self, idle_n):
         """บอกว่าตอนนี้จอมีอะไร - คะแนนแมตช์ของรูปที่ลูป login รออยู่ เรียงมากไปน้อย
@@ -12629,7 +12940,9 @@ class RangerGearBot(threading.Thread):
                     return "kaiby"
                 
             # *** SUCCESS -> Just Login and Backup ***
-            if self.exists_in_cache("img/stoplogin.png", similarity=0.8):
+            lobby_marker = self._at_lobby(similarity=0.8)
+            if lobby_marker:
+                print(f"[{self.device_id}] [LOBBY] พบ {lobby_marker} - ยืนยันว่าเข้าเกมแล้ว")
                 # [BINGO] ป๊อปอัพบิงโกที่เด้งหลัง login - เคลียร์ก่อนขั้นอื่นทั้งหมด
                 # เจอ bingo.bmp -> กด bingo1.bmp -> รัว ESC จนเจอ cancel -> กด cancel
                 # แล้วหยุด (จากนั้นไปทำงานตาม config ตามปกติ)
@@ -14913,23 +15226,6 @@ class RangerGearBot(threading.Thread):
 
     # ===== ported from ranger-gear.py (core screen/click/popup helpers) =====
 
-    def _log_net_near_miss(self, score, path, sc):
-        """เห็นป๊อปอัพเน็ตแบบ "เกือบเจอ" (คะแนนไม่ถึงเกณฑ์) - บอกใน log ทุก 30 วิ + เก็บภาพทุก 5 นาที
-
-        ไว้ไล่จาก log ได้เลยว่ารูปตัดไม่ตรง/สเกลไม่ตรงกับเครื่องนั้น โดยไม่ต้องไปนั่งเฝ้าหน้าจอ
-        """
-        now = time.time()
-        if now - getattr(self, "_net_near_logged", 0) < 30:
-            return
-        self._net_near_logged = now
-        shot = None
-        if now - getattr(self, "_net_near_shot", 0) > 300:
-            self._net_near_shot = now
-            shot = self._save_debug_screen("net-nearmiss")
-        print(f"[{self.device_id}] [NET] เกือบเจอ {os.path.basename(path)} (score {score:.2f} ที่สเกล x{sc:.2f} / "
-              f"ต้องการ 0.80 หรือ {self.NET_SIM_GREEN:.2f}+ปุ่มเขียว) ไม่กด - รูปอาจตัดไม่ตรงกับเครื่องนี้"
-              + (f" เก็บภาพไว้ที่ {shot}" if shot else ""))
-
     NET_SIM_GREEN = 0.65   # ปุ่มใน NET_POPUPS เป็นปุ่มเขียวสดทั้งหมด: จุดที่เจอเป็นสีเขียวจริง (เช็คจากภาพสี) ยอมรับคะแนนต่ำลงได้
 
     def _is_green_button(self, cx, cy, tw, th):
@@ -14970,7 +15266,6 @@ class RangerGearBot(threading.Thread):
         self._net_paths_cache = tuple(out)
         return self._net_paths_cache
 
-    NET_NEAR_MISS = 0.55   # คะแนนตั้งแต่นี้แต่ไม่ถึงเกณฑ์ = "เกือบเจอ" -> log + เก็บภาพไว้ให้ดู (ไม่กด)
 
     def _best_match_any(self, screen, path, scales):
         """เหมือน _best_match แต่คืนตัวที่ดีที่สุดเสมอไม่มีเกณฑ์: (score, cx, cy, scale, tw, th) หรือ None"""
