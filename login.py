@@ -17,9 +17,10 @@ except Exception:
 import struct
 import re
 import traceback
+import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.36"
+BOT_VERSION = "5.9.37"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -5030,6 +5031,8 @@ def wait_checkhero_with_event_fallback(bot, timeout_per_round=30, max_rounds=5):
         # 30s ผ่านไป - ลองกด event1.png (fallback: event.png)
         clicked = False
         for ev_img in ("img/event1.png", "img/event.png"):
+            if not os.path.exists(ev_img):
+                continue
             try:
                 bot.capture_screen()
                 pos_ev = ImgSearchADB(bot._screen_color, ev_img)
@@ -5137,27 +5140,30 @@ def find_hero_low_images(bot, adb_img, already_found):
             pass
     return found
 
-def search_gachaslot_image(bot):
-    """Search for gachaslot.png with swiping logic from mainLG.py"""
+def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
+    """Search for gacha slot/banner image with swiping logic from mainLG.py"""
+    img_name = os.path.basename(img_path)
     max_swipes = 5
     swipe_count = 0
     while swipe_count <= max_swipes:
         bot.capture_screen()
         adb_img = bot._screen_color
-        gachaslot_pos = ImgSearchADB(adb_img, 'img/gachaslot.png')
+        gachaslot_pos = ImgSearchADB(adb_img, img_path)
         if gachaslot_pos:
+            print(f"[{bot.device_id}] พบ {img_name} ที่ {gachaslot_pos[0]}")
             return gachaslot_pos[0]
         # ภาพสี 0.95 ไม่ติด ลดเป็น 0.8 (ภาพสีล้วน ไม่ใช้ขาวดำ)
-        gachaslot_pos = ImgSearchADB(adb_img, 'img/gachaslot.png', threshold=0.8)
+        gachaslot_pos = ImgSearchADB(adb_img, img_path, threshold=0.8)
         if gachaslot_pos:
+            print(f"[{bot.device_id}] พบ {img_name} (threshold 0.8) ที่ {gachaslot_pos[0]}")
             return gachaslot_pos[0]
         if swipe_count < max_swipes:
             try:
-                _t = cv2.imread('img/gachaslot.png', cv2.IMREAD_COLOR)
+                _t = cv2.imread(img_path, cv2.IMREAD_COLOR)
                 score = float(np.max(cv2.matchTemplate(adb_img, _t, cv2.TM_CCOEFF_NORMED))) if _t is not None else 0.0
             except Exception:
                 score = 0.0
-            print(f"[{bot.device_id}] ไม่พบ gachaslot.png (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count + 1}")
+            print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count + 1}")
             bot.adb_shell("input swipe 824 240 808 109 5000")
             sleep(1)
             swipe_count += 1
@@ -7485,76 +7491,385 @@ class RangerGearBot(threading.Thread):
 
 
 
-    def process_swap_shopevent(self):
-        print(f"[{self.device_id}] เริ่ม swap shop event")
+    def process_swap_shopevent(self, continue_to_swap_shop=False):
+        print(f"[{self.device_id}] เริ่ม swap shop event"
+              + (" (จบแล้วไป swap_shop ต่อ)" if continue_to_swap_shop else ""))
+        self._event_found_heroes = {}
         try:
+            # โหลดรูป match-hero ทั้งหมดเพื่อตรวจจับก่อนกด gachaevent4 (เจอแล้วจำไว้ก่อน ห้ามจบการทำงาน):
+            # 1) รูปตัว Event ใน img/ranger-gacha/ (เช่น All-midth.bmp, All-midthU.bmp) และ img/hero-event/ (threshold 0.85)
+            # 2) รูปตัวหลัก gachahero1-4.png ใน img/ranger-gacha/ (threshold 0.90, ชื่อตาม HERO_MAPPING)
+            # 3) รูปตัวรอง Hero_low ที่ตั้งไว้ (threshold 0.90)
+            _hero_event_entries = []  # (display_name, path, tmpl_bgr, tmpl_mean, threshold)
+            _seen_ev_paths = set()
+            _low_entries = load_hero_low()
+            _low_names_skip = {os.path.basename(p).lower() for p, _ in _low_entries}
+            _hm = config.get("HERO_MAPPING") or {}
+
+            def _add_hero_entry(path, disp_name, thr):
+                _ap = os.path.abspath(path)
+                if _ap in _seen_ev_paths or not os.path.isfile(path):
+                    return
+                _t = cv2.imread(path, cv2.IMREAD_COLOR)
+                if _t is None:
+                    return
+                _seen_ev_paths.add(_ap)
+                _hero_event_entries.append((disp_name, path, _t, float(_t.mean()) or 1.0, thr))
+
+            if os.path.isdir("img/ranger-gacha"):
+                for _fn in sorted(os.listdir("img/ranger-gacha")):
+                    _fl = _fn.lower()
+                    if not _fl.endswith((".png", ".bmp", ".jpg", ".jpeg")):
+                        continue
+                    _p = os.path.join("img/ranger-gacha", _fn)
+                    if _fl.startswith("gachahero"):
+                        _add_hero_entry(_p, _hero_display_name(_fn), 0.90)
+                    elif _fl.startswith(("heroo", "low")) or _fl in _low_names_skip:
+                        continue
+                    else:
+                        _stem = os.path.splitext(_fn)[0]
+                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+            for _lp, _ldisp in _low_entries:
+                _add_hero_entry(_lp, _ldisp, 0.90)
+            if os.path.isdir("img/hero-event"):
+                for _fn in sorted(os.listdir("img/hero-event")):
+                    if _fn.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
+                        _p = os.path.join("img/hero-event", _fn)
+                        _stem = os.path.splitext(_fn)[0]
+                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+            for _pat in ("img/hero-event*.*",):
+                for _p in sorted(glob.glob(_pat)):
+                    if os.path.isfile(_p) and _p.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
+                        _stem = os.path.splitext(os.path.basename(_p))[0]
+                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+
+            if _hero_event_entries:
+                print(f"[{self.device_id}] [EVENT-HERO] โหลดรูป match-hero {len(_hero_event_entries)} รูป: "
+                      + ", ".join(n for n, _, _, _, _ in _hero_event_entries))
+
+            _cur_roll_max = {}
+
+            def _scan_event_heroes(screen_bgr):
+                """หา match-hero ที่สว่างบนจอก่อนกด gachaevent4 - เจอแล้วจำ/นับไว้ก่อน ห้ามจบการทำงาน
+                ถ้าตัวเดิมหายจากจอแล้ว (เปลี่ยนไปตัวถัดไปหลังกด gachaevent4) ให้สะสมยอดทันที"""
+                if screen_bgr is None or not _hero_event_entries:
+                    return
+                sh, sw = screen_bgr.shape[:2]
+                for _disp, _path, _t, _t_mean, _thr in _hero_event_entries:
+                    th, tw = _t.shape[:2]
+                    pts = ImgSearchADB(screen_bgr, _path, threshold=_thr)
+                    bright_cnt = 0
+                    for (cx, cy) in pts:
+                        x0 = max(0, cx - tw // 2)
+                        y0 = max(0, cy - th // 2)
+                        roi = screen_bgr[y0:min(sh, y0 + th), x0:min(sw, x0 + tw)]
+                        if roi.size > 0 and (float(roi.mean()) / _t_mean) >= 0.65:
+                            bright_cnt += 1
+                    prev = _cur_roll_max.get(_disp, 0)
+                    if bright_cnt > prev:
+                        _cur_roll_max[_disp] = bright_cnt
+                        print(f"[{self.device_id}] [EVENT-HERO] พบ {_disp} x{bright_cnt} บนจอ (จำไว้ก่อน ไม่จบการทำงาน)")
+                    elif bright_cnt == 0 and prev > 0:
+                        self._event_found_heroes[_disp] = self._event_found_heroes.get(_disp, 0) + prev
+                        _cur_roll_max[_disp] = 0
+                        _tot_str = ", ".join(f"{k} x{v}" for k, v in self._event_found_heroes.items())
+                        print(f"[{self.device_id}] [EVENT-HERO] สะสมยอด (เปลี่ยนตัว): +{_disp} x{prev} | รวม: {_tot_str}")
+
+            def _commit_event_roll(reason=""):
+                """รวมยอด hero-event ที่ค้างอยู่เข้า self._event_found_heroes แล้วเริ่มนับรอบใหม่"""
+                pending = {k: v for k, v in _cur_roll_max.items() if v > 0}
+                if not pending:
+                    _cur_roll_max.clear()
+                    return
+                for _k, _v in pending.items():
+                    self._event_found_heroes[_k] = self._event_found_heroes.get(_k, 0) + _v
+                _cur_str = ", ".join(f"{k} x{v}" for k, v in pending.items())
+                _tot_str = ", ".join(f"{k} x{v}" for k, v in self._event_found_heroes.items())
+                print(f"[{self.device_id}] [EVENT-HERO] สะสมยอด ({reason}): +{_cur_str} | รวม: {_tot_str}")
+                _cur_roll_max.clear()
+
+            _ev_tmpl_cache = {}
+            def _find_bright_event(screen_bgr, img_name, threshold=0.85, y_range=None, min_ratio=0.65):
+                """หาปุ่มที่สว่างอยู่จริง (กันกดปุ่มที่มืดอยู่ด้านหลังป๊อปอัพ เช่น ONCE MORE ตอนป๊อปอัพ OK เปิดอยู่)"""
+                if screen_bgr is None:
+                    return None
+                path = img_name if os.path.sep in img_name or "/" in img_name else f"img/{img_name}"
+                t = _ev_tmpl_cache.get(path)
+                if t is None:
+                    t = cv2.imread(path, cv2.IMREAD_COLOR)
+                    _ev_tmpl_cache[path] = t
+                if t is None:
+                    return None
+                th, tw = t.shape[:2]
+                t_mean = float(t.mean()) or 1.0
+                pts = ImgSearchADB(screen_bgr, path, threshold=threshold)
+                sh, sw = screen_bgr.shape[:2]
+                for (cx, cy) in pts:
+                    if y_range and not (y_range[0] <= cy <= y_range[1]):
+                        continue
+                    x0 = max(0, cx - tw // 2)
+                    y0 = max(0, cy - th // 2)
+                    roi = screen_bgr[y0:min(sh, y0 + th), x0:min(sw, x0 + tw)]
+                    if roi.size == 0:
+                        continue
+                    if (float(roi.mean()) / t_mean) >= min_ratio:
+                        return (cx, cy)
+                return None
+
+            def _tap_event4_until_event5(stage_label, max_sec=90.0):
+                """หา match-hero ก่อนทุกครั้งแล้วค่อยกด gachaevent4.png (แท่นตัว R) ไล่ทีละตัวจนกว่าจะเจอ gachaevent5.png
+                เจอฮีโร่ห้ามจบการทำงาน - จำ/สะสมยอดไว้ก่อนแล้วไล่กดต่อจนจบ"""
+                print(f"[{self.device_id}] [EVENT] [{stage_label}] หา match-hero + ไล่กด gachaevent4.png ทีละตัวจนกว่าจะเจอ gachaevent5.png ...")
+                t0 = time.time()
+                tap_cnt = 0
+                while time.time() - t0 < max_sec:
+                    self.capture_screen()
+                    scr = self._screen_color
+                    _scan_event_heroes(scr)
+                    if self.exists_in_cache("img/stopstep2.png"):
+                        return "stopstep2"
+                    if _find_bright_event(scr, "gachaevent5.png", threshold=0.85):
+                        print(f"[{self.device_id}] [EVENT] [{stage_label}] พบ gachaevent5.png -> หยุดค้นหา gachaevent4.png (กดไป {tap_cnt} ครั้ง)")
+                        return "event5"
+                    pos4 = _find_bright_event(scr, "gachaevent4.png", threshold=0.78)
+                    if not pos4:
+                        pos4 = self._find_img_in_any_screen(scr, "img/gachaevent4.png", similarity=0.80)
+                    if pos4:
+                        # รอให้หน้าตัวละครนิ่งแล้วสแกน match-hero ซ้ำอีกรอบก่อนกด gachaevent4 (กันกดข้ามก่อนหน้าตัวขึ้นเต็ม)
+                        _real_sleep(0.25)
+                        self.capture_screen()
+                        _scan_event_heroes(self._screen_color)
+                        if _find_bright_event(self._screen_color, "gachaevent5.png", threshold=0.85):
+                            print(f"[{self.device_id}] [EVENT] [{stage_label}] พบ gachaevent5.png -> หยุดค้นหา gachaevent4.png (กดไป {tap_cnt} ครั้ง)")
+                            return "event5"
+                        tap_cnt += 1
+                        print(f"[{self.device_id}] [EVENT] [{stage_label}] กด gachaevent4.png ครั้งที่ {tap_cnt} ที่ {pos4}")
+                        self.tap(pos4[0], pos4[1])
+                        _real_sleep(0.4)
+                    else:
+                        _real_sleep(0.25)
+                print(f"[{self.device_id}] [EVENT] [{stage_label}] ครบเวลา {max_sec:.0f}s ยังไม่พบ gachaevent5.png (กด gachaevent4 ไป {tap_cnt} ครั้ง)")
+                return "timeout"
+
+            def _resolve_img(stem):
+                for ext in (".bmp", ".png"):
+                    p = f"img/{stem}{ext}"
+                    if os.path.exists(p):
+                        return p
+                return f"img/{stem}.bmp"
+
+            def _wait_and_tap_img(path, timeout=10.0, threshold=0.85):
+                t0 = time.time()
+                while time.time() - t0 < timeout:
+                    self.capture_screen()
+                    pts = ImgSearchADB(self._screen_color, path, threshold=threshold)
+                    pos = pts[0] if pts else self._find_img_in_any_screen(self._screen_color, path, similarity=threshold)
+                    if pos:
+                        print(f"[{self.device_id}] [EVENT] พบและกด {os.path.basename(path)} ที่ {pos}")
+                        self.tap(pos[0], pos[1])
+                        return True
+                    _real_sleep(0.35)
+                print(f"[{self.device_id}] [EVENT] ไม่พบ {os.path.basename(path)} ใน {timeout:.0f}s")
+                return False
+
+            def _finish_event(reason="complete"):
+                _commit_event_roll(reason)
+                if self._event_found_heroes:
+                    _sum = ", ".join(f"{k} x{v}" for k, v in self._event_found_heroes.items())
+                    print(f"[{self.device_id}] [EVENT-HERO] สรุปตัว Event ที่นับได้ทั้งหมด: {_sum}")
+                else:
+                    print(f"[{self.device_id}] [EVENT-HERO] สรุป: ไม่เจอตัว Event ในรอบนี้")
+
+                if continue_to_swap_shop:
+                    # ปิดป๊อปอัพ stopstep2 (ถ้ายังเปิดอยู่) ก่อนกด backgacha1 -> backgacha2 กลับ Lobby ไปทำ swap_shop ต่อ
+                    self.capture_screen()
+                    if self.exists_in_cache("img/stopstep2.png"):
+                        for _ok_name in ("step3ok.png", "gachaevent6.png", "gachaevent2.png"):
+                            _ok_pos = _find_bright_event(self._screen_color, _ok_name, threshold=0.85, y_range=(300, 445))
+                            if _ok_pos:
+                                print(f"[{self.device_id}] [EVENT] ปิดป๊อปอัพ stopstep2 ด้วย {_ok_name} ที่ {_ok_pos}")
+                                self.tap(_ok_pos[0], _ok_pos[1])
+                                _real_sleep(0.7)
+                                break
+                    print(f"[{self.device_id}] [EVENT] จบ swap_shopevent -> กด backgacha1 -> backgacha2 เพื่อทำ swap_shop ต่อ")
+                    if _wait_and_tap_img(_resolve_img("backgacha1"), timeout=10.0):
+                        _real_sleep(0.8)
+                        if _wait_and_tap_img(_resolve_img("backgacha2"), timeout=10.0):
+                            _real_sleep(1.0)
+                    # รอหน้า Lobby (gacha.png) โหลดพร้อมก่อนเข้า swap_shop
+                    _lt0 = time.time()
+                    while time.time() - _lt0 < 15.0:
+                        self.capture_screen()
+                        if self.exists_in_cache("img/gacha.png"):
+                            print(f"[{self.device_id}] [EVENT] กลับถึง Lobby (พบ gacha.png) -> เริ่ม swap_shop")
+                            break
+                        _real_sleep(0.5)
+                    return "continue_swap_shop"
+
+                # โหมดทำเฉพาะ swap_shopevent อย่างเดียว (ไม่ได้เปิด swap_shop คู่)
+                if self._event_found_heroes:
+                    _ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in self._event_found_heroes.items() if v > 0)
+                    print(f"[{self.device_id}] [EVENT-HERO] เก็บไฟล์เข้า backup-id ด้วยชื่อนำหน้า: {_ev_prefix}")
+                    self.backup_game_data(_ev_prefix)
+                    ui_stats.update_hero(_ev_prefix)
+                    self.clear_and_restart()
+                    return "backup_complete"
+
+                all_tiket = config.get('all-tiket', config.get('all_tiket', 0))
+                if all_tiket == 0:
+                    self.clear_and_restart()
+                return "complete"
+
             # Stage 1
+            self.capture_screen()
             if check_critical_errors(self, self._screen_color, "stage1"): return "restart"
             if self.exists_in_cache("img/stopstep2.png"):
-                self.clear_and_restart()
-                return "stopped_by_stopstep2"
-            
-            # Sequence for Stage 1
-            for img in ['gachaevent1.png', 'gachaevent2.png', 'gachaevent3.png']:
-                pos = self._find_img_in_any_screen(self._screen_color, f"img/{img}")
-                if pos:
-                    self.tap(pos[0], pos[1])
-                    sleep(1)
-                    if self.exists("img/stopstep2.png"):
-                        self.clear_and_restart()
-                        return "stopped_by_stopstep2"
+                return _finish_event("stopstep2 stage1")
 
-            # gachaevent4 x 20
-            pos4 = self._find_img_in_any_screen(self._screen_color, "img/gachaevent4.png")
-            if pos4:
-                for _ in range(20):
-                    self.tap(pos4[0], pos4[1])
-                    sleep(0.3)
-            
-            # Hero event scan - รอ checkhero1.png ก่อน (fallback กด event1.png ถ้าไม่เจอ 30s)
-            wait_checkhero_with_event_fallback(self, timeout_per_round=30, max_rounds=5)
-            if check_hero_images(self, self._screen_color):
+            def _wait_find_event(img_name, timeout=10.0):
+                img_path = f"img/{img_name}"
+                t0 = time.time()
+                while time.time() - t0 < timeout:
+                    self.capture_screen()
+                    if self.exists_in_cache("img/stopstep2.png"):
+                        return "stopstep2"
+                    pts = ImgSearchADB(self._screen_color, img_path, threshold=0.85)
+                    if pts:
+                        return pts[0]
+                    pos = self._find_img_in_any_screen(self._screen_color, img_path, similarity=0.85)
+                    if pos:
+                        return pos
+                    _real_sleep(0.35)
+                return None
+
+            # Sequence for Stage 1: gachaevent1 (10 times) -> gachaevent2 (OK) (ไม่กด gachaevent3 Skip)
+            for img, wait_sec in (('gachaevent1.png', 10.0), ('gachaevent2.png', 10.0)):
+                res = _wait_find_event(img, timeout=wait_sec)
+                if res == "stopstep2":
+                    print(f"[{self.device_id}] [EVENT] พบ stopstep2.png ระหว่างรอ {img} - จบ Stage 1")
+                    return _finish_event(f"stopstep2 waiting {img}")
+                if res:
+                    print(f"[{self.device_id}] [EVENT] พบและกด {img} ที่ {res}")
+                    self.tap(res[0], res[1])
+                    _real_sleep(0.6)
+                    if self.exists("img/stopstep2.png"):
+                        return _finish_event(f"stopstep2 after {img}")
+                else:
+                    print(f"[{self.device_id}] [EVENT] ไม่พบ {img} ใน {wait_sec:.0f}s")
+
+            # ไล่กด gachaevent4.png ทีละตัวจนกว่าจะเจอ gachaevent5.png (ONCE MORE)
+            ev4_res = _tap_event4_until_event5("Stage 1")
+            if ev4_res == "stopstep2":
+                return _finish_event("stopstep2 gachaevent4")
+            self.capture_screen()
+            _scan_event_heroes(self._screen_color)
+            if not continue_to_swap_shop and not _hero_event_entries and check_hero_images(self, self._screen_color):
                 self.backup_game_data()
 
             # Stage 2 Loop
+            print(f"[{self.device_id}] [EVENT] เริ่ม Stage 2 (สุ่มต่อจนเจอ stopstep2.png)")
             step2_start = time.time()
             while time.time() - step2_start < 300:
                 self.capture_screen()
                 img = self._screen_color
-                if self.exists_in_cache("img/stopstep2.png"): break
+                _scan_event_heroes(img)
+                if self.exists_in_cache("img/stopstep2.png"):
+                    print(f"[{self.device_id}] [EVENT] Stage 2 พบ stopstep2.png -> ไป Stage 3")
+                    _commit_event_roll("จบ Stage 2")
+                    break
                 
                 # Random swap_shopgachaevent check
-                if random.random() < 0.2: # 20% chance per capture
+                if os.path.exists("img/swap_shopgachaevent.png") and random.random() < 0.2: # 20% chance per capture
                     pos_ev = self._find_img_in_any_screen(img, "img/swap_shopgachaevent.png")
                     if pos_ev: self.tap(pos_ev[0], pos_ev[1])
 
-                # Sequence 5, 6, 3
-                for ev_img in ['gachaevent5.png', 'gachaevent6.png', 'gachaevent3.png']:
-                    pos_ev = self._find_img_in_any_screen(img, f"img/{ev_img}")
-                    if pos_ev:
-                        self.tap(pos_ev[0], pos_ev[1])
-                        sleep(1)
+                # ลำดับ: ปุ่ม OK ในป๊อปอัพ (y=320..445) -> กดแล้วไล่ gachaevent4 จนเจอ gachaevent5
+                # -> ถ้ายังไม่เปิดป๊อปอัพก็กด ONCE MORE (gachaevent5) ที่สว่างอยู่จริง
+                pos_ok = _find_bright_event(img, 'gachaevent6.png', threshold=0.85, y_range=(320, 445))
+                if pos_ok:
+                    _commit_event_roll("ก่อนกด gachaevent6.png")
+                    print(f"[{self.device_id}] [EVENT] Stage 2 พบและกด gachaevent6.png ที่ {pos_ok}")
+                    self.tap(pos_ok[0], pos_ok[1])
+                    _real_sleep(0.6)
+                    ev4_r2 = _tap_event4_until_event5("Stage 2")
+                    if ev4_r2 == "stopstep2":
+                        print(f"[{self.device_id}] [EVENT] Stage 2 พบ stopstep2.png -> ไป Stage 3")
+                        _commit_event_roll("จบ Stage 2")
+                        break
+                    continue
+
+                pos_more = _find_bright_event(img, 'gachaevent5.png', threshold=0.85)
+                if pos_more:
+                    print(f"[{self.device_id}] [EVENT] Stage 2 พบและกด gachaevent5.png ที่ {pos_more}")
+                    self.tap(pos_more[0], pos_more[1])
+                    _real_sleep(0.6)
+                    continue
+
+                pos_r = _find_bright_event(img, 'gachaevent4.png', threshold=0.78)
+                if pos_r:
+                    ev4_r2f = _tap_event4_until_event5("Stage 2")
+                    if ev4_r2f == "stopstep2":
+                        print(f"[{self.device_id}] [EVENT] Stage 2 พบ stopstep2.png -> ไป Stage 3")
+                        _commit_event_roll("จบ Stage 2")
+                        break
+                    continue
             
             # Stage 3
             print(f"[{self.device_id}] Stage 3 swap_shopevent")
-            for step_img in ['step3ok.png', 'step3skip.png']:
-                self.click(f"img/{step_img}")
-                sleep(1)
+            self.capture_screen()
+            _scan_event_heroes(self._screen_color)
+            pos_s3 = _find_bright_event(self._screen_color, 'step3ok.png', threshold=0.85, y_range=(320, 445))
+            if pos_s3:
+                print(f"[{self.device_id}] [EVENT] Stage 3 กด step3ok.png ที่ {pos_s3}")
+                self.tap(pos_s3[0], pos_s3[1])
+                _real_sleep(0.6)
             
-            # Step 3 Loop
-            all_tiket = config.get('all_tiket', 0)
+            # Step 3 Loop (ไม่กด step3skip - ใช้ gachaevent4 ไล่ทีละตัวจนเจอ gachaevent5)
             step3_start = time.time()
+            step3_last_act = time.time()
             while time.time() - step3_start < 300:
                 self.capture_screen()
-                if self.exists_in_cache("img/stopstep2.png"): break
-                for loop_img in ['step3loop1.png', 'step3loop2.png']:
-                    if self.exists_in_cache(f"img/{loop_img}"):
-                        self.click(f"img/{loop_img}")
-                        sleep(1)
-            
-            if all_tiket == 0:
-                self.clear_and_restart()
-            return "complete"
+                _scan_event_heroes(self._screen_color)
+                if self.exists_in_cache("img/stopstep2.png"):
+                    _commit_event_roll("จบ Stage 3")
+                    break
+                acted = False
+                pos_l2 = _find_bright_event(self._screen_color, 'step3loop2.png', threshold=0.85, y_range=(320, 445))
+                if pos_l2:
+                    _commit_event_roll("ก่อนกด step3loop2.png")
+                    print(f"[{self.device_id}] [EVENT] Stage 3 กด step3loop2.png ที่ {pos_l2}")
+                    self.tap(pos_l2[0], pos_l2[1])
+                    _real_sleep(0.6)
+                    step3_last_act = time.time()
+                    acted = True
+                    ev4_r3 = _tap_event4_until_event5("Stage 3")
+                    if ev4_r3 == "stopstep2":
+                        _commit_event_roll("จบ Stage 3")
+                        break
+                    continue
+                pos_l1 = _find_bright_event(self._screen_color, 'step3loop1.png', threshold=0.85)
+                if pos_l1:
+                    print(f"[{self.device_id}] [EVENT] Stage 3 กด step3loop1.png ที่ {pos_l1}")
+                    self.tap(pos_l1[0], pos_l1[1])
+                    _real_sleep(0.6)
+                    step3_last_act = time.time()
+                    acted = True
+                    continue
+                pos_r3 = _find_bright_event(self._screen_color, 'gachaevent4.png', threshold=0.78)
+                if pos_r3:
+                    step3_last_act = time.time()
+                    acted = True
+                    ev4_r3f = _tap_event4_until_event5("Stage 3")
+                    if ev4_r3f == "stopstep2":
+                        _commit_event_roll("จบ Stage 3")
+                        break
+                    continue
+                if not acted and (time.time() - step3_last_act) >= 20.0:
+                    print(f"[{self.device_id}] [EVENT] Stage 3 ไม่พบปุ่มเกิน 20s -> จบ Stage 3")
+                    _commit_event_roll("จบ Stage 3 (idle)")
+                    break
+
+            return _finish_event("complete")
         except Exception as e:
             print(f"[{self.device_id}] Swap shopevent error: {e}")
             return "error"
@@ -7981,18 +8296,20 @@ class RangerGearBot(threading.Thread):
         except Exception as e:
             print(f"[{self.device_id}] [AUTO-CAP] เก็บไม่สำเร็จ: {e}")
 
-    def process_swap_shop(self):
+    def process_swap_shop(self, skip_event=False):
         """Standard process_swap_shop logic integrated from user snippet"""
         device = self # map 'device' to 'self' for snippet compatibility
+        device._swap_shop_backed_up = False
         network_monitor = NetworkMonitor()
 
-        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] เริ่ม swap shop - Device: {device.device_id}")
+        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] เริ่ม swap shop - Device: {device.device_id}"
+              + (" (หลัง swap_shopevent)" if skip_event else ""))
         
         # โหลด config สำหรับตรวจสอบ all-in mode และ max-gacha
         try:
             all_in_mode = config.get('all-in', 0)
             max_gacha = config.get('max-gacha', 0)
-            swap_shopevent_enabled = config.get('swap_shopevent', 0)
+            swap_shopevent_enabled = 0 if skip_event else config.get('swap_shopevent', 0)
             
             if all_in_mode:
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] โหมด All-In เปิดใช้งาน - ไม่ตรวจสอบ gachaout.png")
@@ -8018,6 +8335,12 @@ class RangerGearBot(threading.Thread):
         second_sequence_position = 0
         gacha_count = 0
 
+        # ยอด hero-event ที่นับสะสมไว้จากรอบ swap_shopevent ก่อนหน้า (เอามารวมลงชื่อไฟล์ตอนจบ)
+        event_found_map = dict(getattr(device, "_event_found_heroes", None) or {})
+        event_prefix_parts = [f"{k.rstrip('+')}x{v}+" for k, v in event_found_map.items() if v > 0]
+        if event_prefix_parts:
+            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [EVENT-HERO] พกยอดจากรอบ Event มารวม: {''.join(event_prefix_parts)}")
+
         # Hero_low: ตัวรอง หาเสมอถ้าตั้งรูปไว้ ต่างกันแค่ "เจอแล้วทำอะไรต่อ"
         #   enabled = 1 -> จดชื่อไว้ แล้วสุ่มต่อ เผื่อได้ตัวหลัก
         #   enabled = 0 -> เจอแล้วจบเลย ส่งไฟล์ออกทันที
@@ -8031,8 +8354,8 @@ class RangerGearBot(threading.Thread):
                   f"เจอแล้ว: {'สุ่มต่อ' if hero_low_continue else 'จบเลย'}")
 
         def build_prefix(main_name=None):
-            """ชื่อไฟล์ = ตัวรองที่เจอ (ตามลำดับ) + ตัวหลัก เช่น kikoru+Kafka+"""
-            parts = list(found_low_names)
+            """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ (ตามลำดับ) + ตัวหลัก เช่น AllMightx2+kikoru+Kafka+"""
+            parts = list(event_prefix_parts) + list(found_low_names)
             if main_name:
                 parts.append(main_name)
             return "".join(parts) if parts else None
@@ -8040,17 +8363,18 @@ class RangerGearBot(threading.Thread):
         def keep_low_if_any(reason):
             """เงื่อนไขออกแบบไม่เจอตัวหลัก
 
-            ถ้าระหว่างทางเจอตัวรองไว้ ก็ยังเก็บไฟล์เข้า backup-id พร้อมชื่อตัวรอง
+            ถ้าระหว่างทางเจอ hero-event หรือตัวรองไว้ ก็ยังเก็บไฟล์เข้า backup-id พร้อมชื่อที่รวมไว้
             แทนที่จะทิ้งไป not-found คืน "backup_complete" ถ้าเก็บแล้ว
-            คืน None ถ้าไม่มีตัวรอง (ให้ผู้เรียกทำ flow เดิมต่อ)
+            คืน None ถ้าไม่มีทั้ง hero-event และตัวรอง (ให้ผู้เรียกทำ flow เดิมต่อ)
             """
-            if not found_low_names:
+            if not found_low_names and not event_prefix_parts:
                 return None
             low_prefix = build_prefix()
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] "
-                  f"{reason} - ไม่เจอตัวหลัก แต่ได้ตัวรอง {low_prefix} เก็บเข้า backup-id")
+                  f"{reason} - ไม่เจอตัวหลัก แต่ได้ตัว Event/ตัวรอง {low_prefix} เก็บเข้า backup-id")
             device.backup_game_data(low_prefix)
             ui_stats.update_hero(low_prefix)
+            device._swap_shop_backed_up = True
             device.clear_and_restart()
             sleep(2)
             return "backup_complete"
@@ -8116,6 +8440,8 @@ class RangerGearBot(threading.Thread):
                             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ gachaout.png หลังกดปุ่ม - เริ่มนับเวลา")
                         elapsed = time.time() - gachaout_found_time
                         if elapsed >= 3:
+                            if keep_low_if_any("gachaout.png หลังกดปุ่ม"):
+                                return True
                             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] gachaout.png ค้างครบ 3 วินาที - clear app")
                             device.clear_and_restart()
                             sleep(6)
@@ -8144,6 +8470,8 @@ class RangerGearBot(threading.Thread):
                     img = device._screen_color
                     gachaout_pos = find_cond('img/gachaout.png') or find_cond('img/gachaout1.png')
                     if gachaout_pos:
+                        if keep_low_if_any(f"gachaout.png ก่อน {action_name}"):
+                            return True
                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] ❌ พบ gachaout.png ก่อน {action_name} - จบ swap_shop ทันที! (ไม่ใช้เพชร)")
                         ui_stats.update_hero("สุ่มไม่ได้")
                         device.clear_and_restart()
@@ -8172,6 +8500,8 @@ class RangerGearBot(threading.Thread):
                         img = device._screen_color
                         gachaout_pos = find_cond('img/gachaout.png') or find_cond('img/gachaout1.png')
                         if gachaout_pos:
+                            if keep_low_if_any(f"gachaout.png หลังกด {image_name}"):
+                                return "gachaout_found"
                             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] ❌ [SAFE TAP] พบ gachaout.png หลังกด {image_name}! จบ swap_shop ทันที!")
                             ui_stats.update_hero("สุ่มไม่ได้")
                             device.clear_and_restart()
@@ -8246,6 +8576,11 @@ class RangerGearBot(threading.Thread):
 
         def get_channel_position():
             try:
+                if swap_shopevent_enabled:
+                    ev_slot = 'img/gachaslot-event.png'
+                    if not os.path.exists(ev_slot) and os.path.exists('img/gachaslot-event.bmp'):
+                        ev_slot = 'img/gachaslot-event.bmp'
+                    return search_gachaslot_image(device, ev_slot)
                 channels_img_enabled = config.get('channels_img', 0)
                 if channels_img_enabled == 1:
                     return search_gachaslot_image(device)
@@ -8558,6 +8893,8 @@ class RangerGearBot(threading.Thread):
                             all_in_spent_ruby = True
                             break
                         if not found_hero:
+                            kept = keep_low_if_any(f"พบ {stop_img} (จบการสุ่ม)")
+                            if kept: return kept
                             device.backup_failed_game_data()
                             ui_stats.update_hero("สุ่มไม่ได้")
                             device.clear_and_restart()
@@ -8567,7 +8904,7 @@ class RangerGearBot(threading.Thread):
                             hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
                             display_name = _hero_display_name(found_hero)
                             ui_stats.update_hero(display_name)
-                            device.backup_game_data(display_name)
+                            device.backup_game_data(build_prefix(display_name))
                             device.clear_and_restart()
                             sleep(2)
                             return "backup_complete"
@@ -8631,7 +8968,12 @@ class RangerGearBot(threading.Thread):
                         if channel_pos and len(channel_pos) == 2:
                             device.tap(channel_pos[0], channel_pos[1])
                             if check_gachaout_after_click(): return "random-Fail"
-                            if swap_shopevent_enabled: return "swap_shopevent"
+                            if swap_shopevent_enabled:
+                                _real_sleep(0.8)
+                                return "swap_shopevent"
+                        elif swap_shopevent_enabled:
+                            print(f"[{device.device_id}] ไม่พบ gachaslot-event หลังเลื่อนครบ - เข้า swap_shopevent ต่อ")
+                            return "swap_shopevent"
                         continue
                 if not checked_waitgacha:
                     if find_btn2('img/waitgacha.png'):
@@ -10795,16 +11137,33 @@ class RangerGearBot(threading.Thread):
         # 4. Swap Shop (Auto Trade)
         if self.cfg.get("swap_shop") or self.cfg.get("swap_shopevent"):   # Auto Trade อย่างเดียวไม่เข้าลูปสุ่มร้าน (เดิมเปิด Auto Trade แล้ว swap_shop ทำงานเองทั้งที่ปิดไว้)
             print(f"[{self.device_id}] Task Check: Auto Trade / Swap Shop...")
+            self._event_found_heroes = {}
+            self._swap_shop_backed_up = False
             # We check for gacha.png as entry point for the new process_swap_shop
             # รอนานขึ้น (15 วิ) เผื่อเพิ่งกลับจาก shopgacha (back→cancel) แล้ว Lobby ยังโหลดไม่เสร็จ
             if check_task_available("img/gacha.png", timeout=15):
                 res = self.process_swap_shop()
+                if res == "random-Fail" and getattr(self, "_swap_shop_backed_up", False):
+                    res = "backup_complete"
                 if res in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
                 if res == "random-Fail": return "random-Fail"
                 if res == "backup_complete": return "backup_complete"
                 if res == "kaiby": return "kaiby"
                 if res == "swap_shopevent":
-                    self.process_swap_shopevent()
+                    has_swap_shop = bool(self.cfg.get("swap_shop"))
+                    ev_res = self.process_swap_shopevent(continue_to_swap_shop=has_swap_shop)
+                    if ev_res == "continue_swap_shop":
+                        res2 = self.process_swap_shop(skip_event=True)
+                        if res2 == "random-Fail" and getattr(self, "_swap_shop_backed_up", False):
+                            res2 = "backup_complete"
+                        if res2 in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
+                        if res2 == "random-Fail": return "random-Fail"
+                        if res2 == "backup_complete": return "backup_complete"
+                        if res2 == "kaiby": return "kaiby"
+                    else:
+                        if ev_res in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
+                        if ev_res == "backup_complete": return "backup_complete"
+                        if ev_res == "random-Fail": return "random-Fail"
                 
                 # Check for individual auto_trade counts from config
                 auto_trade_cfg = self.cfg.get("auto_trade", {})

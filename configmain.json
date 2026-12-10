@@ -20,7 +20,7 @@
     "check_ruby_ticket": 0,
     "shopgacha": 0,
     "swap_shop": 1,
-    "swap_shopevent": 0,
+    "swap_shopevent": 1,
     "kaibyskip": 0,
     "kaibycheck": 0,
     "play30": 0,
