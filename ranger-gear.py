@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.2"
+BOT_VERSION = "3.2.3"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1951,14 +1951,14 @@ def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NO
                 _RG_SCR_HALF_TLS.src = adb_img
                 _RG_SCR_HALF_TLS.sig = sig
                 _RG_SCR_HALF_TLS.img = s_gh
-            coarse_thr = max(0.45, threshold - 0.30)
+            coarse_thr = max(0.40, threshold - 0.35)
             cres = cv2.matchTemplate(s_gh, t_gh, cv2.TM_CCOEFF_NORMED)
             if float(cres.max()) < coarse_thr:
                 return []
             ch, cw = t_gh.shape[:2]
             scored = []
             used = []
-            for _ in range(15):
+            for _ in range(25):
                 idx = int(np.argmax(cres))
                 cy, cx = divmod(idx, cres.shape[1])
                 if float(cres[cy, cx]) < coarse_thr:

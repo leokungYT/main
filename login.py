@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.39"
+BOT_VERSION = "5.9.40"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -5010,14 +5010,14 @@ def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NO
                 _SCR_HALF_TLS.src = adb_img
                 _SCR_HALF_TLS.sig = sig
                 _SCR_HALF_TLS.img = s_gh
-            coarse_thr = max(0.45, threshold - 0.30)
+            coarse_thr = max(0.40, threshold - 0.35)
             cres = cv2.matchTemplate(s_gh, t_gh, cv2.TM_CCOEFF_NORMED)
             if float(cres.max()) < coarse_thr:
                 return []
             ch, cw = t_gh.shape[:2]
             scored = []
             used = []
-            for _ in range(15):
+            for _ in range(25):
                 idx = int(np.argmax(cres))
                 cy, cx = divmod(idx, cres.shape[1])
                 if float(cres[cy, cx]) < coarse_thr:
@@ -5312,24 +5312,19 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
     while swipe_count <= max_swipes:
         bot.capture_screen()
         adb_img = bot._screen_color
-        gachaslot_pos = ImgSearchADB(adb_img, img_path)
+        gachaslot_pos = ImgSearchADB(adb_img, img_path, threshold=0.8)
         if gachaslot_pos:
             print(f"[{bot.device_id}] พบ {img_name} ที่ {gachaslot_pos[0]}")
             return gachaslot_pos[0]
-        # ภาพสี 0.95 ไม่ติด ลดเป็น 0.8 (ภาพสีล้วน ไม่ใช้ขาวดำ)
-        gachaslot_pos = ImgSearchADB(adb_img, img_path, threshold=0.8)
-        if gachaslot_pos:
-            print(f"[{bot.device_id}] พบ {img_name} (threshold 0.8) ที่ {gachaslot_pos[0]}")
-            return gachaslot_pos[0]
         if swipe_count < max_swipes:
             try:
-                _t = cv2.imread(img_path, cv2.IMREAD_COLOR)
-                score = float(np.max(cv2.matchTemplate(adb_img, _t, cv2.TM_CCOEFF_NORMED))) if _t is not None else 0.0
+                _ent = _get_color_template(img_path)
+                score = float(np.max(cv2.matchTemplate(adb_img, _ent[2], cv2.TM_CCOEFF_NORMED))) if (_ent is not None and adb_img is not None) else 0.0
             except Exception:
                 score = 0.0
             print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count + 1}")
-            bot.adb_shell("input swipe 824 240 808 109 5000")
-            sleep(1)
+            bot.swipe(824, 240, 808, 109, 1200)
+            sleep(0.8)
             swipe_count += 1
         else: return None
     return None
@@ -7800,6 +7795,7 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] [EVENT] [{stage_label}] หา match-hero + ไล่กด gachaevent4.png ทีละตัวจนกว่าจะเจอ gachaevent5.png ...")
                 t0 = time.time()
                 tap_cnt = 0
+                last_seen = t0
                 while time.time() - t0 < max_sec:
                     self.capture_screen()
                     scr = self._screen_color
@@ -7813,6 +7809,7 @@ class RangerGearBot(threading.Thread):
                     if not pos4:
                         pos4 = self._find_img_in_any_screen(scr, "img/gachaevent4.png", similarity=0.80)
                     if pos4:
+                        last_seen = time.time()
                         # รอให้หน้าตัวละครนิ่งแล้วสแกน match-hero ซ้ำอีกรอบก่อนกด gachaevent4 (กันกดข้ามก่อนหน้าตัวขึ้นเต็ม)
                         _real_sleep(0.25)
                         self.capture_screen()
@@ -7825,6 +7822,10 @@ class RangerGearBot(threading.Thread):
                         self.tap(pos4[0], pos4[1])
                         _real_sleep(0.4)
                     else:
+                        # ถ้ายังไม่เจอทั้ง gachaevent4 และ gachaevent5 เกิน 20 วิ (เช่นไม่ได้อยู่ในตู้ Event) -> ออกทันที ไม่ค้าง 90 วิ
+                        if tap_cnt == 0 and (time.time() - last_seen) >= 20.0:
+                            print(f"[{self.device_id}] [EVENT] [{stage_label}] ไม่พบ gachaevent4/5 เกิน 20s -> ข้ามต่อ")
+                            return "no_event4"
                         _real_sleep(0.25)
                 print(f"[{self.device_id}] [EVENT] [{stage_label}] ครบเวลา {max_sec:.0f}s ยังไม่พบ gachaevent5.png (กด gachaevent4 ไป {tap_cnt} ครั้ง)")
                 return "timeout"
@@ -7869,17 +7870,21 @@ class RangerGearBot(threading.Thread):
                                 self.tap(_ok_pos[0], _ok_pos[1])
                                 _real_sleep(0.7)
                                 break
+                    # ถ้าไม่ได้อยู่ในตู้ Event เลยและอยู่หน้า Gacha ปกติอยู่แล้ว -> ส่งต่อให้ swap_shop เลือกตู้ทันที
+                    if reason == "no_event_gacha" and ImgSearchADB(self._screen_color, "img/waitgacha.png", threshold=0.8):
+                        print(f"[{self.device_id}] [EVENT] ไม่พบปุ่มตู้ Event (อยู่หน้า Gacha อยู่แล้ว) -> ไปทำ swap_shop ต่อทันที")
+                        return "continue_swap_shop"
                     print(f"[{self.device_id}] [EVENT] จบ swap_shopevent -> กด backgacha1 -> backgacha2 เพื่อทำ swap_shop ต่อ")
-                    if _wait_and_tap_img(_resolve_img("backgacha1"), timeout=10.0):
+                    if _wait_and_tap_img(_resolve_img("backgacha1"), timeout=6.0):
                         _real_sleep(0.8)
-                        if _wait_and_tap_img(_resolve_img("backgacha2"), timeout=10.0):
+                        if _wait_and_tap_img(_resolve_img("backgacha2"), timeout=6.0):
                             _real_sleep(1.0)
                     # รอหน้า Lobby (gacha.png) โหลดพร้อมก่อนเข้า swap_shop
                     _lt0 = time.time()
-                    while time.time() - _lt0 < 15.0:
+                    while time.time() - _lt0 < 12.0:
                         self.capture_screen()
-                        if self.exists_in_cache("img/gacha.png"):
-                            print(f"[{self.device_id}] [EVENT] กลับถึง Lobby (พบ gacha.png) -> เริ่ม swap_shop")
+                        if self.exists_in_cache("img/gacha.png") or ImgSearchADB(self._screen_color, "img/waitgacha.png", threshold=0.8):
+                            print(f"[{self.device_id}] [EVENT] พร้อมเข้าสู่ swap_shop ต่อ")
                             break
                         _real_sleep(0.5)
                     return "continue_swap_shop"
@@ -7922,12 +7927,14 @@ class RangerGearBot(threading.Thread):
                 return None
 
             # Sequence for Stage 1: gachaevent1 (10 times) -> gachaevent2 (OK) (ไม่กด gachaevent3 Skip)
+            stage1_clicked = 0
             for img, wait_sec in (('gachaevent1.png', 10.0), ('gachaevent2.png', 10.0)):
                 res = _wait_find_event(img, timeout=wait_sec)
                 if res == "stopstep2":
                     print(f"[{self.device_id}] [EVENT] พบ stopstep2.png ระหว่างรอ {img} - จบ Stage 1")
                     return _finish_event(f"stopstep2 waiting {img}")
                 if res:
+                    stage1_clicked += 1
                     print(f"[{self.device_id}] [EVENT] พบและกด {img} ที่ {res}")
                     self.tap(res[0], res[1])
                     _real_sleep(0.6)
@@ -7935,6 +7942,21 @@ class RangerGearBot(threading.Thread):
                         return _finish_event(f"stopstep2 after {img}")
                 else:
                     print(f"[{self.device_id}] [EVENT] ไม่พบ {img} ใน {wait_sec:.0f}s")
+
+            # ถ้าไม่พบทั้ง gachaevent1 และ gachaevent2 และบนจอไม่มีปุ่ม Event ใด ๆ เลย -> ออกทันที (กันค้างเงียบ 7 นาที!)
+            if stage1_clicked == 0:
+                self.capture_screen()
+                _scr_chk = self._screen_color
+                _any_ev = (
+                    self.exists_in_cache("img/stopstep2.png")
+                    or _find_bright_event(_scr_chk, "gachaevent4.png", threshold=0.78)
+                    or _find_bright_event(_scr_chk, "gachaevent5.png", threshold=0.85)
+                    or _find_bright_event(_scr_chk, "gachaevent6.png", threshold=0.85, y_range=(320, 445))
+                    or _find_bright_event(_scr_chk, "step3ok.png", threshold=0.85, y_range=(320, 445))
+                )
+                if not _any_ev:
+                    print(f"[{self.device_id}] [EVENT] ไม่พบปุ่มตู้ Event ใด ๆ บนจอ -> ข้าม swap_shopevent ทันที (ไม่รอค้าง)")
+                    return _finish_event("no_event_gacha")
 
             # ไล่กด gachaevent4.png ทีละตัวจนกว่าจะเจอ gachaevent5.png (ONCE MORE)
             ev4_res = _tap_event4_until_event5("Stage 1")
@@ -7948,6 +7970,8 @@ class RangerGearBot(threading.Thread):
             # Stage 2 Loop
             print(f"[{self.device_id}] [EVENT] เริ่ม Stage 2 (สุ่มต่อจนเจอ stopstep2.png)")
             step2_start = time.time()
+            step2_last_act = step2_start
+            step2_last_hb = step2_start
             while time.time() - step2_start < 300:
                 self.capture_screen()
                 img = self._screen_color
@@ -7960,7 +7984,9 @@ class RangerGearBot(threading.Thread):
                 # Random swap_shopgachaevent check
                 if os.path.exists("img/swap_shopgachaevent.png") and random.random() < 0.2: # 20% chance per capture
                     pos_ev = self._find_img_in_any_screen(img, "img/swap_shopgachaevent.png")
-                    if pos_ev: self.tap(pos_ev[0], pos_ev[1])
+                    if pos_ev:
+                        self.tap(pos_ev[0], pos_ev[1])
+                        step2_last_act = time.time()
 
                 # ลำดับ: ปุ่ม OK ในป๊อปอัพ (y=320..445) -> กดแล้วไล่ gachaevent4 จนเจอ gachaevent5
                 # -> ถ้ายังไม่เปิดป๊อปอัพก็กด ONCE MORE (gachaevent5) ที่สว่างอยู่จริง
@@ -7969,8 +7995,10 @@ class RangerGearBot(threading.Thread):
                     _commit_event_roll("ก่อนกด gachaevent6.png")
                     print(f"[{self.device_id}] [EVENT] Stage 2 พบและกด gachaevent6.png ที่ {pos_ok}")
                     self.tap(pos_ok[0], pos_ok[1])
+                    step2_last_act = time.time()
                     _real_sleep(0.6)
                     ev4_r2 = _tap_event4_until_event5("Stage 2")
+                    step2_last_act = time.time()
                     if ev4_r2 == "stopstep2":
                         print(f"[{self.device_id}] [EVENT] Stage 2 พบ stopstep2.png -> ไป Stage 3")
                         _commit_event_roll("จบ Stage 2")
@@ -7981,17 +8009,29 @@ class RangerGearBot(threading.Thread):
                 if pos_more:
                     print(f"[{self.device_id}] [EVENT] Stage 2 พบและกด gachaevent5.png ที่ {pos_more}")
                     self.tap(pos_more[0], pos_more[1])
+                    step2_last_act = time.time()
                     _real_sleep(0.6)
                     continue
 
                 pos_r = _find_bright_event(img, 'gachaevent4.png', threshold=0.78)
                 if pos_r:
                     ev4_r2f = _tap_event4_until_event5("Stage 2")
+                    step2_last_act = time.time()
                     if ev4_r2f == "stopstep2":
                         print(f"[{self.device_id}] [EVENT] Stage 2 พบ stopstep2.png -> ไป Stage 3")
                         _commit_event_roll("จบ Stage 2")
                         break
                     continue
+
+                _now2 = time.time()
+                if _now2 - step2_last_hb >= 15.0:
+                    step2_last_hb = _now2
+                    print(f"[{self.device_id}] [EVENT] Stage 2 รอปุ่ม... (idle {_now2 - step2_last_act:.0f}s)")
+                if _now2 - step2_last_act >= 25.0:
+                    print(f"[{self.device_id}] [EVENT] Stage 2 ไม่พบปุ่มเกิน 25s -> จบ Stage 2")
+                    _commit_event_roll("จบ Stage 2 (idle)")
+                    break
+                _real_sleep(0.25)
             
             # Stage 3
             print(f"[{self.device_id}] Stage 3 swap_shopevent")
@@ -8803,6 +8843,8 @@ class RangerGearBot(threading.Thread):
         
         _no_img = 0
         _swap_t0 = time.time()
+        first_seq_ts = _swap_t0
+        second_seq_last_act = _swap_t0
         while running:
             try:
                 device.capture_screen()
@@ -8832,9 +8874,16 @@ class RangerGearBot(threading.Thread):
                 if not stopgacha4_prev:
                     stopgacha4_streak = 0             # รอบก่อนเป็นจออื่น -> ไม่ใช่ซ้ำติดกัน นับใหม่
                 stopgacha4_prev = False
-                if loop_beat % 30 == 0:
-                    hb = color_score('img/gacha.png')
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [HB] ลูป swap_shop รอบ {loop_beat} | เข้าห้องสุ่มแล้ว: {found_initial_swap_shop} | seq {first_sequence_position}/{second_sequence_position} | match gacha(สี) {hb:.2f}")
+                if loop_beat % 20 == 0:
+                    if found_initial_swap_shop:
+                        _cur_btn = (['stopgacha.png', 'stopgacha1.png', 'stopgacha2.png'][first_sequence_position]
+                                    if first_sequence_position < 3
+                                    else ['stopgacha4.png', 'stopgacha6.png', 'stopgacha2.png'][second_sequence_position])
+                        hb = color_score(f'img/{_cur_btn}')
+                        print(f"[{device.device_id}] [HB] swap_shop รอบ {loop_beat} | seq {first_sequence_position}/{second_sequence_position} | รอ {_cur_btn} (สี {hb:.2f})")
+                    else:
+                        hb = color_score('img/gacha.png')
+                        print(f"[{device.device_id}] [HB] swap_shop รอบ {loop_beat} | เข้าห้องสุ่มแล้ว: {found_initial_swap_shop} | match gacha(สี) {hb:.2f}")
 
                 # Hero_low: หาตัวรองทุกรอบ ก่อนเช็คเงื่อนไขออกทุกตัว
                 if hero_low_entries:
@@ -9109,6 +9158,30 @@ class RangerGearBot(threading.Thread):
                 if not found_initial_swap_shop:
                     swap_shop_pos = find_btn2('img/gacha.png')
                     if not swap_shop_pos:
+                        # ถ้าอยู่หน้า Gacha อยู่แล้ว (เช่น กลับมาจาก swap_shopevent โดยไม่ได้ออก Lobby) -> เลือกตู้แล้วเริ่มสุ่มทันที
+                        if find_btn2('img/waitgacha.png'):
+                            print(f"[{device.device_id}] อยู่หน้า Gacha อยู่แล้ว (พบ waitgacha.png) -> เลือกช่องแล้วเริ่มสุ่มทันที")
+                            found_initial_swap_shop = True
+                            checked_waitgacha = True
+                            first_seq_ts = time.time()
+                            channel_pos = get_channel_position()
+                            if channel_pos and len(channel_pos) == 2:
+                                device.tap(channel_pos[0], channel_pos[1])
+                                if check_gachaout_after_click(): return "random-Fail"
+                                if swap_shopevent_enabled:
+                                    _real_sleep(0.8)
+                                    return "swap_shopevent"
+                            elif swap_shopevent_enabled:
+                                if find_btn2('img/gachaevent1.png') or not config.get('swap_shop', 0):
+                                    print(f"[{device.device_id}] ไม่พบ gachaslot-event หลังเลื่อนครบ - เข้า swap_shopevent ต่อ")
+                                    return "swap_shopevent"
+                                print(f"[{device.device_id}] ไม่พบตู้ Event (gachaslot-event/gachaevent1) -> ข้ามไปสุ่ม swap_shop ปกติทันที")
+                                swap_shopevent_enabled = 0
+                                ch2 = get_channel_position()
+                                if ch2 and len(ch2) == 2:
+                                    device.tap(ch2[0], ch2[1])
+                                    if check_gachaout_after_click(): return "random-Fail"
+                            continue
                         entry_miss_count += 1
                         if entry_miss_count % 20 == 0:
                             score = color_score('img/gacha.png')
@@ -9117,6 +9190,7 @@ class RangerGearBot(threading.Thread):
                         device.tap(swap_shop_pos[0][0], swap_shop_pos[0][1])
                         last_click_position = swap_shop_pos[0]
                         found_initial_swap_shop = True
+                        first_seq_ts = time.time()
                         sleep(2)
                         if check_gachaout_after_click(): return "random-Fail"
                         start_time = time.time()
@@ -9139,8 +9213,8 @@ class RangerGearBot(threading.Thread):
                                     if _bn:
                                         for _try in range(5):
                                             _ok = find_cond('img/fixgems1.png')
-                                            if _ok and len(_ok) >= 2:
-                                                _tx, _ty = _ok[0], _ok[1]
+                                            if _ok and len(_ok) >= 1 and len(_ok[0]) == 2:
+                                                _tx, _ty = _ok[0]
                                                 print(f"[{device.device_id}] fixnewgacha - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
                                             else:
                                                 _tx, _ty = 476, 394
@@ -9159,7 +9233,12 @@ class RangerGearBot(threading.Thread):
                                         break
                                 sleep(0.5)
                             except RestartTimeoutError: raise
-                            except Exception: continue
+                            except Exception:
+                                if time.time() - start_time > 60:
+                                    checked_waitgacha = True
+                                    break
+                                sleep(0.5)
+                                continue
                         channel_pos = get_channel_position()
                         if channel_pos and len(channel_pos) == 2:
                             device.tap(channel_pos[0], channel_pos[1])
@@ -9168,8 +9247,16 @@ class RangerGearBot(threading.Thread):
                                 _real_sleep(0.8)
                                 return "swap_shopevent"
                         elif swap_shopevent_enabled:
-                            print(f"[{device.device_id}] ไม่พบ gachaslot-event หลังเลื่อนครบ - เข้า swap_shopevent ต่อ")
-                            return "swap_shopevent"
+                            if find_btn2('img/gachaevent1.png') or not config.get('swap_shop', 0):
+                                print(f"[{device.device_id}] ไม่พบ gachaslot-event หลังเลื่อนครบ - เข้า swap_shopevent ต่อ")
+                                return "swap_shopevent"
+                            print(f"[{device.device_id}] ไม่พบตู้ Event (gachaslot-event/gachaevent1) -> ข้ามไปสุ่ม swap_shop ปกติทันที")
+                            swap_shopevent_enabled = 0
+                            ch2 = get_channel_position()
+                            if ch2 and len(ch2) == 2:
+                                device.tap(ch2[0], ch2[1])
+                                if check_gachaout_after_click(): return "random-Fail"
+                        first_seq_ts = time.time()
                         continue
                 if not checked_waitgacha:
                     if find_btn2('img/waitgacha.png'):
@@ -9178,11 +9265,18 @@ class RangerGearBot(threading.Thread):
                         continue
                 if first_sequence_position < 3:
                     purchase_sequence = ['stopgacha.png', 'stopgacha1.png', 'stopgacha2.png']
+                    # ถ้ากด stopgacha/stopgacha1 ไปแล้วแต่จอยังไม่เปลี่ยนเกิน 8 วิ (กดไม่ติด/เกมโหลด) -> รีเซ็ตกลับไปกด stopgacha ใหม่ ไม่ค้าง 20 นาที
+                    if first_sequence_position > 0 and (current_time - first_seq_ts) >= 8.0:
+                        print(f"[{device.device_id}] รอ {purchase_sequence[first_sequence_position]} เกิน 8s ไม่เจอ -> รีเซ็ตกลับไปกด stopgacha.png ใหม่")
+                        first_sequence_position = 0
+                        first_seq_ts = current_time
                     current_img = purchase_sequence[first_sequence_position]
                     pos = find_btn2(f'img/{current_img}')
                     if pos:
                         last_click_position = pos[0]
                         first_sequence_position += 1
+                        first_seq_ts = current_time
+                        second_seq_last_act = current_time
                         if safe_tap(pos[0][0], pos[0][1], f"{current_img}", 0, 0, 0.3) == "gachaout_found": return "random-Fail"
                         if check_and_count_swapgacha1() == "complete_gacha":
                             kept = keep_low_if_any("ครบจำนวนรอบ (first_sequence)")
@@ -9199,12 +9293,19 @@ class RangerGearBot(threading.Thread):
                     if current_time - current_image_start_time >= sequence_timeout:
                         second_sequence_position = (second_sequence_position + 1) % len(second_sequence)
                         current_image_start_time = current_time
+                        # ถ้าวน second_sequence ไม่เจอปุ่มเกิน 12 วิ และหน้าจอกลับมาอยู่หน้าตู้ (มี stopgacha.png) -> รีเซ็ตกลับไปกด stopgacha ใหม่
+                        if (current_time - second_seq_last_act) >= 12.0 and find_btn2('img/stopgacha.png'):
+                            print(f"[{device.device_id}] ไม่พบปุ่มสุ่มต่อเกิน 12s แต่พบ stopgacha.png บนหน้าตู้ -> กลับไปกด stopgacha.png ใหม่")
+                            first_sequence_position = 0
+                            first_seq_ts = current_time
+                            second_seq_last_act = current_time
                         continue
                     pos = find_btn2(f'img/{current_img}')
                     if pos:
                         last_click_position = pos[0]
                         second_sequence_position = (second_sequence_position + 1) % len(second_sequence)
                         current_image_start_time = current_time
+                        second_seq_last_act = current_time
                         if safe_tap(pos[0][0], pos[0][1], f"{current_img}", 0, 0, 0.3) == "gachaout_found": return "random-Fail"
                         if check_and_count_swapgacha1() == "complete_gacha":
                             kept = keep_low_if_any("ครบจำนวนรอบ (second_sequence)")
