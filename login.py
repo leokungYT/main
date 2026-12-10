@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.44"
+BOT_VERSION = "5.9.45"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -57,10 +57,27 @@ def _signal_host_vpn_rotate(reason=""):
         pass
 
 
+def _is_swap_bot_mutex_open():
+    try:
+        import ctypes as _ct
+        _k32 = _ct.windll.kernel32
+        for _mn in ("Global\\LGR_ExpressVPN_Rotator_Singleton", "Local\\LGR_ExpressVPN_Rotator_Singleton"):
+            _h = _k32.OpenMutexW(0x00100000, False, _mn)
+            if _h:
+                try:
+                    _k32.CloseHandle(_h)
+                except Exception:
+                    pass
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _ensure_swap_bot_running():
     """เช็ค swap_bot.py ว่ารันอยู่ไหม - ถ้าไม่ เปิดให้ (รัน .py ตรงๆ ไม่ใช้ .exe)
     - รันได้ทั้งจาก login.py / ranger-gear.py / .bat ต่างๆ
-    - กันเปิดซ้ำด้วย: (1) global file-lock mutex (2) PID file (3) wmic scan
+    - กันเปิดซ้ำด้วย: (0) Windows Named Mutex (1) global file-lock mutex (2) PID file (3) CIM/wmic scan
     """
     try:
         import os as _os
@@ -70,7 +87,12 @@ def _ensure_swap_bot_running():
         import time as _time
         _CREATE_NO_WINDOW = getattr(_sp, "CREATE_NO_WINDOW", 0x08000000)
 
-        # (1) file-lock mutex - กัน race condition จาก login.py หลายตัวเปิดพร้อมกัน
+        # (0) OS-level Named Mutex — เร็วและแม่นยำ 100% แม้ไม่มี wmic หรือ PID เปลี่ยนจาก runas
+        if _is_swap_bot_mutex_open():
+            print("[SWAP_BOT] already running (mutex) - ไม่เปิดซ้ำ")
+            return
+
+        # (1) file-lock mutex - กัน race condition จาก login.py / ranger-gear.py เปิดพร้อมกัน
         _lock_path = _os.path.join(_tmp.gettempdir(), "swap_bot_launch.lock")
         _lock_fh = None
         try:
@@ -81,13 +103,17 @@ def _ensure_swap_bot_running():
             pass
 
         try:
+            # เช็ค mutex อีกรอบหลังได้ file-lock (เผื่ออีก process เพิ่งเปิดเสร็จ)
+            if _is_swap_bot_mutex_open():
+                print("[SWAP_BOT] already running (mutex) - ไม่เปิดซ้ำ")
+                return
+
             # (2) PID file - ถ้า process ยังอยู่ ไม่เปิดซ้ำ
             _pid_path = _os.path.join(_tmp.gettempdir(), "swap_bot.pid")
             if _os.path.exists(_pid_path):
                 try:
                     with open(_pid_path, "r") as f:
                         _pid = int(f.read().strip())
-                    # เช็ค pid ยังรันอยู่มั้ย
                     r = _sp.run(["tasklist", "/FI", f"PID eq {_pid}"],
                                 capture_output=True, text=True, timeout=5,
                                 creationflags=_CREATE_NO_WINDOW)
@@ -97,29 +123,40 @@ def _ensure_swap_bot_running():
                 except Exception:
                     pass   # pid file เสีย = เปิดใหม่
 
-            # (3) wmic scan เผื่อ pid file หาย แต่ process ยังอยู่
+            # (3) CIM / wmic scan เผื่อ process เก่ายังรันอยู่ (รุ่นก่อนมี mutex)
             try:
-                r = _sp.run(["wmic", "process", "where", "name='python.exe' or name='pythonw.exe'",
-                             "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+                _ps_cmd = (
+                    "Get-CimInstance Win32_Process -Filter "
+                    "\"Name='python.exe' OR Name='pythonw.exe' OR Name='swap_bot.exe'\" | "
+                    "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
+                )
+                r = _sp.run(["powershell", "-NoProfile", "-Command", _ps_cmd],
                             capture_output=True, text=True, timeout=15,
                             creationflags=_CREATE_NO_WINDOW)
-                _out = (r.stdout or "").lower()
-                if "swap_bot.py" in _out:
-                    # ดึง pid มาเขียน pid file เผื่อรอบหน้า
-                    try:
-                        import re as _re
-                        for _block in r.stdout.split("\n\n"):
-                            if "swap_bot.py" in _block.lower():
-                                _m = _re.search(r"ProcessId=(\d+)", _block)
-                                if _m:
-                                    with open(_pid_path, "w") as f:
-                                        f.write(_m.group(1))
-                                    break
-                    except Exception: pass
-                    print("[SWAP_BOT] already running - ไม่เปิดซ้ำ")
+                _out = r.stdout or ""
+                if "swap_bot.py" in _out.lower() or "swap_bot.exe" in _out.lower():
+                    for _ln in _out.splitlines():
+                        if "|" in _ln and ("swap_bot.py" in _ln.lower() or "swap_bot.exe" in _ln.lower()):
+                            try:
+                                with open(_pid_path, "w") as f:
+                                    f.write(_ln.split("|", 1)[0].strip())
+                            except Exception:
+                                pass
+                            break
+                    print("[SWAP_BOT] already running (CIM) - ไม่เปิดซ้ำ")
                     return
             except Exception:
-                pass
+                try:
+                    r = _sp.run(["wmic", "process", "where", "name='python.exe' or name='pythonw.exe' or name='swap_bot.exe'",
+                                 "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+                                capture_output=True, text=True, timeout=15,
+                                creationflags=_CREATE_NO_WINDOW)
+                    _out = (r.stdout or "").lower()
+                    if "swap_bot.py" in _out or "swap_bot.exe" in _out:
+                        print("[SWAP_BOT] already running (wmic) - ไม่เปิดซ้ำ")
+                        return
+                except Exception:
+                    pass
 
             # หา swap_bot.py
             _script_dir = _os.path.dirname(_os.path.abspath(__file__))
@@ -141,11 +178,17 @@ def _ensure_swap_bot_running():
                            creationflags=0x00000008 | 0x00000200,
                            close_fds=True, stdin=_sp.DEVNULL,
                            stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-            # เขียน pid file กันรอบหน้าเปิดซ้ำ
+            # เขียน pid file + รอให้ mutex ขึ้น (สูงสุด 2 วิ) กัน process อื่นที่รอ lock อยู่เปิดซ้ำ
             try:
                 with open(_pid_path, "w") as f:
                     f.write(str(_p.pid))
-            except Exception: pass
+            except Exception:
+                pass
+            _wait_end = _time.time() + 2.0
+            while _time.time() < _wait_end:
+                if _is_swap_bot_mutex_open():
+                    break
+                _time.sleep(0.15)
         finally:
             if _lock_fh is not None:
                 try:

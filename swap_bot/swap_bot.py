@@ -7,12 +7,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 import ctypes
 import hashlib
 import socket
+
+_SINGLETON_MUTEX = None
+_MUTEX_NAME = "Global\\LGR_ExpressVPN_Rotator_Singleton"
+_MUTEX_FALLBACK = "Local\\LGR_ExpressVPN_Rotator_Singleton"
 
 LOG_FILE = Path("vpn_rotator.log")
 # เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
@@ -91,7 +96,8 @@ class VPNRotatorApp:
         self.recent_locations = []  # history กัน rotate ซ้ำตัวเองเร็วๆ
 
         self.setup_ui()
-        self.find_vpn_cli()
+        # รันค้นหา CLI + ดึงรายชื่อเซิร์ฟเวอร์ใน background thread เพื่อไม่ให้หน้าต่างค้างขาว
+        threading.Thread(target=self.find_vpn_cli, daemon=True).start()
 
     def setup_ui(self):
         # Settings Frame
@@ -136,15 +142,27 @@ class VPNRotatorApp:
         self.log_area.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
         self.log_area.config(state=tk.DISABLED)
 
+    def _ui(self, fn):
+        """รันอัปเดต Tkinter บน main thread อย่างปลอดภัย"""
+        try:
+            self.root.after(0, fn)
+        except Exception:
+            pass
+
     def log(self, msg):
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         line = f"[{stamp}] {msg}\n"
-        
-        self.log_area.config(state=tk.NORMAL)
-        self.log_area.insert(tk.END, line)
-        self.log_area.see(tk.END)
-        self.log_area.config(state=tk.DISABLED)
-        
+
+        def _append():
+            try:
+                self.log_area.config(state=tk.NORMAL)
+                self.log_area.insert(tk.END, line)
+                self.log_area.see(tk.END)
+                self.log_area.config(state=tk.DISABLED)
+            except Exception:
+                pass
+        self._ui(_append)
+
         try:
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line)
@@ -186,10 +204,10 @@ class VPNRotatorApp:
             self.log(f"พบ ExpressVPN CLI ที่: {self.cli}")
             self.fetch_locations()
             self.log("[AUTO] จะเริ่ม rotator อัตโนมัติใน 3 วินาที...")
-            self.root.after(3000, self._auto_start_once)
+            self._ui(lambda: self.root.after(3000, self._auto_start_once))
         else:
             self.log("ไม่พบ expressvpnctl.exe กรุณาตรวจสอบว่าติดตั้ง ExpressVPN v12.69.0+ แล้ว")
-            self.btn_start.config(state=tk.DISABLED)
+            self._ui(lambda: self.btn_start.config(state=tk.DISABLED))
 
     def _auto_start_once(self):
         if not self.is_running and self.locations:
@@ -761,74 +779,150 @@ class VPNRotatorApp:
         self.remove_lan_tailscale_bypass()
         self.log("หยุดการทำงานเรียบร้อย")
         
-        self.btn_start.config(state=tk.NORMAL)
-        self.btn_stop.config(state=tk.DISABLED)
+        self._ui(lambda: self.btn_start.config(state=tk.NORMAL))
+        self._ui(lambda: self.btn_stop.config(state=tk.DISABLED))
 
     def start_rotator(self):
+        if self.is_running:
+            return
         self.interval_var.get() # ตรวจสอบค่าตัวเลข
         self.is_running = True
         self.btn_start.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
 
-        if self.protect_rdp_var.get():
-            # ถ้า VPN เชื่อมต่ออยู่ ให้ disconnect ก่อน เพื่อให้หา gateway จริงได้ถูกต้อง
-            if self.is_connected():
-                self.log("VPN กำลังเชื่อมต่ออยู่ — disconnect ก่อนเพื่อหา gateway จริง")
-                self.run_cli(["disconnect"], timeout=30)
-                time.sleep(2)
-            # ปิด Network Lock ก่อน (ถ้าเปิดไว้จะบล็อก RDP ตอนสลับ)
-            self.disable_network_lock()
-            self.add_rdp_bypass_routes()
+        protect_rdp = self.protect_rdp_var.get()
+        bypass_lan = self.bypass_lan_var.get()
 
-        if self.bypass_lan_var.get():
-            if not self._cached_gw:
-                gw, ifidx = self.get_physical_gateway()
-                self._cached_gw, self._cached_if = gw, ifidx
-            self.add_lan_tailscale_bypass()
+        def _bootstrap_and_run():
+            if protect_rdp:
+                # ถ้า VPN เชื่อมต่ออยู่ ให้ disconnect ก่อน เพื่อให้หา gateway จริงได้ถูกต้อง
+                if self.is_connected():
+                    self.log("VPN กำลังเชื่อมต่ออยู่ — disconnect ก่อนเพื่อหา gateway จริง")
+                    self.run_cli(["disconnect"], timeout=30)
+                    time.sleep(2)
+                # ปิด Network Lock ก่อน (ถ้าเปิดไว้จะบล็อก RDP ตอนสลับ)
+                self.disable_network_lock()
+                self.add_rdp_bypass_routes()
 
-        threading.Thread(target=self.rotation_loop, daemon=True).start()
+            if bypass_lan:
+                if not self._cached_gw:
+                    gw, ifidx = self.get_physical_gateway()
+                    self._cached_gw, self._cached_if = gw, ifidx
+                self.add_lan_tailscale_bypass()
+
+            self.rotation_loop()
+
+        threading.Thread(target=_bootstrap_and_run, daemon=True).start()
 
     def stop_rotator(self):
         self.is_running = False
         self.log("กำลังรอให้รอบปัจจุบันหยุดทำงาน...")
         self.btn_stop.config(state=tk.DISABLED)
 
+
+def _pid_file_path():
+    return os.path.join(tempfile.gettempdir(), "swap_bot.pid")
+
+
+def acquire_single_instance():
+    """ล็อก OS-level Windows Named Mutex กันเปิด swap_bot.py ซ้อนกัน 100%
+    คืน True ถ้าเป็น instance แรก, False ถ้ามีตัวอื่นรันอยู่แล้ว (ให้ปิดตัวใหม่ทันที)"""
+    global _SINGLETON_MUTEX
+    if os.name != "nt":
+        return True
+    try:
+        kernel32 = ctypes.windll.kernel32
+        ERROR_ALREADY_EXISTS = 183
+        for mname in (_MUTEX_NAME, _MUTEX_FALLBACK):
+            kernel32.SetLastError(0)
+            h = kernel32.CreateMutexW(None, False, mname)
+            err = kernel32.GetLastError()
+            if h:
+                if err == ERROR_ALREADY_EXISTS:
+                    try:
+                        kernel32.CloseHandle(h)
+                    except Exception:
+                        pass
+                    print(f"[SINGLETON] ExpressVPN Rotator กำลังรันอยู่แล้ว ({mname}) -> ออกทันทีไม่เปิดซ้อน")
+                    return False
+                _SINGLETON_MUTEX = h
+                break
+        # เขียน PID จริง (หลัง ensure_admin แล้ว) ลง swap_bot.pid ให้ login.py / ranger-gear.py เช็คเจอตรงตัว
+        try:
+            with open(_pid_file_path(), "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"[SINGLETON] mutex failed (non-fatal): {e}")
+    return True
+
+
 def kill_other_instances():
-    """ฆ่า swap_bot.py instance อื่นที่รันค้างอยู่ (ไม่รวมตัวเราเอง)
-    กัน:
-    - user กดเปิดซ้ำ -> ซ้อนกันหลายตัว
-    - login.py / ranger-gear.py launch ซ้ำตอน restart
-    - PyInstaller exe + .py รันพร้อมกัน
-    -> UI หลายตัว + rotate ชนกัน + ฆ่า VPN connection คนอื่น"""
+    """ฆ่า swap_bot.py / swap_bot.exe instance เก่า (รุ่นก่อนมี mutex) ที่รันค้างอยู่
+    ใช้ PowerShell Get-CimInstance (รองรับ Win11 ที่ไม่มี wmic) และ fallback เป็น wmic"""
     try:
         me = os.getpid()
         my_name = os.path.basename(__file__).lower() if __file__ else "swap_bot.py"
-        r = subprocess.run(
-            ["wmic", "process", "where",
-             "name='python.exe' or name='pythonw.exe' or name='swap_bot.exe'",
-             "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
-            capture_output=True, text=True, timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW
-        )
         kills = []
-        current_cmd = ""
-        current_pid = 0
-        for line in (r.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("CommandLine="):
-                current_cmd = line[12:]
-            elif line.startswith("ProcessId="):
-                try:
-                    current_pid = int(line[10:])
-                except ValueError:
+
+        # (1) PowerShell Get-CimInstance — ทำงานได้ทั้ง Win10/Win11/Server
+        ps_ok = False
+        try:
+            ps_cmd = (
+                "Get-CimInstance Win32_Process -Filter "
+                "\"Name='python.exe' OR Name='pythonw.exe' OR Name='swap_bot.exe'\" | "
+                "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
+            )
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if r.returncode == 0:
+                ps_ok = True
+                for line in (r.stdout or "").splitlines():
+                    if "|" not in line:
+                        continue
+                    pid_s, cmd = line.split("|", 1)
+                    try:
+                        pid = int(pid_s.strip())
+                    except ValueError:
+                        continue
+                    if pid and pid != me:
+                        low = cmd.lower()
+                        if ("swap_bot" in low and my_name in low) or "swap_bot.exe" in low:
+                            kills.append((pid, cmd[:80]))
+        except Exception:
+            pass
+
+        # (2) Fallback: wmic (เผื่อเครื่องเก่าที่ PowerShell ช้า/ล้มเหลว)
+        if not ps_ok:
+            r = subprocess.run(
+                ["wmic", "process", "where",
+                 "name='python.exe' or name='pythonw.exe' or name='swap_bot.exe'",
+                 "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+                capture_output=True, text=True, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            current_cmd = ""
+            current_pid = 0
+            for line in (r.stdout or "").splitlines():
+                line = line.strip()
+                if line.startswith("CommandLine="):
+                    current_cmd = line[12:]
+                elif line.startswith("ProcessId="):
+                    try:
+                        current_pid = int(line[10:])
+                    except ValueError:
+                        current_pid = 0
+                    if current_pid and current_pid != me:
+                        low = current_cmd.lower()
+                        if ("swap_bot" in low and my_name in low) or "swap_bot.exe" in low:
+                            kills.append((current_pid, current_cmd[:80]))
+                    current_cmd = ""
                     current_pid = 0
-                # รอ pair ครบแล้วค่อย decide
-                if current_pid and current_pid != me:
-                    low = current_cmd.lower()
-                    if "swap_bot" in low and my_name in low or "swap_bot.exe" in low:
-                        kills.append((current_pid, current_cmd[:80]))
-                current_cmd = ""
-                current_pid = 0
+
         for pid, cmd in kills:
             try:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -845,6 +939,9 @@ def kill_other_instances():
 
 def main():
     ensure_admin()
+    # ล็อก mutex ก่อนสร้างหน้าต่างใดๆ — ถ้ามีตัวอื่นรันอยู่แล้วออกทันทีไม่เปิดซ้อน
+    if not acquire_single_instance():
+        sys.exit(0)
     kill_other_instances()
     root = tk.Tk()
     app = VPNRotatorApp(root)
@@ -852,6 +949,12 @@ def main():
         app.is_running = False
         try:
             app.remove_rdp_bypass_routes()
+        except Exception:
+            pass
+        try:
+            pf = _pid_file_path()
+            if os.path.exists(pf):
+                os.remove(pf)
         except Exception:
             pass
         root.destroy()
