@@ -28,6 +28,9 @@ import contextlib
 import traceback
 import queue
 import concurrent.futures
+
+# เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
+BOT_VERSION = "3.2.1"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -535,7 +538,7 @@ if GUI_AVAILABLE:
             ctk.CTkButton(bottom_bar, text="⚙ Config", width=70, height=22, font=ctk.CTkFont(size=10), fg_color="#555555", command=self.open_config).pack(side="left", padx=3, pady=4)
             ctk.CTkButton(bottom_bar, text="📁 Backup", width=70, height=22, font=ctk.CTkFont(size=10), fg_color="#555555", command=lambda: subprocess.Popen(f'explorer "{backup_folder}"')).pack(side="left", padx=3, pady=4)
             ctk.CTkButton(bottom_bar, text="🦸 Heroes", width=70, height=22, font=ctk.CTkFont(size=10), fg_color="#555555", command=lambda: subprocess.Popen(f'explorer "{heroes_folder}"')).pack(side="left", padx=3, pady=4)
-            ctk.CTkLabel(bottom_bar, text="v3.2.0", font=ctk.CTkFont(size=10), text_color="#888888").pack(side="right", padx=8)
+            ctk.CTkLabel(bottom_bar, text=f"v{BOT_VERSION}", font=ctk.CTkFont(size=10), text_color="#888888").pack(side="right", padx=8)
 
         def connect_missing_devices(self):
             """Scan for missing adb connections and start them dynamically"""
@@ -1884,6 +1887,11 @@ def get_connected_devices():
 
 def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NORMED):
     try:
+        if not os.path.exists(find_img_path):
+            _root, _ext = os.path.splitext(find_img_path)
+            _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+            if os.path.exists(_alt):
+                find_img_path = _alt
         find_img = cv2.imread(find_img_path, cv2.IMREAD_COLOR)
         if find_img is None:
             return []
@@ -2047,7 +2055,7 @@ class RangerGearBot(threading.Thread):
         ranger_folder = os.path.normpath(os.path.join("img", "ranger"))
         if os.path.exists(ranger_folder):
             for f in sorted(os.listdir(ranger_folder)):
-                if f.lower().endswith(".png"):
+                if f.lower().endswith((".png", ".bmp")):
                     self.ranger_files.append(f"ranger/{f}")
         
         self.gear_names = config.get("gearname", {})
@@ -3868,9 +3876,14 @@ class RangerGearBot(threading.Thread):
             full_path = os.path.normpath(full_path)
             
             if not os.path.exists(full_path):
-                print(f"[WARN] Image file not found: {full_path}")
-                cls._template_cache_cls[template_path] = None
-                return None
+                _root, _ext = os.path.splitext(full_path)
+                _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+                if os.path.exists(_alt):
+                    full_path = _alt
+                else:
+                    print(f"[WARN] Image file not found: {full_path}")
+                    cls._template_cache_cls[template_path] = None
+                    return None
                 
             tmpl = cv2.imread(full_path, 0)
             if tmpl is None:
@@ -4711,6 +4724,11 @@ class RangerGearBot(threading.Thread):
     def find_template_ocr(self, img, template_path, threshold=0.7):
         """Find template in image and return position (for OCR regions)"""
         try:
+            if not os.path.exists(template_path):
+                _root, _ext = os.path.splitext(template_path)
+                _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+                if os.path.exists(_alt):
+                    template_path = _alt
             template = cv2.imread(template_path)
             if template is None:
                 return None
@@ -5532,8 +5550,8 @@ class RangerGearBot(threading.Thread):
                     ranger_path = f"img/{ranger_img}"
                     # Use very high similarity 0.95 for strict matching (Original images)
                     if self.exists_in_cache(ranger_path, similarity=0.95):
-                        # Get base filename
-                        file_base = ranger_img.split('/')[-1].replace(".png", "")
+                        # Get base filename (รองรับทั้ง .png และ .bmp)
+                        file_base = os.path.splitext(os.path.basename(ranger_img))[0]
                         found_hero_name = file_base
                             
                         # Get folder name from config or default to found_hero_name
@@ -6491,7 +6509,7 @@ if __name__ == "__main__":
     sys.stdout = DeviceLogTee(sys.stdout)
     sys.stderr = DeviceLogTee(sys.stderr)
 
-    parser = argparse.ArgumentParser(description="Auto Ranger+Gear Script v3.2.0")
+    parser = argparse.ArgumentParser(description=f"Auto Ranger+Gear Script v{BOT_VERSION}")
     parser.add_argument("--device", type=str, help="Specific device ID/address to run (e.g. 127.0.0.1:5557)")
     parser.add_argument("--no-start", action="store_true", help="Don't auto-start bot threads in GUI")
     parser.add_argument("--no-reset-adb", action="store_true", help="Don't kill/start ADB server")
@@ -6509,8 +6527,8 @@ if __name__ == "__main__":
                 ctypes.windll.user32.ShowWindow(hwnd, 2)
         except: pass
 
-    print("=== Auto Ranger+Gear Script v3.2.0 ===")
-    print(f"[VERSION] build 2026-10-12 gacha-v1 | ไฟล์แก้ล่าสุด {time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(os.path.abspath(__file__))))}")
+    print(f"=== Auto Ranger+Gear Script v{BOT_VERSION} ===")
+    print(f"[VERSION] v{BOT_VERSION} | ไฟล์แก้ล่าสุด {time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(os.path.abspath(__file__))))}")
     
     load_config()
     
