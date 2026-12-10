@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.40"
+BOT_VERSION = "5.9.41"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -5307,11 +5307,21 @@ def find_hero_low_images(bot, adb_img, already_found):
 def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
     """Search for gacha slot/banner image with swiping logic from mainLG.py"""
     img_name = os.path.basename(img_path)
-    max_swipes = 5
+    max_swipes = 8
     swipe_count = 0
     while swipe_count <= max_swipes:
         bot.capture_screen()
         adb_img = bot._screen_color
+        # เคลียร์ป๊อปอัพ fixnewgacha/fixgems ถ้าโผล่มาบังรายการตู้ระหว่างกำลังหา
+        if adb_img is not None and (ImgSearchADB(adb_img, 'img/fixnewgacha.png', threshold=0.90)
+                                    or ImgSearchADB(adb_img, 'img/fixgems.png', threshold=0.90)):
+            _ok = ImgSearchADB(adb_img, 'img/fixgems1.png', threshold=0.85)
+            _tx, _ty = _ok[0] if _ok else (476, 394)
+            print(f"[{bot.device_id}] [SLOT] พบ fixnewgacha บังรายการตู้ -> กดปิด ({_tx},{_ty})")
+            bot.tap(_tx, _ty)
+            sleep(1.0)
+            bot.capture_screen()
+            adb_img = bot._screen_color
         gachaslot_pos = ImgSearchADB(adb_img, img_path, threshold=0.8)
         if gachaslot_pos:
             print(f"[{bot.device_id}] พบ {img_name} ที่ {gachaslot_pos[0]}")
@@ -5323,7 +5333,8 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
             except Exception:
                 score = 0.0
             print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count + 1}")
-            bot.swipe(824, 240, 808, 109, 1200)
+            # ลากกลางรายการตู้ด้านขวาจากล่างขึ้นบน (y=415 -> 165) ให้เลื่อนได้ ~2.5 ตู้ต่อครั้ง
+            bot.swipe(755, 415, 755, 165, 650)
             sleep(0.8)
             swipe_count += 1
         else: return None
@@ -8807,24 +8818,24 @@ class RangerGearBot(threading.Thread):
 
         def get_channel_position():
             try:
-                if swap_shopevent_enabled:
-                    ev_slot = 'img/gachaslot-event.png'
-                    if not os.path.exists(ev_slot) and os.path.exists('img/gachaslot-event.bmp'):
-                        ev_slot = 'img/gachaslot-event.bmp'
-                    return search_gachaslot_image(device, ev_slot)
                 channels_img_enabled = config.get('channels_img', 0)
                 if channels_img_enabled == 1:
+                    if swap_shopevent_enabled:
+                        ev_slot = 'img/gachaslot-event.png'
+                        if not os.path.exists(ev_slot) and os.path.exists('img/gachaslot-event.bmp'):
+                            ev_slot = 'img/gachaslot-event.bmp'
+                        return search_gachaslot_image(device, ev_slot)
                     return search_gachaslot_image(device)
                 else:
                     selected_channel = config.get('channel', 'ch2')
                     if 'channels' not in config or selected_channel not in config['channels']: return None
                     channel_pos = config['channels'][selected_channel]
                     if not isinstance(channel_pos, list) or len(channel_pos) != 2: return None
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] ช่อง: {selected_channel}")
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] ช่อง: {selected_channel}" + (" (Event)" if swap_shopevent_enabled else ""))
                     if selected_channel in ['ch4', 'ch5']:
                         for _ in range(2):
-                            device.swipe(852, 316, 855, 116, 2000)
-                            sleep(0.2)
+                            device.swipe(755, 415, 755, 165, 650)
+                            sleep(0.3)
                     return channel_pos
             except Exception as e:
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] Error config: {e}")
@@ -9177,6 +9188,10 @@ class RangerGearBot(threading.Thread):
                                     return "swap_shopevent"
                                 print(f"[{device.device_id}] ไม่พบตู้ Event (gachaslot-event/gachaevent1) -> ข้ามไปสุ่ม swap_shop ปกติทันที")
                                 swap_shopevent_enabled = 0
+                                if config.get('channels_img', 0) == 1:
+                                    for _ in range(3):
+                                        device.swipe(755, 165, 755, 415, 450)
+                                        sleep(0.3)
                                 ch2 = get_channel_position()
                                 if ch2 and len(ch2) == 2:
                                     device.tap(ch2[0], ch2[1])
@@ -9252,6 +9267,10 @@ class RangerGearBot(threading.Thread):
                                 return "swap_shopevent"
                             print(f"[{device.device_id}] ไม่พบตู้ Event (gachaslot-event/gachaevent1) -> ข้ามไปสุ่ม swap_shop ปกติทันที")
                             swap_shopevent_enabled = 0
+                            if config.get('channels_img', 0) == 1:
+                                for _ in range(3):
+                                    device.swipe(755, 165, 755, 415, 450)
+                                    sleep(0.3)
                             ch2 = get_channel_position()
                             if ch2 and len(ch2) == 2:
                                 device.tap(ch2[0], ch2[1])
