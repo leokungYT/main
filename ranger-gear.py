@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.1"
+BOT_VERSION = "3.2.2"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1885,19 +1885,105 @@ def get_connected_devices():
         return []
 
 
+_RG_IMG_COLOR_CACHE = {}       # path -> (mtime, checked_at, bgr, h, w, gray_half)
+_RG_IMG_COLOR_LOCK = threading.Lock()
+_RG_SCR_HALF_TLS = threading.local()
+
+def _rg_get_color_template(find_img_path):
+    """โหลดและแคชรูป template สี + รูปย่อ 0.5x ขาวดำใน RAM (รองรับสลับ .png/.bmp อัตโนมัติ)"""
+    now = time.time()
+    ent = _RG_IMG_COLOR_CACHE.get(find_img_path)
+    if ent is not None and (now - ent[1]) < 5.0:
+        return ent
+    real_path = find_img_path
+    if not os.path.exists(real_path):
+        _root, _ext = os.path.splitext(real_path)
+        _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+        if os.path.exists(_alt):
+            real_path = _alt
+        else:
+            return None
+    try:
+        mtime = os.path.getmtime(real_path)
+    except OSError:
+        return None
+    if ent is not None and ent[0] == mtime:
+        new_ent = (mtime, now, ent[2], ent[3], ent[4], ent[5])
+        _RG_IMG_COLOR_CACHE[find_img_path] = new_ent
+        return new_ent
+    with _RG_IMG_COLOR_LOCK:
+        find_img = cv2.imread(real_path, cv2.IMREAD_COLOR)
+        if find_img is None:
+            return None
+        th, tw = find_img.shape[:2]
+        t_gh = None
+        if th >= 28 and tw >= 28:
+            _g = cv2.cvtColor(find_img, cv2.COLOR_BGR2GRAY)
+            _gh = cv2.resize(_g, (tw // 2, th // 2), interpolation=cv2.INTER_AREA)
+            _inner = _gh[1:-1, 1:-1]  # ตัดขอบ 1px กันพิกเซลพื้นหลังปนเวลาอยู่พิกัดคี่
+            if _inner.shape[0] >= 10 and _inner.shape[1] >= 10 and float(_inner.std()) >= 12.0:
+                t_gh = _inner
+        new_ent = (mtime, now, find_img, th, tw, t_gh)
+        _RG_IMG_COLOR_CACHE[find_img_path] = new_ent
+        return new_ent
+
+
 def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NORMED):
     try:
-        if not os.path.exists(find_img_path):
-            _root, _ext = os.path.splitext(find_img_path)
-            _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
-            if os.path.exists(_alt):
-                find_img_path = _alt
-        find_img = cv2.imread(find_img_path, cv2.IMREAD_COLOR)
-        if find_img is None:
+        if adb_img is None:
             return []
-        
-        needle_w = find_img.shape[1]
-        needle_h = find_img.shape[0]
+        ent = _rg_get_color_template(find_img_path)
+        if ent is None:
+            return []
+        _, _, find_img, needle_h, needle_w, t_gh = ent
+        sh, sw = adb_img.shape[:2]
+        if sh < needle_h or sw < needle_w:
+            return []
+
+        if (t_gh is not None and method == cv2.TM_CCOEFF_NORMED
+                and sh >= 240 and sw >= 320 and threshold >= 0.70 and len(adb_img.shape) == 3):
+            sig = adb_img[::13, ::13, 0].tobytes()
+            if adb_img is getattr(_RG_SCR_HALF_TLS, "src", None) and getattr(_RG_SCR_HALF_TLS, "sig", None) == sig:
+                s_gh = _RG_SCR_HALF_TLS.img
+            else:
+                s_gh = cv2.resize(cv2.cvtColor(adb_img, cv2.COLOR_BGR2GRAY),
+                                  (sw // 2, sh // 2), interpolation=cv2.INTER_AREA)
+                _RG_SCR_HALF_TLS.src = adb_img
+                _RG_SCR_HALF_TLS.sig = sig
+                _RG_SCR_HALF_TLS.img = s_gh
+            coarse_thr = max(0.45, threshold - 0.30)
+            cres = cv2.matchTemplate(s_gh, t_gh, cv2.TM_CCOEFF_NORMED)
+            if float(cres.max()) < coarse_thr:
+                return []
+            ch, cw = t_gh.shape[:2]
+            scored = []
+            used = []
+            for _ in range(15):
+                idx = int(np.argmax(cres))
+                cy, cx = divmod(idx, cres.shape[1])
+                if float(cres[cy, cx]) < coarse_thr:
+                    break
+                cres[max(0, cy - ch // 2):cy + ch // 2 + 1,
+                     max(0, cx - cw // 2):cx + cw // 2 + 1] = -2.0
+                rx0 = max(0, cx * 2 - 8)
+                ry0 = max(0, cy * 2 - 8)
+                rx1 = min(sw, cx * 2 + needle_w + 6)
+                ry1 = min(sh, cy * 2 + needle_h + 6)
+                if (rx1 - rx0) < needle_w or (ry1 - ry0) < needle_h:
+                    continue
+                rres = cv2.matchTemplate(adb_img[ry0:ry1, rx0:rx1], find_img, method)
+                _, mv, _, ml = cv2.minMaxLoc(rres)
+                if mv >= threshold:
+                    fx = int(rx0 + ml[0] + needle_w // 2)
+                    fy = int(ry0 + ml[1] + needle_h // 2)
+                    if all(abs(fx - ux) >= needle_w // 2 or abs(fy - uy) >= needle_h // 2 for ux, uy in used):
+                        used.append((fx, fy))
+                        scored.append((float(mv), fx, fy))
+                        if len(scored) >= 10:
+                            break
+            scored.sort(key=lambda z: -z[0])
+            return [(x, y) for _, x, y in scored]
+
         result = cv2.matchTemplate(adb_img, find_img, method)
         locations = np.where(result >= threshold)
         locations = list(zip(*locations[::-1]))
@@ -2219,18 +2305,36 @@ class RangerGearBot(threading.Thread):
     # ป๊อปอัพที่ 'รูปตรวจจับ' กับ 'ปุ่มที่ต้องกด' เป็นคนละรูป: เจอตัวซ้าย -> หาแล้วกดตัวขวา
     NET_DETECT_THEN_TAP = (("img/fixnetv2.png", "img/fixnetv2ok.png"),)
 
+    @classmethod
+    def _get_scaled_template(cls, path, sc):
+        """แคช template ที่ย่อ/ขยายตาม scale ไว้ใน RAM ไม่ต้อง cv2.resize ใหม่ทุกรอบ"""
+        if sc == 1.0:
+            return cls._get_template(path)
+        cache = getattr(cls, "_scaled_tmpl_cache_cls", None)
+        if cache is None:
+            cache = {}
+            cls._scaled_tmpl_cache_cls = cache
+        key = (path, sc)
+        if key not in cache:
+            tmpl0 = cls._get_template(path)
+            if tmpl0 is None:
+                cache[key] = None
+            else:
+                cache[key] = cv2.resize(
+                    tmpl0, None, fx=sc, fy=sc,
+                    interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_CUBIC,
+                )
+        return cache[key]
+
     def _best_match(self, screen, path, similarity, scales):
         """คืน (score, cx, cy, scale) ที่ดีที่สุดของรูปบนจอ หรือ None ถ้าต่ำกว่า similarity"""
-        tmpl0 = self._get_template(path)
-        if tmpl0 is None:
+        if self._get_template(path) is None:
             return None
         best = None
         for sc in scales:
-            if sc == 1.0:
-                tmpl = tmpl0
-            else:
-                tmpl = cv2.resize(tmpl0, None, fx=sc, fy=sc,
-                                  interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_CUBIC)
+            tmpl = self._get_scaled_template(path, sc)
+            if tmpl is None:
+                continue
             th, tw = tmpl.shape[:2]
             if screen.shape[0] < th or screen.shape[1] < tw:
                 continue
@@ -2307,16 +2411,13 @@ class RangerGearBot(threading.Thread):
 
     def _best_match_any(self, screen, path, scales):
         """เหมือน _best_match แต่คืนตัวที่ดีที่สุดเสมอไม่มีเกณฑ์: (score, cx, cy, scale, tw, th) หรือ None"""
-        tmpl0 = self._get_template(path)
-        if tmpl0 is None:
+        if self._get_template(path) is None:
             return None
         best = None
         for sc in scales:
-            if sc == 1.0:
-                tmpl = tmpl0
-            else:
-                tmpl = cv2.resize(tmpl0, None, fx=sc, fy=sc,
-                                  interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_CUBIC)
+            tmpl = self._get_scaled_template(path, sc)
+            if tmpl is None:
+                continue
             th, tw = tmpl.shape[:2]
             if screen.shape[0] < th or screen.shape[1] < tw:
                 continue
@@ -2456,6 +2557,17 @@ class RangerGearBot(threading.Thread):
                         self._in_net_check = False
                 mon_screen = self._screen
                 if mon_screen is not None:
+                    frame_key = (getattr(self, "_screen_gen", 0), getattr(self, "_screen_ts", 0))
+                    self._mon_round = getattr(self, "_mon_round", 0) + 1
+                    full_every = max(1, int(config.get("net_full_scan_every", 10) or 10))
+                    do_full = (self._mon_round == 1) or (self._mon_round % full_every == 0)
+                    if (frame_key == getattr(self, "_mon_last_frame", None)
+                            and not do_full
+                            and getattr(self, "_netpopup_count", 0) == 0
+                            and getattr(self, "_fixnetv3_count", 0) == 0):
+                        time.sleep(3)
+                        continue
+
                     # fixnet1/fixnet/fixplay (NET_POPUPS): กดปิดจากตรงนี้ด้วย เพราะลูปรอส่วนใหญ่ไม่ได้
                     # เรียก check_floating_popups() เอง
                     # ถือ _in_net_check ไว้ระหว่างทำ - thread หลักกำลังเคลียร์อยู่ก็ข้ามรอบนี้
@@ -2465,11 +2577,10 @@ class RangerGearBot(threading.Thread):
                     if not skipped:
                         self._in_net_check = True
                         try:
-                            # ยังไม่เคยเจอ = กวาดทุกสเกลทุกรอบ / รู้สเกลของเครื่องแล้ว = เช็คสเกลนั้น
-                            # และกวาดทุกสเกลซ้ำทุกรอบที่ 5 (~15 วิ) เผื่อเกมเปลี่ยนขนาด UI
-                            self._mon_round = getattr(self, "_mon_round", 0) + 1
+                            # รอบปกติเช็คสเกลเดียว (สเกลที่จำไว้ หรือ 1.0) ประหยัด CPU ~15 เท่า
+                            # กวาดทุกสเกลเฉพาะรอบแรกและทุก ๆ net_full_scan_every รอบ (~30 วิ) เผื่อเกมเปลี่ยนขนาด UI
                             learned = getattr(self, "_net_scale", None)
-                            sweep = self.NET_SCALES if (learned is None or self._mon_round % 5 == 0) else (learned,)
+                            sweep = self.NET_SCALES if do_full else (learned or 1.0,)
                             hit = self._dismiss_net_popup(mon_screen, scales=sweep)
                             if hit:
                                 self._clear_net_popup_loop(hit)   # กดซ้ำจนหาย (แล้วรอกดปุ่มต่อท้ายถ้ามี)
@@ -2505,6 +2616,8 @@ class RangerGearBot(threading.Thread):
                         else:
                             if self._fixnetv3_count > 0:
                                 self._fixnetv3_count = 0
+                    if not skipped:
+                        self._mon_last_frame = frame_key
                 
             except Exception:
                 pass
