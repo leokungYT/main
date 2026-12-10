@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.42"
+BOT_VERSION = "5.9.43"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -5211,14 +5211,54 @@ def find_hero_low_images(bot, adb_img, already_found):
             pass
     return found
 
-def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
-    """Search for gacha slot/banner image with swiping logic from mainLG.py"""
+def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False):
+    """Search for gacha slot/banner image with swiping logic from mainLG.py.
+    หาก until_found=True (เช่น gachaslot-event.bmp) จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ
+    พร้อมกดเคลียร์ป๊อปอัพ fixgems/fixnewgacha อัตโนมัติทุกครั้งที่เจอ"""
     img_name = os.path.basename(img_path)
     max_swipes = 5
     swipe_count = 0
-    while swipe_count <= max_swipes:
+    direction = "down"  # down = เลื่อนลง (824,240 -> 808,109), up = เลื่อนกลับขึ้นบน
+
+    def _clear_fixgems_popup(adb_img):
+        if adb_img is None:
+            return False
+        if not (ImgSearchADB(adb_img, 'img/fixnewgacha.png', threshold=0.8)
+                or ImgSearchADB(adb_img, 'img/fixgems.png', threshold=0.8)):
+            return False
+        for _try in range(5):
+            _ok = ImgSearchADB(bot._screen_color, 'img/fixgems1.png', threshold=0.8)
+            if _ok and len(_ok) > 0:
+                _tx, _ty = _ok[0][0], _ok[0][1]
+                print(f"[{bot.device_id}] fixgems ({img_name}) - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
+            else:
+                _tx, _ty = 476, 394
+                print(f"[{bot.device_id}] fixgems ({img_name}) - fallback tap ({_tx},{_ty}) [try {_try+1}/5]")
+            bot.tap(_tx, _ty)
+            sleep(1)
+            bot.capture_screen()
+            if not (ImgSearchADB(bot._screen_color, 'img/fixnewgacha.png', threshold=0.8)
+                    or ImgSearchADB(bot._screen_color, 'img/fixgems.png', threshold=0.8)):
+                print(f"[{bot.device_id}] fixgems ({img_name}) - หายแล้วหลังกด {_try+1} ครั้ง")
+                break
+        return True
+
+    while getattr(bot, "_running", True):
+        if not until_found and swipe_count > max_swipes:
+            return None
         bot.capture_screen()
         adb_img = bot._screen_color
+        # เคลียร์ป๊อปอัพ fixgems/fixnewgacha ทันทีถ้าเจอ (ไม่นับเป็นการเลื่อน)
+        if _clear_fixgems_popup(adb_img):
+            continue
+        # ถ้ายังอยู่หน้า Lobby (gacha.png ยังอยู่) ให้กดเข้า gacha ซ้ำก่อนหา slot
+        if until_found:
+            _g_pos = ImgSearchADB(adb_img, 'img/gacha.png', threshold=0.9)
+            if _g_pos:
+                print(f"[{bot.device_id}] ยังอยู่หน้า Lobby (พบ gacha.png) ระหว่างหา {img_name} -> กด gacha.png ซ้ำที่ {_g_pos[0]}")
+                bot.tap(_g_pos[0][0], _g_pos[0][1])
+                sleep(2)
+                continue
         gachaslot_pos = ImgSearchADB(adb_img, img_path)
         if gachaslot_pos:
             print(f"[{bot.device_id}] พบ {img_name} ที่ {gachaslot_pos[0]}")
@@ -5228,17 +5268,29 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png'):
         if gachaslot_pos:
             print(f"[{bot.device_id}] พบ {img_name} (threshold 0.8) ที่ {gachaslot_pos[0]}")
             return gachaslot_pos[0]
-        if swipe_count < max_swipes:
+        if until_found or swipe_count < max_swipes:
             try:
                 _t = cv2.imread(img_path, cv2.IMREAD_COLOR)
                 score = float(np.max(cv2.matchTemplate(adb_img, _t, cv2.TM_CCOEFF_NORMED))) if _t is not None else 0.0
             except Exception:
                 score = 0.0
-            print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count + 1}")
-            bot.adb_shell("input swipe 824 240 808 109 5000")
-            sleep(1)
             swipe_count += 1
-        else: return None
+            if until_found:
+                dir_th = "ลง" if direction == "down" else "ขึ้น"
+                print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count} (ไม่มี timeout)")
+                if direction == "down":
+                    bot.adb_shell("input swipe 824 240 808 109 5000")
+                else:
+                    bot.adb_shell("input swipe 808 109 824 240 5000")
+                sleep(1)
+                if swipe_count % max_swipes == 0:
+                    direction = "up" if direction == "down" else "down"
+            else:
+                print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
+                bot.adb_shell("input swipe 824 240 808 109 5000")
+                sleep(1)
+        else:
+            return None
     return None
 
 def get_next_backup_id():
@@ -8729,7 +8781,7 @@ class RangerGearBot(threading.Thread):
                     ev_slot = 'img/gachaslot-event.png'
                     if not os.path.exists(ev_slot) and os.path.exists('img/gachaslot-event.bmp'):
                         ev_slot = 'img/gachaslot-event.bmp'
-                    return search_gachaslot_image(device, ev_slot)
+                    return search_gachaslot_image(device, ev_slot, until_found=True)
                 channels_img_enabled = config.get('channels_img', 0)
                 if channels_img_enabled == 1:
                     return search_gachaslot_image(device)
@@ -9082,6 +9134,26 @@ class RangerGearBot(threading.Thread):
                         while True:
                             try:
                                 device.capture_screen()
+                                # เช็คป๊อปอัพ fixgems / fixnewgacha ทันทีหลังกด gacha.png (ไม่ต้องรอ waitgacha.png ก่อน)
+                                _bn = find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')
+                                if _bn:
+                                    for _try in range(5):
+                                        _ok = find_cond('img/fixgems1.png')
+                                        if _ok and len(_ok) >= 2:
+                                            _tx, _ty = _ok[0], _ok[1]
+                                            print(f"[{device.device_id}] fixnewgacha/fixgems - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
+                                        else:
+                                            _tx, _ty = 476, 394
+                                            print(f"[{device.device_id}] fixnewgacha/fixgems - fallback tap ({_tx},{_ty}) [try {_try+1}/5]")
+                                        device.tap(_tx, _ty)
+                                        sleep(1)
+                                        device.capture_screen()
+                                        if not (find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')):
+                                            print(f"[{device.device_id}] fixnewgacha/fixgems - หายแล้วหลังกด {_try+1} ครั้ง")
+                                            break
+                                    checked_waitgacha = True
+                                    if check_gachaout_after_click(): return "random-Fail"
+                                    break
                                 if not found_waitgacha:
                                     if find_btn2('img/waitgacha.png'):
                                         found_waitgacha = True
@@ -9090,28 +9162,7 @@ class RangerGearBot(threading.Thread):
                                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] รอ waitgacha เกิน 60 วิ - ไปต่อขั้นเลือกช่อง")
                                         checked_waitgacha = True
                                         break
-                                if found_waitgacha:
-                                    # fixnewgacha popup: หา fixgems1 (ปุ่ม OK) ก่อน - ไม่เจอค่อย fallback (476,394)
-                                    # วนกดสูงสุด 5 รอบเผื่อป๊อปอัพซ้อน (จับ fixgems.png ด้วย ถ้าภาพนั้นตรงกว่า)
-                                    _bn = find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')
-                                    if _bn:
-                                        for _try in range(5):
-                                            _ok = find_cond('img/fixgems1.png')
-                                            if _ok and len(_ok) >= 2:
-                                                _tx, _ty = _ok[0], _ok[1]
-                                                print(f"[{device.device_id}] fixnewgacha - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
-                                            else:
-                                                _tx, _ty = 476, 394
-                                                print(f"[{device.device_id}] fixnewgacha - fallback tap ({_tx},{_ty}) [try {_try+1}/5]")
-                                            device.tap(_tx, _ty)
-                                            sleep(1)
-                                            device.capture_screen()
-                                            if not (find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')):
-                                                print(f"[{device.device_id}] fixnewgacha - หายแล้วหลังกด {_try+1} ครั้ง")
-                                                break
-                                        checked_waitgacha = True
-                                        if check_gachaout_after_click(): return "random-Fail"
-                                        break
+                                else:
                                     if time.time() - start_time > 10:
                                         checked_waitgacha = True
                                         break
@@ -9126,8 +9177,7 @@ class RangerGearBot(threading.Thread):
                                 _real_sleep(0.8)
                                 return "swap_shopevent"
                         elif swap_shopevent_enabled:
-                            print(f"[{device.device_id}] ไม่พบ gachaslot-event หลังเลื่อนครบ - เข้า swap_shopevent ต่อ")
-                            return "swap_shopevent"
+                            return "stopped"
                         continue
                 if not checked_waitgacha:
                     if find_btn2('img/waitgacha.png'):
