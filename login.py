@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.37"
+BOT_VERSION = "5.9.38"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1677,13 +1677,52 @@ class SimpleUIStats:
         with self.lock:
             return dict(self.hero_found_list)
 
+def _parse_hero_mapping_entry(val, fallback=""):
+    """แปลงค่าใน HERO_MAPPING -> (display_name, enabled)
+    รองรับทั้งแบบใหม่ {"name": "DekuU+", "enabled": 1}, แบบ list ["DekuU+", 1],
+    และแบบเดิม "DekuU+" (ถือว่า enabled=True; ค่าว่าง/0 = ปิด)"""
+    if isinstance(val, dict):
+        disp = str(val.get("name") or fallback or "").strip()
+        en = bool(int(val.get("enabled", 1)))
+        return disp or str(fallback or ""), en
+    if isinstance(val, (list, tuple)) and len(val) >= 2:
+        disp = str(val[0] or fallback or "").strip()
+        try:
+            en = bool(int(val[1]))
+        except Exception:
+            en = bool(val[1])
+        return disp or str(fallback or ""), en
+    if isinstance(val, (int, bool)):
+        return str(fallback or ""), bool(val)
+    if isinstance(val, str):
+        s = val.strip()
+        return s or str(fallback or ""), bool(s)
+    return str(fallback or ""), True
+
+
+def _is_hero_enabled(name):
+    """เช็คว่าฮีโร่ตัวนี้เปิดการค้นหาใน HERO_MAPPING ไหม (1=เปิด, 0=ปิด; ไม่ได้กำหนดถือว่าเปิด)"""
+    n = str(name or "")
+    key = os.path.splitext(os.path.basename(n))[0].replace("heroo", "gachahero")
+    m = config.get("HERO_MAPPING") or {}
+    if key in m:
+        return _parse_hero_mapping_entry(m[key], key)[1]
+    if n in m:
+        return _parse_hero_mapping_entry(m[n], n)[1]
+    return True
+
+
 def _hero_display_name(name):
     """ชื่อรูปฮีโร่ -> ชื่อตัวละครตาม HERO_MAPPING (gachahero1.png / heroo1.png / gachahero1 -> Lelouch+)
     เดิมถ้าใน config ไม่มี HERO_MAPPING (เคยหายตอน config ถูกบันทึกทับ) จะโชว์/ตั้งชื่อไฟล์เป็น gachahero1.png"""
     n = str(name or "")
     key = os.path.splitext(os.path.basename(n))[0].replace("heroo", "gachahero")
     m = config.get("HERO_MAPPING") or {}
-    return m.get(key) or m.get(n) or key or n
+    if key in m:
+        return _parse_hero_mapping_entry(m[key], key)[0]
+    if n in m:
+        return _parse_hero_mapping_entry(m[n], n)[0]
+    return key or n
 
 ui_stats = SimpleUIStats()
 GUI_INSTANCE = None
@@ -2215,14 +2254,17 @@ if GUI_AVAILABLE:
             scroll = ctk.CTkScrollableFrame(tab, width=480, height=300)
             scroll.pack(fill="both", expand=True, padx=10)
             
-            for img, name in hero_mapping.items():
+            for img, raw_val in hero_mapping.items():
+                disp_name, is_en = _parse_hero_mapping_entry(raw_val, img)
                 frame = ctk.CTkFrame(scroll, fg_color="transparent")
                 frame.pack(fill="x", pady=2)
-                ctk.CTkLabel(frame, text=f"{img}.png:", width=130, anchor="e").pack(side="left")
-                entry = ctk.CTkEntry(frame, width=200)
-                entry.insert(0, name)
+                ctk.CTkLabel(frame, text=f"{img}.png:", width=110, anchor="e").pack(side="left")
+                entry = ctk.CTkEntry(frame, width=180)
+                entry.insert(0, disp_name)
                 entry.pack(side="left", padx=5)
-                self.hero_entries[img] = entry
+                en_var = ctk.BooleanVar(value=is_en)
+                ctk.CTkSwitch(frame, text="ค้นหา", width=70, variable=en_var).pack(side="left", padx=5)
+                self.hero_entries[img] = (entry, en_var)
 
             # ---- Hero_low: ตัวรอง เจอแล้วไม่จบงาน แค่เอาชื่อไปต่อหน้าชื่อไฟล์ ----
             ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", pady=10)
@@ -2230,11 +2272,11 @@ if GUI_AVAILABLE:
                          font=ctk.CTkFont(size=13, weight="bold")).pack(pady=(5, 2), anchor="w")
             ctk.CTkLabel(
                 scroll,
-                text="หาตัวรองเสมอถ้าตั้งรูปไว้ สวิตช์ข้างล่างคุมแค่ว่า 'เจอแล้วทำอะไรต่อ'\n"
+                text="ตั้งชื่อรูปและชื่อที่จะใส่ในชื่อไฟล์ (วางรูปที่ img/ranger-gacha/)\n"
                      "  เปิด  = จดชื่อไว้แล้วสุ่มต่อ เจอตัวหลักทีหลัง -> ตัวรอง+ตัวหลัก\n"
                      "          สุ่มจนจบไม่เจอตัวหลัก -> เก็บเข้า backup-id ด้วยชื่อตัวรอง\n"
                      "  ปิด   = เจอแล้วจบเลย ส่งไฟล์ออกทันที ไม่สุ่มต่อ\n"
-                     "ไม่อยากให้หาเลย -> ลบชื่อในช่องข้างล่างให้ว่าง",
+                     "ไม่อยากให้หาตัวไหน -> ปิดสวิตช์ หรือลบชื่อให้ว่าง",
                 font=ctk.CTkFont(size=10), text_color="gray", justify="left").pack(anchor="w", padx=5)
 
             low_cfg = self.cfg.get("Hero_low", {}) or {}
@@ -2243,25 +2285,39 @@ if GUI_AVAILABLE:
                           variable=self.hero_low_enabled).pack(pady=5, padx=5, anchor="w")
 
             self.hero_low_entries = {}
-            for key in sorted(k for k in low_cfg.keys() if k != "enabled") or ["low1", "low2"]:
+            low_keys = sorted(k for k in low_cfg.keys() if k not in ("enabled", "search"))
+            if not low_keys:
+                low_keys = ["low1", "low2"]
+            # เพิ่มไฟล์ low*.bmp / low*.png ที่มีจริงใน img/ranger-gacha/ ด้วยถ้ายังไม่อยู่ใน list
+            if os.path.isdir("img/ranger-gacha"):
+                for _fn in sorted(os.listdir("img/ranger-gacha")):
+                    if _fn.lower().startswith("low") and _fn.lower().endswith((".bmp", ".png")):
+                        _stem = os.path.splitext(_fn)[0]
+                        if _stem not in low_keys:
+                            low_keys.append(_stem)
+            for key in low_keys:
                 item = low_cfg.get(key)
                 if isinstance(item, dict):
-                    img_v, name_v = item.get("img", f"{key}.bmp"), item.get("name", "")
+                    img_v = item.get("img", f"{key}.bmp")
+                    name_v = item.get("name", "")
+                    low_en = bool(int(item.get("enabled", 1)))
                 elif isinstance(item, str):
-                    img_v, name_v = f"{key}.bmp", item
+                    img_v, name_v, low_en = f"{key}.bmp", item, True
                 else:
-                    img_v, name_v = f"{key}.bmp", ""
+                    img_v, name_v, low_en = f"{key}.bmp", "", True
                 frame = ctk.CTkFrame(scroll, fg_color="transparent")
                 frame.pack(fill="x", pady=2)
                 ctk.CTkLabel(frame, text=f"{key}:", width=50, anchor="e").pack(side="left")
-                e_img = ctk.CTkEntry(frame, width=120, placeholder_text="low1.bmp")
+                e_img = ctk.CTkEntry(frame, width=110, placeholder_text="low1.bmp")
                 e_img.insert(0, img_v)
                 e_img.pack(side="left", padx=3)
-                ctk.CTkLabel(frame, text="→", width=20).pack(side="left")
-                e_name = ctk.CTkEntry(frame, width=150, placeholder_text="kikoru+")
+                ctk.CTkLabel(frame, text="→", width=18).pack(side="left")
+                e_name = ctk.CTkEntry(frame, width=130, placeholder_text="kikoru+")
                 e_name.insert(0, name_v)
                 e_name.pack(side="left", padx=3)
-                self.hero_low_entries[key] = (e_img, e_name)
+                en_var = ctk.BooleanVar(value=low_en)
+                ctk.CTkSwitch(frame, text="", width=45, variable=en_var).pack(side="left", padx=3)
+                self.hero_low_entries[key] = (e_img, e_name, en_var)
 
         def setup_gear_tab(self):
             tab = self.tabview.tab("⚙️ Gears")
@@ -2308,21 +2364,26 @@ if GUI_AVAILABLE:
         def save_all(self):
             try:
                 hero_mapping = {}
-                for img, entry in self.hero_entries.items():
-                    hero_mapping[img] = entry.get()
+                for img, (entry, en_var) in self.hero_entries.items():
+                    hero_mapping[img] = {
+                        "name": entry.get().strip(),
+                        "enabled": 1 if en_var.get() else 0
+                    }
                 self.cfg["HERO_MAPPING"] = hero_mapping
 
-                # Hero_low - เก็บเฉพาะแถวที่กรอกครบทั้งชื่อรูปและชื่อที่จะใส่ไฟล์
-                # "search" เป็นของหน้าต่าง Config ต้องคงค่าเดิมไว้ ไม่งั้นบันทึกที่นี่
-                # แล้วสวิตช์ "หาตัวรอง" จะถูกรีเซ็ต
+                # Hero_low - เก็บทุกแถวที่มีชื่อรูปไว้ (ชื่อว่างหรือปิด enabled=0 จะไม่ถูกค้นหา แต่ยังโชว์ให้แก้ชื่อได้)
                 prev_low = self.cfg.get("Hero_low")
                 prev_search = prev_low.get("search", 1) if isinstance(prev_low, dict) else 1
                 hero_low = {"search": prev_search,
                             "enabled": 1 if self.hero_low_enabled.get() else 0}
-                for key, (e_img, e_name) in self.hero_low_entries.items():
+                for key, (e_img, e_name, en_var) in self.hero_low_entries.items():
                     img_v, name_v = e_img.get().strip(), e_name.get().strip()
-                    if img_v and name_v:
-                        hero_low[key] = {"img": img_v, "name": name_v}
+                    if img_v:
+                        hero_low[key] = {
+                            "img": img_v,
+                            "name": name_v,
+                            "enabled": 1 if en_var.get() else 0
+                        }
                 self.cfg["Hero_low"] = hero_low
 
                 gear_mapping = {}
@@ -4988,11 +5049,14 @@ def load_hero_mapping():
         
         converted_mapping = {}
         for key, value in hero_mapping.items():
-            if key == 'gachahero1': converted_mapping['heroo1.png'] = value
-            elif key == 'gachahero2': converted_mapping['heroo2.png'] = value
-            elif key == 'gachahero3': converted_mapping['heroo3.png'] = value
-            elif key == 'gachahero4': converted_mapping['heroo4.png'] = value
-            else: converted_mapping[key] = value # Preserve others
+            disp, en = _parse_hero_mapping_entry(value, key)
+            if not en:
+                continue
+            if key == 'gachahero1': converted_mapping['heroo1.png'] = disp
+            elif key == 'gachahero2': converted_mapping['heroo2.png'] = disp
+            elif key == 'gachahero3': converted_mapping['heroo3.png'] = disp
+            elif key == 'gachahero4': converted_mapping['heroo4.png'] = disp
+            else: converted_mapping[key] = disp # Preserve others
         
         return converted_mapping
     except:
@@ -5002,6 +5066,8 @@ def check_hero_images(bot, adb_img):
     try:
         hero_images = ['heroo1.png', 'heroo2.png', 'heroo3.png', 'heroo4.png']
         for hero_img in hero_images:
+            if not _is_hero_enabled(hero_img):
+                continue
             hero_pos = ImgSearchADB(adb_img, f'img/ranger/{hero_img}')
             if hero_pos:
                 print(f"[{bot.device_id}] พบ {hero_img}")
@@ -5061,7 +5127,7 @@ def hero_low_keeps_rolling():
     เจอแล้วจะเอายังไงต่อ:
         1 = จดชื่อไว้แล้วสุ่มต่อ เผื่อได้ตัวหลักทีหลัง
         0 = เจอแล้วจบเลย ส่งไฟล์ออกทันที ไม่สุ่มต่อ
-    ถ้าไม่อยากให้หาเลย ให้ลบรายการ low ออก หรือเคลียร์ช่องชื่อใน GUI
+    ถ้าไม่อยากให้หาเลย ให้ตั้ง search=0 หรือปิด enabled=0 รายตัว หรือลบชื่อให้ว่าง
     """
     try:
         return bool((config.get("Hero_low", {}) or {}).get("enabled", 0))
@@ -5076,11 +5142,11 @@ def load_hero_low():
         "Hero_low": {
             "search": 1,     <- หาตัวรองไหม (0 = ไม่หาเลย ไม่เสียเวลา match)
             "enabled": 1,    <- เจอแล้วทำอะไร (1 = สุ่มต่อ, 0 = จบเลย)
-            "low1": {"img": "low1.bmp", "name": "kikoru+"},
-            "low2": {"img": "low2.bmp", "name": "kikoruU+"}
+            "low1": {"img": "low1.bmp", "name": "kikoru+", "enabled": 1},
+            "low2": {"img": "low2.bmp", "name": "kikoruU+", "enabled": 1}
         }
     ไม่มี "search" ถือว่าเปิด (config เก่าจะได้ทำงานเหมือนเดิม)
-    ปิด search / ไม่มี key / ไม่ได้ตั้งรูปกับชื่อ = คืน list ว่าง = ไม่ต้องหาอะไรเพิ่ม
+    ปิด search / ปิด enabled รายตัว / ไม่มีชื่อ = ไม่ต้องหาตัวนั้น
     """
     try:
         cfg = config.get("Hero_low", {}) or {}
@@ -5088,13 +5154,16 @@ def load_hero_low():
             return []
         entries = []
         # เรียงตามชื่อ key (low1, low2, ...) ให้ลำดับคงที่ทุกรอบ
-        for key in sorted(k for k in cfg.keys() if k != "enabled"):
+        for key in sorted(k for k in cfg.keys() if k not in ("enabled", "search")):
             item = cfg.get(key)
             if isinstance(item, dict):
-                img, name = item.get("img"), item.get("name")
+                if not bool(int(item.get("enabled", 1))):
+                    continue
+                img = str(item.get("img") or f"{key}.bmp").strip()
+                name = str(item.get("name") or "").strip()
             elif isinstance(item, str):
                 # เขียนสั้น ๆ แบบ "low1": "kikoru+" ก็ได้ ชื่อรูปเดาจาก key
-                img, name = f"{key}.bmp", item
+                img, name = f"{key}.bmp", item.strip()
             else:
                 continue
             if img and name:
@@ -5103,6 +5172,21 @@ def load_hero_low():
     except Exception as e:
         print(f"[WARN] อ่าน Hero_low ไม่ได้: {e}")
         return []
+
+
+def _resolve_hero_low_path(img_name):
+    """หาไฟล์รูปตัวรองจาก img/ranger-gacha/ ก่อน แล้วค่อย img/ (รองรับทั้ง .bmp และ .png)"""
+    if os.path.isfile(img_name):
+        return img_name
+    base, ext = os.path.splitext(img_name)
+    alt_ext = ".png" if ext.lower() == ".bmp" else ".bmp"
+    candidates = [img_name, base + alt_ext] if ext else [f"{img_name}.bmp", f"{img_name}.png"]
+    for folder in ("img/ranger-gacha", "img"):
+        for cand in candidates:
+            p = f"{folder}/{cand}"
+            if os.path.exists(p):
+                return p
+    return None
 
 
 def find_hero_low_images(bot, adb_img, already_found):
@@ -5114,20 +5198,7 @@ def find_hero_low_images(bot, adb_img, already_found):
     for img_name, display in load_hero_low():
         if display in already_found or display in found:
             continue
-        # รองรับทั้ง .bmp และ .png: ถ้าชื่อใน config ไม่ตรงนามสกุลไฟล์จริง
-        # ลองสลับนามสกุลให้เอง (เช่น config ใส่ low1.bmp แต่ไฟล์จริงเป็น low1.png)
-        base, ext = os.path.splitext(img_name)
-        alt_ext = ".png" if ext.lower() == ".bmp" else ".bmp"
-        candidates = [img_name, base + alt_ext]
-        path = None
-        for folder in ("img/ranger-gacha", "img"):
-            for cand in candidates:
-                p = f"{folder}/{cand}"
-                if os.path.exists(p):
-                    path = p
-                    break
-            if path:
-                break
+        path = _resolve_hero_low_path(img_name)
         if path is None:
             print(f"[{bot.device_id}] [WARN] Hero_low: ไม่พบไฟล์รูป {img_name} "
                   f"(.bmp/.png ก็ได้ วางที่ img/ranger-gacha/ หรือ img/)")
@@ -7516,6 +7587,11 @@ class RangerGearBot(threading.Thread):
                 _seen_ev_paths.add(_ap)
                 _hero_event_entries.append((disp_name, path, _t, float(_t.mean()) or 1.0, thr))
 
+            def _ev_disp_and_enabled(stem):
+                if stem in _hm:
+                    return _parse_hero_mapping_entry(_hm[stem], stem)
+                return stem, True
+
             if os.path.isdir("img/ranger-gacha"):
                 for _fn in sorted(os.listdir("img/ranger-gacha")):
                     _fl = _fn.lower()
@@ -7523,25 +7599,34 @@ class RangerGearBot(threading.Thread):
                         continue
                     _p = os.path.join("img/ranger-gacha", _fn)
                     if _fl.startswith("gachahero"):
-                        _add_hero_entry(_p, _hero_display_name(_fn), 0.90)
+                        if _is_hero_enabled(_fn):
+                            _add_hero_entry(_p, _hero_display_name(_fn), 0.90)
                     elif _fl.startswith(("heroo", "low")) or _fl in _low_names_skip:
                         continue
                     else:
                         _stem = os.path.splitext(_fn)[0]
-                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+                        _disp, _en = _ev_disp_and_enabled(_stem)
+                        if _en:
+                            _add_hero_entry(_p, _disp, 0.85)
             for _lp, _ldisp in _low_entries:
-                _add_hero_entry(_lp, _ldisp, 0.90)
+                _rp = _resolve_hero_low_path(_lp)
+                if _rp:
+                    _add_hero_entry(_rp, _ldisp, 0.90)
             if os.path.isdir("img/hero-event"):
                 for _fn in sorted(os.listdir("img/hero-event")):
                     if _fn.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
                         _p = os.path.join("img/hero-event", _fn)
                         _stem = os.path.splitext(_fn)[0]
-                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+                        _disp, _en = _ev_disp_and_enabled(_stem)
+                        if _en:
+                            _add_hero_entry(_p, _disp, 0.85)
             for _pat in ("img/hero-event*.*",):
                 for _p in sorted(glob.glob(_pat)):
                     if os.path.isfile(_p) and _p.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
                         _stem = os.path.splitext(os.path.basename(_p))[0]
-                        _add_hero_entry(_p, _hm.get(_stem) or _stem, 0.85)
+                        _disp, _en = _ev_disp_and_enabled(_stem)
+                        if _en:
+                            _add_hero_entry(_p, _disp, 0.85)
 
             if _hero_event_entries:
                 print(f"[{self.device_id}] [EVENT-HERO] โหลดรูป match-hero {len(_hero_event_entries)} รูป: "
@@ -7710,7 +7795,8 @@ class RangerGearBot(threading.Thread):
                 if self._event_found_heroes:
                     _ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in self._event_found_heroes.items() if v > 0)
                     print(f"[{self.device_id}] [EVENT-HERO] เก็บไฟล์เข้า backup-id ด้วยชื่อนำหน้า: {_ev_prefix}")
-                    self.backup_game_data(_ev_prefix)
+                    if self.backup_game_data(_ev_prefix):
+                        self._swap_shop_backed_up = True
                     ui_stats.update_hero(_ev_prefix)
                     self.clear_and_restart()
                     return "backup_complete"
@@ -7872,6 +7958,19 @@ class RangerGearBot(threading.Thread):
             return _finish_event("complete")
         except Exception as e:
             print(f"[{self.device_id}] Swap shopevent error: {e}")
+            try:
+                _commit_event_roll("error")
+            except Exception:
+                pass
+            if self._event_found_heroes and not getattr(self, "_swap_shop_backed_up", False):
+                _ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in self._event_found_heroes.items() if v > 0)
+                if _ev_prefix:
+                    print(f"[{self.device_id}] [EVENT-HERO] พบตัว Event ก่อนเกิด error -> เก็บเข้า backup-id: {_ev_prefix}")
+                    if self.backup_game_data(_ev_prefix):
+                        self._swap_shop_backed_up = True
+                    ui_stats.update_hero(_ev_prefix)
+                    self.clear_and_restart()
+                    return "backup_complete"
             return "error"
 
     @classmethod
@@ -8555,9 +8654,11 @@ class RangerGearBot(threading.Thread):
                 return False
         
         def check_hero_images(adb_img):
-            # ค้นหาจาก img/ranger-gacha/ ก่อน (ตรงกับ HERO_MAPPING keys โดยตรง)
+            # ค้นหาจาก img/ranger-gacha/ ก่อน (ข้ามตัวที่ปิด enabled=0 ใน HERO_MAPPING)
             gacha_hero_images = ['gachahero1.png', 'gachahero2.png', 'gachahero3.png', 'gachahero4.png']
             for hero_img in gacha_hero_images:
+                if not _is_hero_enabled(hero_img):
+                    continue
                 hero_pos = ImgSearchADB(adb_img, f'img/ranger-gacha/{hero_img}')
                 if hero_pos:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {hero_img} (ranger-gacha)")
@@ -8565,6 +8666,8 @@ class RangerGearBot(threading.Thread):
             # Fallback: ค้นหาจาก img/ranger/ (heroo1-4.png)
             hero_images = ['heroo1.png', 'heroo2.png', 'heroo3.png', 'heroo4.png']
             for hero_img in hero_images:
+                if not _is_hero_enabled(hero_img):
+                    continue
                 hero_pos = ImgSearchADB(adb_img, f'img/ranger/{hero_img}')
                 if hero_pos:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {hero_img} (ranger)")
@@ -8658,14 +8761,12 @@ class RangerGearBot(threading.Thread):
                             # เช็คตัวหลักบนเฟรมเดียวกันก่อน เผื่อโผล่มาพร้อมกัน
                             # จะได้ไม่ทิ้งตัวหลักไปเพราะรีบจบ
                             main_hero = check_hero_images(adb_img)
-                            main_name = None
-                            if main_hero:
-                                hero_key = main_hero.replace(".png", "").replace("heroo", "gachahero")
-                                main_name = config.get("HERO_MAPPING", {}).get(hero_key, main_hero)
+                            main_name = _hero_display_name(main_hero) if main_hero else None
                             prefix = build_prefix(main_name)
                             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] "
                                   f"เจอตัวรอง -> จบเลย (Hero_low enabled=0) ส่งไฟล์ {prefix}")
-                            device.backup_game_data(prefix)
+                            if device.backup_game_data(prefix):
+                                device._swap_shop_backed_up = True
                             ui_stats.update_hero(main_name or prefix)
                             device.clear_and_restart()
                             sleep(2)
@@ -8763,7 +8864,8 @@ class RangerGearBot(threading.Thread):
                         hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
                         display_name = _hero_display_name(found_hero)
                         ui_stats.update_hero(display_name)
-                        device.backup_game_data(build_prefix(display_name))
+                        if device.backup_game_data(build_prefix(display_name)):
+                            device._swap_shop_backed_up = True
                         device.clear_and_restart()
                         sleep(2)
                         return "backup_complete"
@@ -8789,6 +8891,8 @@ class RangerGearBot(threading.Thread):
                                         except RestartTimeoutError: raise
                                         except Exception: sleep(0.5)
                                     if found_gachaout:
+                                        kept = keep_low_if_any("พบ gachaout หลัง stopgachaok")
+                                        if kept: return kept
                                         device.clear_and_restart()
                                         sleep(6)
                                         return "random-Fail"
@@ -8805,6 +8909,7 @@ class RangerGearBot(threading.Thread):
                     display_name = _hero_display_name(found_hero)
                     # เจอตัวหลักแล้วจบเลย ไม่หาตัวรองต่อ แต่ชื่อไฟล์เอาตัวรองที่เจอมาก่อนหน้ามาต่อหัว
                     if device.backup_game_data(build_prefix(display_name)):
+                        device._swap_shop_backed_up = True
                         ui_stats.update_hero(display_name)
                         device.clear_and_restart()
                         sleep(2)
@@ -8845,6 +8950,8 @@ class RangerGearBot(threading.Thread):
                     if safe_tap(stopgacha4_pos[0][0], stopgacha4_pos[0][1], "stopgacha4 (1)", 0, 0, 0) == "gachaout_found": return "random-Fail"
                     if safe_tap(stopgacha4_pos[0][0], stopgacha4_pos[0][1], "stopgacha4 (2)", 0, 0, 0.3) == "gachaout_found": return "random-Fail"
                     if check_and_count_swapgacha1() == "complete_gacha":
+                        kept = keep_low_if_any("ครบจำนวนรอบ (stopgacha4)")
+                        if kept: return kept
                         device.clear_and_restart()
                         sleep(2)
                         return "random-Fail"
@@ -8904,7 +9011,8 @@ class RangerGearBot(threading.Thread):
                             hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
                             display_name = _hero_display_name(found_hero)
                             ui_stats.update_hero(display_name)
-                            device.backup_game_data(build_prefix(display_name))
+                            if device.backup_game_data(build_prefix(display_name)):
+                                device._swap_shop_backed_up = True
                             device.clear_and_restart()
                             sleep(2)
                             return "backup_complete"
@@ -8989,6 +9097,8 @@ class RangerGearBot(threading.Thread):
                         first_sequence_position += 1
                         if safe_tap(pos[0][0], pos[0][1], f"{current_img}", 0, 0, 0.3) == "gachaout_found": return "random-Fail"
                         if check_and_count_swapgacha1() == "complete_gacha":
+                            kept = keep_low_if_any("ครบจำนวนรอบ (first_sequence)")
+                            if kept: return kept
                             ui_stats.update_hero("สุ่มไม่ได้")
                             device.clear_and_restart()
                             sleep(2)
@@ -9009,6 +9119,8 @@ class RangerGearBot(threading.Thread):
                         current_image_start_time = current_time
                         if safe_tap(pos[0][0], pos[0][1], f"{current_img}", 0, 0, 0.3) == "gachaout_found": return "random-Fail"
                         if check_and_count_swapgacha1() == "complete_gacha":
+                            kept = keep_low_if_any("ครบจำนวนรอบ (second_sequence)")
+                            if kept: return kept
                             device.clear_and_restart()
                             sleep(2)
                             return "random-Fail"
@@ -9016,6 +9128,8 @@ class RangerGearBot(threading.Thread):
             except Exception as e:
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] Error: {e}")
                 sleep(2)
+        kept = keep_low_if_any("จบ swap_shop")
+        if kept: return kept
         return "complete"
 
 
@@ -11152,15 +11266,34 @@ class RangerGearBot(threading.Thread):
                 if res == "swap_shopevent":
                     has_swap_shop = bool(self.cfg.get("swap_shop"))
                     ev_res = self.process_swap_shopevent(continue_to_swap_shop=has_swap_shop)
+
+                    def _ensure_event_backup_id(tag):
+                        if getattr(self, "_swap_shop_backed_up", False):
+                            return False
+                        ev_map = getattr(self, "_event_found_heroes", None) or {}
+                        ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in ev_map.items() if v > 0)
+                        if not ev_prefix:
+                            return False
+                        print(f"[{self.device_id}] [EVENT-HERO] ({tag}) เจอตัว Event {ev_prefix} -> เก็บเข้า backup-id")
+                        if self.backup_game_data(ev_prefix):
+                            self._swap_shop_backed_up = True
+                        ui_stats.update_hero(ev_prefix)
+                        self.clear_and_restart()
+                        return True
+
                     if ev_res == "continue_swap_shop":
                         res2 = self.process_swap_shop(skip_event=True)
                         if res2 == "random-Fail" and getattr(self, "_swap_shop_backed_up", False):
                             res2 = "backup_complete"
+                        if res2 != "backup_complete" and _ensure_event_backup_id(f"หลัง swap_shop:{res2}"):
+                            return "backup_complete"
                         if res2 in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
                         if res2 == "random-Fail": return "random-Fail"
                         if res2 == "backup_complete": return "backup_complete"
                         if res2 == "kaiby": return "kaiby"
                     else:
+                        if ev_res != "backup_complete" and _ensure_event_backup_id(f"จบ event:{ev_res}"):
+                            return "backup_complete"
                         if ev_res in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
                         if ev_res == "backup_complete": return "backup_complete"
                         if ev_res == "random-Fail": return "random-Fail"
