@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.47"
+BOT_VERSION = "5.9.48"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -4200,7 +4200,10 @@ def _load_mumu_ipc_lib():
 
 
 def _resolve_mumu_instance_index(device_id):
-    """หา MuMu instance index จาก device_id (ถาม MuMuManager ก่อนแล้วค่อย fallback คำนวณพอร์ต)"""
+    """หา MuMu instance index จาก device_id แบบปลอดภัย 100%
+    - ใช้เฉพาะพอร์ตที่ตรงกับ MuMuManager (info -v all) จริง หรือ 127.0.0.1:16384+ (16384 + 32*idx)
+    - ห้ามเดาเลขจอจาก emulator-55xx ด้วยสูตร (n-5554)//2 เพราะถ้ามีจอที่ปิดไว้คั่นกลาง (เช่น #4 Powered)
+      เลขจอหลังช่องว่างจะเลื่อนไปจับภาพผิดจอ!"""
     global _MUMU_IPC_INSTANCES_CACHE
     try:
         adb_port = None
@@ -4220,18 +4223,11 @@ def _resolve_mumu_instance_index(device_id):
                 except Exception:
                     continue
 
-        if device_id.startswith("emulator-"):
-            n = int(device_id.split("-")[1])
-            if n >= 5554 and (n - 5554) % 2 == 0:
-                return (n - 5554) // 2
-        elif adb_port is not None:
-            if adb_port >= 16384:
-                idx, off = divmod(adb_port - 16384 + 16, 32)
-                off -= 16
-                if idx >= 0 and off in (-2, -1, 0, 1, 2):
-                    return idx
-            elif 5555 <= adb_port <= 5755:
-                return (adb_port - 5555) // 2
+        if adb_port is not None and adb_port >= 16384:
+            idx, off = divmod(adb_port - 16384 + 16, 32)
+            off -= 16
+            if idx >= 0 and off in (-2, -1, 0, 1, 2):
+                return idx
     except Exception:
         pass
     return None
@@ -4336,14 +4332,20 @@ class _MuMuIPCClient:
         return np.ctypeslib.as_array(self._buf).reshape((self.height, self.width, 4))
 
     def verify_against_adb(self, adb_bgr):
-        """เทียบภาพ IPC 1 เฟรมกับภาพ ADB จริง เพื่อยืนยันทั้งเลขจอ, ทิศทาง (flip), และสี (RGBA/BGRA)"""
+        """เทียบภาพ IPC 1 เฟรมกับภาพ ADB จริง เพื่อยืนยันทั้งเลขจอ, ทิศทาง (flip), และสี (RGBA/BGRA)
+        - ห้าม verify บนจอดำ/จอโหลด (std < 25) หรือภาพสมมาตรบน-ล่าง (v_asym < 20) -> คืน ("defer", 0.0)
+        - ต้องได้ diff < 10.0 และต้องดีกว่าทิศตรงข้ามอย่างน้อย 15.0"""
         if adb_bgr is None or adb_bgr.ndim != 3:
-            return False, 999.0
+            return "defer", 999.0
+        if float(adb_bgr.std()) < 25.0:
+            return "defer", 999.0
+        if float(np.mean(cv2.absdiff(adb_bgr, adb_bgr[::-1]))) < 20.0:
+            return "defer", 999.0
         raw = self._grab_raw4()
         if raw is None or int(raw.max()) == 0:
             return False, 999.0
         ah, aw = adb_bgr.shape[:2]
-        best = (999.0, True, True)
+        scores = []
         for is_rgba in (True, False):
             bgr0 = cv2.cvtColor(raw, cv2.COLOR_RGBA2BGR if is_rgba else cv2.COLOR_BGRA2BGR)
             if bgr0.shape[0] != ah or bgr0.shape[1] != aw:
@@ -4351,10 +4353,11 @@ class _MuMuIPCClient:
             for do_flip in (True, False):
                 cand = bgr0[::-1] if do_flip else bgr0
                 diff = float(np.mean(cv2.absdiff(cand, adb_bgr)))
-                if diff < best[0]:
-                    best = (diff, is_rgba, do_flip)
-        diff, is_rgba, do_flip = best
-        if diff < 18.0:
+                scores.append((diff, is_rgba, do_flip))
+        scores.sort(key=lambda x: x[0])
+        diff, is_rgba, do_flip = scores[0]
+        opp_diff = next((s[0] for s in scores if s[1] == is_rgba and s[2] != do_flip), 999.0)
+        if diff < 10.0 and (opp_diff - diff) >= 15.0:
             self.is_rgba = is_rgba
             self.do_flip = do_flip
             self.verified = True
@@ -10508,7 +10511,7 @@ class RangerGearBot(threading.Thread):
         คืน True ถ้าจับสำเร็จ, 'need_verify' ถ้าต่อได้แล้วรอเทียบ 1 เฟรมกับ ADB, False ถ้าให้ใช้ ADB"""
         if os.name != "nt" or getattr(self, "_mumu_ipc_disabled", False):
             return False
-        if not int(config.get("mumu_ipc", 1) or 0):
+        if not int(config.get("mumu_ipc", 0) or 0):
             return False
         ipc = getattr(self, "_mumu_ipc", None)
         if ipc is None:
@@ -10517,7 +10520,7 @@ class RangerGearBot(threading.Thread):
             client = _MuMuIPCClient(self.device_id)
             ok, reason = client.connect()
             if not ok:
-                if reason == "no_dll":
+                if reason in ("no_dll", "no_index"):
                     self._mumu_ipc_disabled = True
                 else:
                     self._mumu_ipc_retry_at = time.time() + 60.0
@@ -10547,6 +10550,8 @@ class RangerGearBot(threading.Thread):
             return
         try:
             ok, diff = ipc.verify_against_adb(self._screen_color)
+            if ok == "defer":
+                return  # จอยังดำ/โหลดอยู่ -> รอเฟรมถัดไปที่มีภาพชัดค่อยเทียบ
             if ok:
                 print(f"[{self.device_id}] [MuMu-IPC] เปิดโหมดจับภาพเร็วสำเร็จ "
                       f"(instance #{ipc.instance_id}, rgba={ipc.is_rgba}, flip={ipc.do_flip}, diff={diff:.1f})")
@@ -11255,10 +11260,18 @@ class RangerGearBot(threading.Thread):
             sleep(1.0)
             self._raw_capture()
 
-        if self.exists_in_cache("img/fixaccep.png"):
+        if self.exists_in_cache("img/fixaccep.png", similarity=0.78):
             print(f"[{self.device_id}] [POPUP] fixaccep.png detected, clicking...")
-            self.click("img/fixaccep.png")
-            sleep(0.3)
+            self.click("img/fixaccep.png", similarity=0.78)
+            sleep(0.4)
+            self._raw_capture()
+        elif self._screen_color is not None:
+            _acc_pts = ImgSearchADB(self._screen_color, "img/fixaccep.png", threshold=0.8)
+            if _acc_pts:
+                print(f"[{self.device_id}] [POPUP] fixaccep.png detected (color) at {_acc_pts[0]}, clicking...")
+                self.tap(_acc_pts[0][0], _acc_pts[0][1])
+                sleep(0.4)
+                self._raw_capture()
 
         # login-sos1 (SOS popup "Wait! An SOS signal..."): เจอทุกที่กดทันที แล้วรัน sequence
         # (login-sos2/sos3/ESC/sos4/new5/ESC) - popup อาจเด้งนอก _login_kaiby_flow
@@ -13618,6 +13631,13 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] Login loop iteration {loop_count}")
 
             self.capture_screen()
+
+            # === fixaccep.png (ป๊อปอัพสีเทา DECLINE / ACCEPT) มักเด้งซ้อนทับทั้ง fixid และหน้า Event -> กดก่อนเสมอ ===
+            if self.exists_in_cache("img/fixaccep.png", similarity=0.78):
+                print(f"[{self.device_id}] [LOGIN] พบ fixaccep.png (ACCEPT) -> กดทันที")
+                self.click("img/fixaccep.png", similarity=0.78)
+                sleep(0.5)
+                continue
 
             # === fixid (Authentication failed) มาแล้ว → ข้ามเช็คอื่นทั้งรอบ ไปจัดการ fixid ทันที ===
             #     (เดิมต้องผ่าน popup ลอย / เช็คแอพตาย / รอ fixokk ค้าง 5 วิ ก่อนถึงตา fixid เลยช้า)
