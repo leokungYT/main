@@ -66,8 +66,8 @@
             "enabled": 1
         }
     },
-    "scan_interval": 1.0,
-    "loop_delay": 0.15,
+    "scan_interval": 1.5,
+    "loop_delay": 0.3,
     "auto_trade": {
         "enabled": 0,
         "swap_shop1": 1,
@@ -88,13 +88,14 @@
     "screen_width": 960,
     "screen_height": 540,
     "screen_dpi": 160,
-    "mumu_fps": 30,
+    "mumu_fps": 15,
+    "mumu_ipc": 1,
     "mumu_cpu": 2,
     "mumu_ram": 2,
     "mumu_root": "เปิด",
     "mumu_renderer": "DirectX",
     "mumu_app_running": "เปิด",
-    "login_loop_delay": 0.15,
+    "login_loop_delay": 0.3,
     "adb_backoff_delay": 1.0,
     "adb_backoff_sec": 60,
     "HERO_MAPPING": {

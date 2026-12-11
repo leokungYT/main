@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.46"
+BOT_VERSION = "5.9.47"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -201,8 +201,9 @@ def _ensure_swap_bot_running():
         print(f"[SWAP_BOT] launch ล้มเหลว (ไม่กระทบบอท): {e}")
 
 
-# เรียกตอนโหลดไฟล์ - ครอบคลุมทุกทางรันบอท (login.py / ranger-gear.py / .bat ต่างๆ)
-_ensure_swap_bot_running()
+# เรียกเฉพาะ main process (ไม่เรียกซ้ำใน 17+ child processes ที่ multiprocessing แตกออกมา)
+if __name__ == "__main__":
+    _ensure_swap_bot_running()
 
 
 # ============================================================
@@ -4129,6 +4130,249 @@ def get_mumu_instances():
 
 
 # =========================================================
+# MuMu 12 IPC Fast Capture (external_renderer_ipc.dll)
+# อ่านภาพจากหน่วยความจำ MuMu ตรงๆ (~1-3ms/เฟรม) แทนการ spawn adb exec-out screencap
+# ลด CPU ทั้งฝั่ง MuMuVM + adb.exe + Python พร้อมเช็คเทียบกับ ADB 1 เฟรมแรกเพื่อกันจับผิดจอ/กลับหัว
+# เปิด/ปิดได้ใน configmain.json: "mumu_ipc": 1 (default 1 = เปิด, 0 = ใช้ ADB ล้วน)
+# =========================================================
+_MUMU_IPC_LIB_CACHE = None          # (dll_path, mumu_root, ctypes.CDLL) หรือ False ถ้าไม่มี
+_MUMU_IPC_INSTANCES_CACHE = None    # cache ของ get_mumu_instances() ต่อ process
+
+
+def _load_mumu_ipc_lib():
+    """ค้นหาและโหลด external_renderer_ipc.dll ของ MuMu 12 (cache ไว้ต่อ process)"""
+    global _MUMU_IPC_LIB_CACHE
+    if _MUMU_IPC_LIB_CACHE is not None:
+        return _MUMU_IPC_LIB_CACHE if _MUMU_IPC_LIB_CACHE is not False else None
+    if os.name != "nt":
+        _MUMU_IPC_LIB_CACHE = False
+        return None
+    try:
+        import ctypes as _ct
+        dll_name = "external_renderer_ipc.dll" if _ct.sizeof(_ct.c_void_p) == 8 else "external_renderer_ipc_32.dll"
+        roots = []
+        mgr = find_mumu_manager()
+        if mgr:
+            r0 = os.path.dirname(os.path.dirname(os.path.abspath(mgr)))
+            if os.path.isdir(r0):
+                roots.append(r0)
+        for drv in ("C:", "D:", "E:", "F:"):
+            for sub in (
+                r"Program Files\Netease\MuMuPlayer",
+                r"Program Files\Netease\MuMuPlayer-12.0",
+                r"Program Files\Netease\MuMuPlayerGlobal-12.0",
+                r"Program Files\Netease\MuMu Player 12",
+                r"Program Files (x86)\Netease\MuMuPlayer",
+                r"MuMuPlayer",
+                r"MuMuPlayer-12.0",
+            ):
+                cand = os.path.join(drv + os.sep, sub)
+                if os.path.isdir(cand) and cand not in roots:
+                    roots.append(cand)
+        for root in roots:
+            for rel in (
+                os.path.join("nx_main", "sdk", dll_name),
+                os.path.join("nx_device", "12.0", "shell", "sdk", dll_name),
+                os.path.join("shell", "sdk", dll_name),
+            ):
+                dll_path = os.path.join(root, rel)
+                if not os.path.isfile(dll_path):
+                    continue
+                try:
+                    lib = _ct.CDLL(dll_path)
+                    lib.nemu_connect.argtypes = [_ct.c_wchar_p, _ct.c_int]
+                    lib.nemu_connect.restype = _ct.c_int
+                    lib.nemu_disconnect.argtypes = [_ct.c_int]
+                    lib.nemu_disconnect.restype = None
+                    lib.nemu_capture_display.argtypes = [
+                        _ct.c_int, _ct.c_int, _ct.c_int,
+                        _ct.POINTER(_ct.c_int), _ct.POINTER(_ct.c_int), _ct.c_void_p
+                    ]
+                    lib.nemu_capture_display.restype = _ct.c_int
+                    _MUMU_IPC_LIB_CACHE = (dll_path, root, lib)
+                    return _MUMU_IPC_LIB_CACHE
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    _MUMU_IPC_LIB_CACHE = False
+    return None
+
+
+def _resolve_mumu_instance_index(device_id):
+    """หา MuMu instance index จาก device_id (ถาม MuMuManager ก่อนแล้วค่อย fallback คำนวณพอร์ต)"""
+    global _MUMU_IPC_INSTANCES_CACHE
+    try:
+        adb_port = None
+        if device_id.startswith("emulator-"):
+            adb_port = int(device_id.split("-")[1]) + 1
+        elif ":" in device_id:
+            adb_port = int(device_id.rsplit(":", 1)[1])
+
+        if adb_port is not None:
+            if _MUMU_IPC_INSTANCES_CACHE is None:
+                _MUMU_IPC_INSTANCES_CACHE = get_mumu_instances() or []
+            for idx_s, addr in _MUMU_IPC_INSTANCES_CACHE:
+                try:
+                    p = int(str(addr).rsplit(":", 1)[1])
+                    if p == adb_port:
+                        return int(idx_s)
+                except Exception:
+                    continue
+
+        if device_id.startswith("emulator-"):
+            n = int(device_id.split("-")[1])
+            if n >= 5554 and (n - 5554) % 2 == 0:
+                return (n - 5554) // 2
+        elif adb_port is not None:
+            if adb_port >= 16384:
+                idx, off = divmod(adb_port - 16384 + 16, 32)
+                off -= 16
+                if idx >= 0 and off in (-2, -1, 0, 1, 2):
+                    return idx
+            elif 5555 <= adb_port <= 5755:
+                return (adb_port - 5555) // 2
+    except Exception:
+        pass
+    return None
+
+
+class _MuMuIPCClient:
+    """Fast screenshot client for one MuMu 12 instance via external_renderer_ipc.dll."""
+    def __init__(self, device_id):
+        self.device_id = device_id
+        self.lib = None
+        self.mumu_root = None
+        self.instance_id = None
+        self.connect_id = 0
+        self.width = 0
+        self.height = 0
+        self._buf = None
+        self._buf_len = 0
+        self.verified = False
+        self.is_rgba = True
+        self.do_flip = True
+
+    def connect(self):
+        loaded = _load_mumu_ipc_lib()
+        if not loaded:
+            return False, "no_dll"
+        _dll_path, root, lib = loaded
+        idx = _resolve_mumu_instance_index(self.device_id)
+        if idx is None or idx < 0:
+            return False, "no_index"
+        self.lib = lib
+        self.mumu_root = root
+        self.instance_id = idx
+
+        folder_cands = [root]
+        for sub in (os.path.join(root, "nx_device", "12.0"), os.path.join(root, "nx_main")):
+            if os.path.isdir(sub) and sub not in folder_cands:
+                folder_cands.append(sub)
+
+        for folder in folder_cands:
+            try:
+                cid = int(lib.nemu_connect(folder, int(idx)))
+                if cid > 0:
+                    self.connect_id = cid
+                    return True, f"ok(idx={idx})"
+            except Exception:
+                continue
+        return False, f"connect_failed(idx={idx})"
+
+    def disconnect(self):
+        if self.lib is not None and self.connect_id > 0:
+            try:
+                self.lib.nemu_disconnect(int(self.connect_id))
+            except Exception:
+                pass
+        self.connect_id = 0
+        self.verified = False
+
+    def _grab_raw4(self):
+        """คืน numpy array shape (h, w, 4) uint8 หรือ None ถ้าจับภาพไม่ได้"""
+        if self.lib is None or self.connect_id <= 0:
+            return None
+        import ctypes as _ct
+        w_c = _ct.c_int(self.width)
+        h_c = _ct.c_int(self.height)
+        if self.width <= 0 or self.height <= 0 or self._buf is None:
+            ret = self.lib.nemu_capture_display(
+                int(self.connect_id), 0, 0, _ct.byref(w_c), _ct.byref(h_c), None
+            )
+            if ret != 0 or w_c.value <= 0 or h_c.value <= 0 or w_c.value > 4096 or h_c.value > 4096:
+                return None
+            self.width = w_c.value
+            self.height = h_c.value
+            need = self.width * self.height * 4
+            if need != self._buf_len or self._buf is None:
+                self._buf = (_ct.c_ubyte * need)()
+                self._buf_len = need
+
+        w_c = _ct.c_int(self.width)
+        h_c = _ct.c_int(self.height)
+        ret = self.lib.nemu_capture_display(
+            int(self.connect_id), 0, self._buf_len,
+            _ct.byref(w_c), _ct.byref(h_c), _ct.cast(self._buf, _ct.c_void_p)
+        )
+        if ret != 0:
+            return None
+        # ถ้าความละเอียดจอเปลี่ยนระหว่างรัน -> รีเซ็ต buffer แล้วจับใหม่รอบเดียว
+        if w_c.value != self.width or h_c.value != self.height:
+            if 0 < w_c.value <= 4096 and 0 < h_c.value <= 4096:
+                self.width = w_c.value
+                self.height = h_c.value
+                need = self.width * self.height * 4
+                self._buf = (_ct.c_ubyte * need)()
+                self._buf_len = need
+                ret = self.lib.nemu_capture_display(
+                    int(self.connect_id), 0, self._buf_len,
+                    _ct.byref(w_c), _ct.byref(h_c), _ct.cast(self._buf, _ct.c_void_p)
+                )
+                if ret != 0:
+                    return None
+            else:
+                return None
+        return np.ctypeslib.as_array(self._buf).reshape((self.height, self.width, 4))
+
+    def verify_against_adb(self, adb_bgr):
+        """เทียบภาพ IPC 1 เฟรมกับภาพ ADB จริง เพื่อยืนยันทั้งเลขจอ, ทิศทาง (flip), และสี (RGBA/BGRA)"""
+        if adb_bgr is None or adb_bgr.ndim != 3:
+            return False, 999.0
+        raw = self._grab_raw4()
+        if raw is None or int(raw.max()) == 0:
+            return False, 999.0
+        ah, aw = adb_bgr.shape[:2]
+        best = (999.0, True, True)
+        for is_rgba in (True, False):
+            bgr0 = cv2.cvtColor(raw, cv2.COLOR_RGBA2BGR if is_rgba else cv2.COLOR_BGRA2BGR)
+            if bgr0.shape[0] != ah or bgr0.shape[1] != aw:
+                bgr0 = cv2.resize(bgr0, (aw, ah), interpolation=cv2.INTER_AREA)
+            for do_flip in (True, False):
+                cand = bgr0[::-1] if do_flip else bgr0
+                diff = float(np.mean(cv2.absdiff(cand, adb_bgr)))
+                if diff < best[0]:
+                    best = (diff, is_rgba, do_flip)
+        diff, is_rgba, do_flip = best
+        if diff < 18.0:
+            self.is_rgba = is_rgba
+            self.do_flip = do_flip
+            self.verified = True
+            return True, diff
+        return False, diff
+
+    def grab_bgr_gray(self):
+        """จับภาพเร็ว -> คืน (bgr, gray) พร้อมใช้งานใน login.py"""
+        raw = self._grab_raw4()
+        if raw is None:
+            return None, None
+        frame4 = raw[::-1] if self.do_flip else raw
+        bgr = cv2.cvtColor(frame4, cv2.COLOR_RGBA2BGR if self.is_rgba else cv2.COLOR_BGRA2BGR)
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        return bgr, gray
+
+
+# =========================================================
 # ตรวจ/ตั้งค่าความละเอียดหน้าจออีมูเลเตอร์ (default 960x540 dpi 160)
 # template ทุกรูปใน img/ ตัดมาจากจอ 960x540 ถ้าจอไม่ตรงบอทจะกดเพี้ยน
 # ตั้งค่าได้ใน config: screen_check / screen_width / screen_height / screen_dpi
@@ -5531,6 +5775,9 @@ class RangerGearBot(threading.Thread):
         self._hung_done_event = threading.Event()
         self._hung_done_event.set()
         self._pause_monitor_cap = True
+        self._mumu_ipc = None
+        self._mumu_ipc_disabled = False
+        self._mumu_ipc_retry_at = 0.0
 
         # Allow capture_auto to reuse the WireGuard recovery methods without
         # starting a second screen-monitor thread for the same emulator.
@@ -10245,8 +10492,76 @@ class RangerGearBot(threading.Thread):
         except Exception:
             return None
 
+    def _close_mumu_ipc(self, retry_delay=30.0):
+        ipc = getattr(self, "_mumu_ipc", None)
+        if ipc is not None:
+            try:
+                ipc.disconnect()
+            except Exception:
+                pass
+            self._mumu_ipc = None
+        if retry_delay > 0:
+            self._mumu_ipc_retry_at = time.time() + retry_delay
+
+    def _try_mumu_ipc_capture(self):
+        """พยายามจับภาพผ่าน MuMu 12 IPC (external_renderer_ipc.dll)
+        คืน True ถ้าจับสำเร็จ, 'need_verify' ถ้าต่อได้แล้วรอเทียบ 1 เฟรมกับ ADB, False ถ้าให้ใช้ ADB"""
+        if os.name != "nt" or getattr(self, "_mumu_ipc_disabled", False):
+            return False
+        if not int(config.get("mumu_ipc", 1) or 0):
+            return False
+        ipc = getattr(self, "_mumu_ipc", None)
+        if ipc is None:
+            if time.time() < getattr(self, "_mumu_ipc_retry_at", 0.0):
+                return False
+            client = _MuMuIPCClient(self.device_id)
+            ok, reason = client.connect()
+            if not ok:
+                if reason == "no_dll":
+                    self._mumu_ipc_disabled = True
+                else:
+                    self._mumu_ipc_retry_at = time.time() + 60.0
+                return False
+            self._mumu_ipc = client
+            return "need_verify"
+        if not ipc.verified:
+            return "need_verify"
+        try:
+            bgr, gray = ipc.grab_bgr_gray()
+            if bgr is not None and gray is not None:
+                self._screen = gray
+                self._screen_color = bgr
+                self._screen_rgba = None
+                self._screen_raw_png = None
+                return True
+        except Exception:
+            pass
+        # ถ้า IPC หลุด (เช่น จอรีสตาร์ท/ค้าง) -> ปิดชั่วคราวแล้ว fallback กลับไป ADB ทันที
+        self._close_mumu_ipc(retry_delay=30.0)
+        return False
+
+    def _verify_mumu_ipc_after_adb(self):
+        """เทียบภาพ MuMu IPC 1 เฟรมกับภาพ ADB ที่เพิ่งจับได้ เพื่อยืนยัน 100% ว่าถูกจอ+ถูกทิศ+ถูกสี"""
+        ipc = getattr(self, "_mumu_ipc", None)
+        if ipc is None or ipc.verified or self._screen_color is None:
+            return
+        try:
+            ok, diff = ipc.verify_against_adb(self._screen_color)
+            if ok:
+                print(f"[{self.device_id}] [MuMu-IPC] เปิดโหมดจับภาพเร็วสำเร็จ "
+                      f"(instance #{ipc.instance_id}, rgba={ipc.is_rgba}, flip={ipc.do_flip}, diff={diff:.1f})")
+            else:
+                print(f"[{self.device_id}] [MuMu-IPC] ภาพไม่ตรงกับ ADB (instance #{ipc.instance_id}, diff={diff:.1f}) "
+                      f"-> ใช้ ADB ตามเดิมเพื่อความปลอดภัย")
+                self._close_mumu_ipc(retry_delay=0)
+                self._mumu_ipc_disabled = True
+        except Exception as e:
+            print(f"[{self.device_id}] [MuMu-IPC] verify error ({e}) -> ใช้ ADB ตามเดิม")
+            self._close_mumu_ipc(retry_delay=0)
+            self._mumu_ipc_disabled = True
+
     def capture_screen(self):
-        """Capture screen and load into RAM (raw screencap + lazy color decode)"""
+        """Capture screen and load into RAM (MuMu 12 IPC fast path + raw ADB screencap fallback)"""
         self._wait_if_restarting()
         self._pause_monitor_cap = False
         try:
@@ -10259,26 +10574,30 @@ class RangerGearBot(threading.Thread):
             _cap_lock = getattr(self, "_cap_lock", None)
             _ctx = _cap_lock if _cap_lock is not None else contextlib.nullcontext()
             with _ctx:
-                result = subprocess.run(
-                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
-                    capture_output=True, timeout=20, **kwargs
-                )
+                _ipc_st = self._try_mumu_ipc_capture()
+                if _ipc_st is not True:
+                    result = subprocess.run(
+                        [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                        capture_output=True, timeout=20, **kwargs
+                    )
 
-                if result.returncode == 0 and len(result.stdout) > 100:
-                    if not self._decode_raw_screencap(result.stdout):
-                        # Fallback: some emulators hand back PNG regardless
-                        img_array = np.frombuffer(result.stdout, np.uint8)
-                        self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
-                        self._screen_raw_png = result.stdout
+                    if result.returncode == 0 and len(result.stdout) > 100:
+                        if not self._decode_raw_screencap(result.stdout):
+                            # Fallback: some emulators hand back PNG regardless
+                            img_array = np.frombuffer(result.stdout, np.uint8)
+                            self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
+                            self._screen_raw_png = result.stdout
+                            self._screen_rgba = None
+                            self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+                    else:
+                        with open(self.filename, "wb") as f:
+                            f.write(result.stdout)
+                        self._screen = cv2.imread(self.filename, 0)
+                        self._screen_raw_png = None
                         self._screen_rgba = None
-                        self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-                else:
-                    with open(self.filename, "wb") as f:
-                        f.write(result.stdout)
-                    self._screen = cv2.imread(self.filename, 0)
-                    self._screen_raw_png = None
-                    self._screen_rgba = None
-                    self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                        self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                    if _ipc_st == "need_verify":
+                        self._verify_mumu_ipc_after_adb()
 
                 # New frame -> any popup-free verdict from the previous frame is stale.
                 self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
@@ -11020,24 +11339,28 @@ class RangerGearBot(threading.Thread):
             with _ctx:
                 if getattr(self, "_hung_restarting", False):
                     return
-                result = subprocess.run(
-                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
-                    capture_output=True, timeout=_sc_timeout, **kwargs
-                )
-                if result.returncode == 0 and len(result.stdout) > 100:
-                    if not self._decode_raw_screencap(result.stdout):
-                        img_array = np.frombuffer(result.stdout, np.uint8)
-                        self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
-                        self._screen_raw_png = result.stdout
+                _ipc_st = self._try_mumu_ipc_capture()
+                if _ipc_st is not True:
+                    result = subprocess.run(
+                        [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                        capture_output=True, timeout=_sc_timeout, **kwargs
+                    )
+                    if result.returncode == 0 and len(result.stdout) > 100:
+                        if not self._decode_raw_screencap(result.stdout):
+                            img_array = np.frombuffer(result.stdout, np.uint8)
+                            self._screen = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
+                            self._screen_raw_png = result.stdout
+                            self._screen_rgba = None
+                            self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+                    else:
+                        with open(self.filename, "wb") as f:
+                            f.write(result.stdout)
+                        self._screen = cv2.imread(self.filename, 0)
+                        self._screen_raw_png = None
                         self._screen_rgba = None
-                        self._screen_color = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-                else:
-                    with open(self.filename, "wb") as f:
-                        f.write(result.stdout)
-                    self._screen = cv2.imread(self.filename, 0)
-                    self._screen_raw_png = None
-                    self._screen_rgba = None
-                    self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                        self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
+                    if _ipc_st == "need_verify":
+                        self._verify_mumu_ipc_after_adb()
                 self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
                 self._screen_gen += 1
             # เช็คป๊อปอัพเน็ตทุก net_check_every ภาพ (default 3 แบบเดิม) - ทุกเฟรม x 15 จอ กิน CPU หนัก
@@ -11086,6 +11409,7 @@ class RangerGearBot(threading.Thread):
                 return
             _hung_last_restart = now
         self._hung_restart_t = now
+        self._close_mumu_ipc(retry_delay=30.0)
         idx = None
         try:
             if self.device_id.startswith("emulator-"):
