@@ -161,9 +161,12 @@ def _vpn_fetch_locations():
     print(f"[vpn] loaded {len(VPN_LOCATIONS)} rare regions")
 
 def _vpn_is_connected():
+    import re as _re
     rc, out = _vpn_run(["status"], timeout=30)
-    low = out.lower()
-    return rc == 0 and "connected" in low and "not connected" not in low
+    low = (out or "").lower()
+    if rc != 0 or any(b in low for b in ("disconnected", "not connected", "disconnecting", "reconnecting", "connecting", "connection limit", "limit reached")):
+        return False
+    return bool(_re.search(r"\bconnected\b", low))
 
 def _pick_next_location():
     if not VPN_LOCATIONS: return None

@@ -554,10 +554,36 @@ class VPNRotatorApp:
                 pass
         self.protected_ips = []
 
+    _BAD_STATUS_WORDS = (
+        "disconnected", "not connected", "disconnecting",
+        "reconnecting", "connecting",
+        "connection limit", "limit reached", "disconnect another device",
+        "unable to connect", "failed", "error", "timeout",
+    )
+
+    def get_connection_status(self):
+        """เช็คสถานะ ExpressVPN จริง -> คืน (is_ok: bool, is_limit: bool, raw_text: str)
+        แก้บั๊กเดิมที่ 'connected' in 'disconnected' คืน True ผิดพลาด"""
+        rc, out = self.run_cli(["status"], timeout=20)
+        text = (out or "").strip()
+        if not text:
+            rc2, out2 = self.run_cli(["get", "connectionstate"], timeout=20)
+            text = (out2 or "").strip()
+            if rc != 0:
+                rc = rc2
+        low = text.lower()
+        is_limit = any(k in low for k in (
+            "connection limit", "limit reached", "disconnect another device",
+            "too many", "max connections", "connection_limit",
+        ))
+        if rc != 0 or is_limit or any(bad in low for bad in self._BAD_STATUS_WORDS):
+            return False, is_limit, text
+        ok = bool(re.search(r"\bconnected\b", low))
+        return ok, False, text
+
     def is_connected(self):
-        rc, out = self.run_cli(["status"], timeout=30)
-        low = out.lower()
-        return rc == 0 and "connected" in low and "not connected" not in low
+        ok, _is_limit, _text = self.get_connection_status()
+        return ok
 
     def measure_latency(self, host="1.1.1.1", count=3):
         """วัด ping ผ่าน VPN เพื่อประมาณโหลดของเซิร์ฟเวอร์"""
@@ -627,37 +653,55 @@ class VPNRotatorApp:
     # keyword ที่บอกว่า "server นี้เต็ม/ใช้ไม่ได้" -> ให้สลับ server ใหม่ทันที
     # แทนที่จะ retry server เดิม (เสียเวลา)
     _CONNECT_LIMIT_HINTS = (
-        "connection limit", "too many", "max connections", "limit reached",
+        "connection limit", "connection_limit", "too many", "max connections",
+        "limit reached", "disconnect another device",
         "server full", "capacity", "overload", "rate limit",
         "could not connect", "unable to connect", "failed to connect",
         "connection refused", "timed out", "timeout",
     )
 
-    def connect_vpn(self, location, retries=4):
+    def connect_vpn(self, location, retries=6):
+        """เชื่อมต่อ VPN ถ้าติด Connection Limit / เต็ม / หลุด -> disconnect เคลียร์สถานะแล้วสลับประเทศอื่นทันที
+        คืนชื่อประเทศที่เชื่อมได้จริง (str) หรือ None ถ้าล้มเหลวทุกครั้ง"""
         current = location
+        tried = set()
         for attempt in range(1, retries + 1):
-            if not self.is_running: return False
-            self.log(f"กำลังเชื่อมต่อ -> {current} (ครั้งที่ {attempt})")
-            rc, out = self.run_cli(["connect", current], timeout=180)
-            if rc == 0 and self.is_connected():
+            if not self.is_running:
+                return None
+            tried.add(current)
+            self.log(f"กำลังเชื่อมต่อ -> {current} (ครั้งที่ {attempt}/{retries})")
+            rc, out = self.run_cli(["connect", current], timeout=120)
+            st_ok, st_limit, st_text = self.get_connection_status()
+            if rc == 0 and not st_ok and not st_limit:
+                time.sleep(2)
+                st_ok, st_limit, st_text = self.get_connection_status()
+            if rc == 0 and st_ok:
                 self.log(f"เชื่อมต่อสำเร็จ: {current}")
                 time.sleep(2)
-                return True
-            msg = (out or "").strip()
+                return current
+            msg = ((out or "").strip() + (" | " + st_text if st_text else "")).strip()
             low = msg.lower()
-            # ตรวจว่าเป็น "connect limit" / "server full" ไหม - ถ้าใช่สลับ server ใหม่ทันที
-            is_limit = any(h in low for h in self._CONNECT_LIMIT_HINTS)
-            if is_limit and attempt < retries:
-                # เก็บ server นี้ไว้ว่ามีปัญหา -> pick_next_location จะหลีกเลี่ยง
+            is_limit = st_limit or any(h in low for h in self._CONNECT_LIMIT_HINTS)
+            if is_limit:
+                # เคลียร์สถานะ Connection Limit Reached ด้วย disconnect ก่อนสลับประเทศอื่น
                 self.server_stats[current] = 99999
-                new_loc = self.pick_next_location(current) or current
-                self.log(f"[LIMIT] {current} เต็ม/connect ไม่ได้ ({msg[:60]}) -> สลับ {new_loc} ทันที")
+                self.run_cli(["disconnect"], timeout=20)
+                # เลือกประเทศใหม่ที่ไม่ซ้ำกับที่เพิ่งลองในรอบนี้
+                avail = [x for x in self.locations if x not in tried]
+                new_loc = self.pick_next_location(current)
+                if not new_loc or new_loc in tried:
+                    new_loc = random.choice(avail) if avail else (new_loc or current)
+                self.log(f"[LIMIT] {current} ติด Connection Limit / เชื่อมไม่ได้ ({msg[:80]}) -> สลับไป {new_loc} ทันที")
                 current = new_loc
-                time.sleep(1)   # หน่วงสั้นๆ แทน 3s ปกติ
+                time.sleep(random.uniform(2.0, 4.0))
                 continue
-            self.log(f"เชื่อมต่อล้มเหลว: {msg[:100]}...")
+            self.log(f"เชื่อมต่อล้มเหลว ({current}): {msg[:100]}...")
+            self.run_cli(["disconnect"], timeout=20)
+            avail = [x for x in self.locations if x not in tried]
+            if avail:
+                current = random.choice(avail)
             time.sleep(3)
-        return False
+        return None
 
     def _verify_critical_routes(self):
         """verify Tailscale + LAN route ยังอยู่หลัง VPN connect
@@ -714,7 +758,7 @@ class VPNRotatorApp:
         trigger_hits = 0
 
         self.log("="*40)
-        self.log(f"เริ่มการทำงาน - สลับทุกๆ {interval} วินาที (+ fast-switch เมื่อเจอ .host_wg_trigger)")
+        self.log(f"เริ่มการทำงาน - สลับทุกๆ {interval} วินาที (+ เฝ้าดู Connection Limit/หลุดทุก 15 วิ สลับประเทศทันที)")
 
         while self.is_running:
             if self.shuffle_var.get():
@@ -723,9 +767,10 @@ class VPNRotatorApp:
                 loc = self.locations[idx % len(self.locations)]
                 idx += 1
 
-            if self.connect_vpn(loc):
-                last = loc
-                self.recent_locations.append(loc)
+            connected_loc = self.connect_vpn(loc)
+            if connected_loc:
+                last = connected_loc
+                self.recent_locations.append(connected_loc)
                 if len(self.recent_locations) > 20:
                     self.recent_locations = self.recent_locations[-20:]
                 if self.protect_rdp_var.get():
@@ -736,23 +781,44 @@ class VPNRotatorApp:
                 if self.prefer_low_load_var.get():
                     ms = self.measure_latency()
                     if ms is not None:
-                        self.server_stats[loc] = ms
+                        self.server_stats[connected_loc] = ms
                         ranked = sorted(self.server_stats.items(), key=lambda kv: kv[1])[:3]
                         best = ", ".join(f"{n}:{v}ms" for n, v in ranked)
-                        self.log(f"Ping {loc} = {ms}ms | Top3 โหลดเบา: {best}")
+                        self.log(f"Ping {connected_loc} = {ms}ms | Top3 โหลดเบา: {best}")
             else:
-                # จำว่า server นี้มีปัญหา โดยใส่ ping สูงไว้ให้เลี่ยง
-                self.server_stats[loc] = max(self.server_stats.get(loc, 0), 9999)
-                self.log("ข้ามไปเซิร์ฟเวอร์ถัดไป")
+                # เชื่อมไม่ติด (เช่น Connection Limit Reached) -> ห้ามรอ 800 วิ! พักสั้นๆ แล้วสลับประเทศใหม่ทันที
+                self.server_stats[loc] = max(self.server_stats.get(loc, 0), 99999)
+                retry_wait = random.randint(6, 12)
+                self.log(f"[RETRY] เชื่อม {loc} ไม่สำเร็จ -> พัก {retry_wait} วิ แล้วลองประเทศอื่นทันที")
+                for _ in range(retry_wait):
+                    if not self.is_running:
+                        break
+                    time.sleep(1)
+                continue
 
-            # รอครบ interval หรือเจอ trigger file (จาก login.py: login-failed/fixnet/IP-blocked)
-            # - trigger -> ลบไฟล์ -> rotate ทันที (cool-off 180 วิ กัน agent socket หลุดถี่)
-            # เดิม 30s แต่ agents ต้องการเวลา reconnect ~60-90s หลัง VPN swap
-            # ถ้า rotate ถี่กว่า reconnect window -> agents หลุดถาวร
+            # รอครบ interval หรือเจอ trigger file หรือ VPN หลุด / ติด Connection Limit ระหว่างทาง
             MIN_COOLOFF = 180
+            HEALTH_CHECK_EVERY = 15
             waited = 0
             trigger_fired = False
             while waited < interval and self.is_running:
+                # เฝ้าดูสถานะ ExpressVPN ทุก 15 วิ: ถ้าหลุดหรือขึ้น Connection Limit Reached -> สลับประเทศอื่นทันที!
+                if waited > 0 and waited % HEALTH_CHECK_EVERY == 0:
+                    st_ok, st_limit, st_text = self.get_connection_status()
+                    if not st_ok:
+                        if not st_limit:
+                            # เช็คซ้ำอีกครั้งหลัง 2 วิ กันสะดุดชั่วคราว
+                            time.sleep(2)
+                            st_ok, st_limit, st_text = self.get_connection_status()
+                        if not st_ok:
+                            tag = "Connection Limit Reached" if st_limit else "VPN หลุด/ไม่เชื่อมต่อ"
+                            self.log(f"[WATCHDOG] ตรวจพบ {tag} ระหว่างเชื่อม {last} ({st_text[:80]}) -> เคลียร์และสลับประเทศอื่นทันที!")
+                            self.server_stats[last] = 99999
+                            self.run_cli(["disconnect"], timeout=20)
+                            time.sleep(2)
+                            trigger_fired = True
+                            break
+
                 tf = self._find_trigger_file()
                 if tf and waited >= MIN_COOLOFF:
                     try:
@@ -770,7 +836,7 @@ class VPNRotatorApp:
                 time.sleep(1)
                 waited += 1
             if trigger_fired:
-                continue   # ข้าม `for _ in range(interval)` ไปเริ่มรอบใหม่
+                continue
                 
         if self.disconnect_var.get():
             self.log("กำลังยกเลิกการเชื่อมต่อ VPN...")
