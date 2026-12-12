@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.61"
+BOT_VERSION = "5.9.62"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -714,7 +714,7 @@ class _WebshareProxyBridge:
         import socket as _sock
         import base64 as _b64
         last_err = None
-        for attempt in range(2):
+        for attempt in range(4):
             with self._lock:
                 proxy_cfg = dict(self._current)
             auth_hdr = ""
@@ -725,8 +725,8 @@ class _WebshareProxyBridge:
                 auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
             up = None
             try:
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=15.0)
-                up.settimeout(15.0)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=12.0)
+                up.settimeout(12.0)
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
@@ -748,8 +748,8 @@ class _WebshareProxyBridge:
                     pass
                 status_ln = resp.split(b"\r\n", 1)[0]
                 last_err = OSError(f"upstream CONNECT {status_ln!r}")
-                if attempt == 0:
-                    self.rotate("connect-non200", cooldown_sec=2.0)
+                if attempt < 3:
+                    self.rotate("connect-non200", cooldown_sec=0.0)
             except Exception as e:
                 last_err = e
                 if up is not None:
@@ -757,8 +757,8 @@ class _WebshareProxyBridge:
                         up.close()
                     except Exception:
                         pass
-                if attempt == 0:
-                    self.rotate("connect-err", cooldown_sec=2.0)
+                if attempt < 3:
+                    self.rotate("connect-err", cooldown_sec=0.0)
         raise last_err or OSError("upstream proxy connect failed")
 
     @staticmethod
