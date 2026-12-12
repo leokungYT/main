@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.62"
+BOT_VERSION = "5.9.63"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -758,7 +758,7 @@ class _WebshareProxyBridge:
                     except Exception:
                         pass
                 if attempt < 3:
-                    self.rotate("connect-err", cooldown_sec=0.0)
+                    self.rotate(f"connect-err:{type(e).__name__}", cooldown_sec=0.0)
         raise last_err or OSError("upstream proxy connect failed")
 
     @staticmethod
