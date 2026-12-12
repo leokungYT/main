@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.54"
+BOT_VERSION = "5.9.55"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -944,7 +944,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
         # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และตั้ง iptables NAT redirect TCP
         tproxy_script = (
-            f"(/data/local/tmp/gost -L red://:12345 -F http://10.0.2.2:{int(local_port)} </dev/null >/dev/null 2>&1 &); "
+            f"(/data/local/tmp/gost -L \"red://:12345?sniffing=true&sniffing.fallback=true\" -F http://10.0.2.2:{int(local_port)} </dev/null >/dev/null 2>&1 &); "
             f"iptables -t nat -N LGR_TPROXY 2>/dev/null || true; "
             f"iptables -t nat -F LGR_TPROXY; "
             f"iptables -t nat -A LGR_TPROXY -d 0.0.0.0/8 -j RETURN; "
