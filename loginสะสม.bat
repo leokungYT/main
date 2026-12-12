@@ -47,6 +47,9 @@ echo       Starting program (Proxy Webshare Mode)...
 echo =========================================
 echo.
 
+taskkill /F /IM swap_bot.exe >nul 2>&1
+for /f "tokens=1" %%P in ('wmic process where "name='python.exe' or name='pythonw.exe'" get ProcessId^,CommandLine 2^>nul ^| findstr /I "swap_bot.py"') do taskkill /F /PID %%P >nul 2>&1
+
 set "LGR_NET_MODE=2"
 python login.py --net-mode 2
 echo.

@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.60"
+BOT_VERSION = "5.9.61"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -930,6 +930,19 @@ class _WebshareProxyManager:
                 os.remove(self._trigger_path)
         except OSError:
             pass
+
+        # เปิด Windows Firewall ให้ python.exe ก่อน bind 0.0.0.0 กันหน้าต่าง Firewall เด้ง
+        if os.name == "nt":
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(
+                    ["netsh", "advfirewall", "firewall", "add", "rule",
+                     "name=LGR_Python_Webshare", "dir=in", "action=allow",
+                     f"program={sys.executable}", "enable=yes"],
+                    capture_output=True, timeout=4, check=False, **_kw
+                )
+            except Exception:
+                pass
 
         ports_map = {}
         for dev in devices:
@@ -17002,6 +17015,18 @@ if __name__ == "__main__":
         _ensure_swap_bot_running()
     elif _net_mode == "2":
         print("[NET-MODE] บังคับใช้โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
+        # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
+        if os.name == "nt":
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(["taskkill", "/F", "/IM", "swap_bot.exe"], capture_output=True, timeout=4, check=False, **_kw)
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*swap_bot.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                    capture_output=True, timeout=6, check=False, **_kw
+                )
+            except Exception:
+                pass
     else:
         print("[NET-MODE] เลือก 3 = WireGuard (เปิดใช้ WireGuard .conf ในอีมูฯ)")
     if not args.skip_warp:
