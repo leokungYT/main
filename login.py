@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.58"
+BOT_VERSION = "5.9.59"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14404,7 +14404,7 @@ class RangerGearBot(threading.Thread):
                             self.click("img/refresh.png", similarity=0.8)
                             print(f"[{self.device_id}] Clicked refresh.png")
                             self._wg_after_refresh()
-                            sleep(1.5)
+                            sleep(0.5)
                             break
                         sleep(0.4)
                     
@@ -14414,34 +14414,41 @@ class RangerGearBot(threading.Thread):
                         _shot = self._save_debug_screen("refresh-miss")
                         print(f"[{self.device_id}] [REFRESH] ไม่เจอ refresh.png (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
                               + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-                    # 3) รอ check.png แล้วกด
+                    # 3) รอ check.png (หรือ fixok/fixokk) แล้วกด
                     print(f"[{self.device_id}] Step 3: waiting for check.png (20s timeout)...")
                     check_wait_start = time.time()
                     while time.time() - check_wait_start < 20:
                         self.capture_screen()
+                        _early_ok = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                        if _early_ok:
+                            print(f"[{self.device_id}] Found {os.path.basename(_early_ok)}! Clicking...")
+                            self.click(_early_ok, similarity=0.8)
+                            sleep(0.3)
+                            break
                         if self.exists_in_cache("img/check.png"):
                             print(f"[{self.device_id}] Found check.png! Clicking...")
                             self.click("img/check.png")
-                            sleep(1)
-                            # หลังกด check -> รอดู fixid ก่อน 2 วิ
-                            found_fixid_after_check = False
-                            for _ in range(2):
+                            sleep(0.3)
+                            # หลังกด check -> เช็ค fixid / fixok / fixokk / fikcheck ทันที
+                            for _ in range(4):
                                 self.capture_screen()
                                 if self.exists_in_cache("img/fixid.png"):
                                     print(f"[{self.device_id}] Found fixid.png right after check! Re-routing...")
-                                    found_fixid_after_check = True
                                     break
-                                sleep(0.4)
-                            
-                            if found_fixid_after_check:
-                                break
-
-                            if self.exists_in_cache("img/fikcheck.png", similarity=0.8):
-                                print(f"[{self.device_id}] Found fikcheck.png after check! Clicking...")
-                                self.click("img/fikcheck.png", similarity=0.8)
-                                sleep(0.4)
+                                _ok_hit = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                                if _ok_hit:
+                                    print(f"[{self.device_id}] Found {os.path.basename(_ok_hit)} after check! Clicking...")
+                                    self.click(_ok_hit, similarity=0.8)
+                                    sleep(0.3)
+                                    break
+                                if self.exists_in_cache("img/fikcheck.png", similarity=0.8):
+                                    print(f"[{self.device_id}] Found fikcheck.png after check! Clicking...")
+                                    self.click("img/fikcheck.png", similarity=0.8)
+                                    sleep(0.3)
+                                    break
+                                sleep(0.25)
                             break
-                        sleep(0.4)
+                        sleep(0.25)
                     
                     continue
                 finally:
@@ -14457,36 +14464,36 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] Found refresh.png (no fixid), clicking refresh -> check...")
                     self.click("img/refresh.png", similarity=0.8)
                     self._wg_after_refresh()
-                    sleep(1.5)
+                    sleep(0.5)
                     
                     check_wait_start = time.time()
                     while time.time() - check_wait_start < 60:
                         self.capture_screen()
+                        _early_ok = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                        if _early_ok:
+                            print(f"[{self.device_id}] Found {os.path.basename(_early_ok)}! Clicking...")
+                            self.click(_early_ok, similarity=0.8)
+                            sleep(0.3)
+                            break
                         if self.exists_in_cache("img/check.png"):
                             print(f"[{self.device_id}] Found check.png! Clicking...")
                             self.click("img/check.png")
-                            sleep(1)
-                            # หลังกด check -> รอดู fixid ก่อน 2 วิ
-                            found_fixid_after_check = False
-                            for _ in range(2):
+                            sleep(0.3)
+                            # หลังกด check -> เช็ค fixid / fixok / fixokk ทันที
+                            for _ in range(4):
                                 self.capture_screen()
                                 if self.exists_in_cache("img/fixid.png"):
                                     print(f"[{self.device_id}] Found fixid.png right after check! Re-routing...")
-                                    found_fixid_after_check = True
                                     break
-                                sleep(0.4)
-                            
-                            if found_fixid_after_check:
-                                break
-                            
-                            # หลังกด check -> หา fixok ด้วย
-                            self.capture_screen()
-                            if self.exists_in_cache("img/fixok.png"):
-                                print(f"[{self.device_id}] Found fixok.png after check! Clicking...")
-                                self.click("img/fixok.png")
-                                sleep(0.4)
+                                _ok_hit = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                                if _ok_hit:
+                                    print(f"[{self.device_id}] Found {os.path.basename(_ok_hit)} after check! Clicking...")
+                                    self.click(_ok_hit, similarity=0.8)
+                                    sleep(0.3)
+                                    break
+                                sleep(0.25)
                             break
-                        sleep(0.4)
+                        sleep(0.25)
                     
                     continue
                 finally:
