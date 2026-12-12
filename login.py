@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.51"
+BOT_VERSION = "5.9.52"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -866,6 +866,120 @@ def _webshare_apply_proxy(adb_cmd, device_id):
     port = _webshare_port_for_device(device_id)
     if port:
         _emu_set_proxy(adb_cmd, device_id, port)
+
+
+_GOST_VERSION = "3.3.3"
+_GOST_LOCK = None
+try:
+    import threading as _thr_gost
+    _GOST_LOCK = _thr_gost.Lock()
+except Exception:
+    pass
+
+
+def _ensure_gost_binary(arch="amd64"):
+    """ดาวน์โหลด gost static binary (go-gost/gost) เก็บไว้ใน bin/gost_<arch> ครั้งเดียว"""
+    import tarfile as _tf
+    import urllib.request as _ur
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    _bin_dir = os.path.join(_script_dir, "bin")
+    os.makedirs(_bin_dir, exist_ok=True)
+    out_path = os.path.join(_bin_dir, f"gost_{arch}")
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 1_000_000:
+        return out_path
+    lock = _GOST_LOCK or _threading2.Lock()
+    with lock:
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 1_000_000:
+            return out_path
+        url = f"https://github.com/go-gost/gost/releases/download/v{_GOST_VERSION}/gost_{_GOST_VERSION}_linux_{arch}.tar.gz"
+        tgz_path = out_path + ".tar.gz"
+        print(f"[WEBSHARE] กำลังดาวน์โหลด gost ({arch}) สำหรับ transparent proxy: {url}")
+        req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with _ur.urlopen(req, timeout=60) as resp, open(tgz_path, "wb") as f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+        with _tf.open(tgz_path, "r:gz") as tf:
+            member = next((m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == "gost"), None)
+            if not member:
+                raise RuntimeError("ไม่พบไฟล์ gost ใน archive")
+            with tf.extractfile(member) as src, open(out_path + ".tmp", "wb") as dst:
+                dst.write(src.read())
+        os.replace(out_path + ".tmp", out_path)
+        try:
+            os.remove(tgz_path)
+        except OSError:
+            pass
+        print(f"[WEBSHARE] ดาวน์โหลด gost ({arch}) สำเร็จ -> {out_path}")
+        return out_path
+
+
+def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
+    """รัน gost transparent TCP redirect + iptables LGR_TPROXY บนอีมูฯ
+    เพื่อให้ทั้ง Java HTTP และ Native C++ socket ของเกมวิ่งออก Webshare Proxy ทั้งหมด"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        r = subprocess.run([*prefix, "shell", "uname", "-m"], capture_output=True, text=True, timeout=6, **kw)
+        mach = (r.stdout or "").strip().lower()
+        arch = "arm64" if ("aarch64" in mach or "arm64" in mach) else "amd64"
+        local_gost = _ensure_gost_binary(arch)
+
+        # เช็คว่าบนอีมูฯ มี /data/local/tmp/gost แล้วหรือยัง
+        chk = subprocess.run([*prefix, "shell", "ls -l /data/local/tmp/gost 2>/dev/null"],
+                             capture_output=True, text=True, timeout=6, **kw)
+        if "/data/local/tmp/gost" not in (chk.stdout or ""):
+            subprocess.run([*prefix, "push", local_gost, "/data/local/tmp/gost"],
+                           capture_output=True, timeout=45, check=False, **kw)
+            subprocess.run([*prefix, "shell", "chmod", "755", "/data/local/tmp/gost"],
+                           capture_output=True, timeout=6, check=False, **kw)
+
+        # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และตั้ง iptables NAT redirect TCP
+        tproxy_script = (
+            f"pkill -f '/data/local/tmp/gost' 2>/dev/null || killall -9 gost 2>/dev/null || true; "
+            f"nohup /data/local/tmp/gost -L red://:12345 -F http://10.0.2.2:{int(local_port)} >/dev/null 2>&1 & "
+            f"iptables -t nat -N LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -F LGR_TPROXY; "
+            f"iptables -t nat -A LGR_TPROXY -d 0.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 10.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 127.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 172.16.0.0/12 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 224.0.0.0/4 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 240.0.0.0/4 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp -j REDIRECT --to-ports 12345; "
+            f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -A OUTPUT -p tcp -j LGR_TPROXY; "
+            f"echo TPROXY_OK"
+        )
+        res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
+                             capture_output=True, text=True, timeout=15, **kw)
+        if "TPROXY_OK" in (res.stdout or ""):
+            print(f"[WEBSHARE] [{device_id}] Transparent Proxy (gost+iptables -> :{local_port}) พร้อมใช้งาน ✓")
+        else:
+            err = (res.stderr or res.stdout or "").strip()[:120]
+            print(f"[WEBSHARE] [{device_id}] ⚠️ ตั้งค่า transparent proxy ไม่สมบูรณ์: {err}")
+    except Exception as e:
+        print(f"[WEBSHARE] [{device_id}] ⚠️ setup tproxy ล้มเหลว: {e}")
+
+
+def _webshare_clear_tproxy(adb_cmd, device_id):
+    """ล้าง iptables LGR_TPROXY + ปิด gost บนอีมูฯ (ใช้ตอนสลับกลับ ExpressVPN)"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    cmd = (
+        "iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
+        "pkill -f '/data/local/tmp/gost' 2>/dev/null || killall -9 gost 2>/dev/null || true"
+    )
+    try:
+        subprocess.run([*prefix, "shell", f"su -c '{cmd}'"], capture_output=True, timeout=10, check=False, **kw)
+    except Exception:
+        pass
 
 
 def _ensure_frida_server(adb_cmd, device_id=None):
@@ -16852,10 +16966,21 @@ if __name__ == "__main__":
             _ws_manager = _WebshareProxyManager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
+            # ติดตั้ง gost + iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมทั้ง Java HTTP + C++ socket ของเกม)
+            import threading as _ws_thr
+            _ws_threads = []
             for _d in devices:
                 _webshare_apply_proxy(adb_path, _d)
+                _p = _webshare_port_for_device(_d)
+                if _p:
+                    _t = _ws_thr.Thread(target=_webshare_setup_tproxy, args=(adb_path, _d, _p), daemon=True)
+                    _t.start()
+                    _ws_threads.append(_t)
+            for _t in _ws_threads:
+                _t.join(timeout=60)
     else:
         for _d in devices:
+            _webshare_clear_tproxy(adb_path, _d)
             _emu_clear_proxy(adb_path, _d)
 
     # === ล้างเน็ตทุกจอก่อนเริ่ม: ปิด VPN (WireGuard) ที่ค้าง + ล้าง proxy ค้าง แล้วเช็คว่าออกเน็ตได้ ===
