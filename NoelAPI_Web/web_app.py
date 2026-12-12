@@ -713,21 +713,35 @@ def _account_units(name: str, directory: str = None):
     from lgrgs_api.client.api import LgrgsApi, ApiError
     acc = store.load(name, directory or store.DEFAULT_DIR)
     if acc is None: raise FileNotFoundError(name)
-    api = LgrgsApi()
-    api.load_cookies(acc.cookies)
+    api = runner.open_session(acc) if hasattr(runner, "open_session") else LgrgsApi()
+    if not hasattr(runner, "open_session"):
+        api.load_cookies(acc.cookies)
     lr = None
     try:
         lr = api.login()
     except ApiError as exc:
-        # 401 at /login on a stale guestCookie — try reading /home directly
-        if str(exc.code) not in ("401", "403"): raise
+        if str(exc.code) not in ("401", "403"):
+            raise
+        if getattr(acc, "refresh_user_token", None) and hasattr(runner, "renew_session"):
+            try:
+                acc = runner.renew_session(acc)
+                api = runner.open_session(acc, fresh=True)
+                lr = api.login()
+            except Exception:
+                lr = None
     # refresh cookies (LF_AC rotated on success)
     try:
         for k, v in api.dump_cookies().items():
             if k in store.KEEP_COOKIES: acc.cookies[k] = v
         store.save(acc, directory or store.DEFAULT_DIR)
     except Exception: pass
-    home = api.call("GET", "/home")
+    try:
+        home = api.call("GET", "/home")
+    except ApiError as exc:
+        if str(exc.code) == "401" and lr is not None:
+            home = getattr(lr, "raw", None) or {}
+        else:
+            raise
     seen = set(); codes = []; team = []
     teams = (home or {}).get("playerUnitTeams") or {}
     if isinstance(teams, dict):
