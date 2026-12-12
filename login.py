@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.59"
+BOT_VERSION = "5.9.60"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -16992,33 +16992,16 @@ if __name__ == "__main__":
 
     print_startup_banner()
 
-    # === สลับโหมดเน็ตใน CMD ก่อนเริ่มบอท: 1 = ExpressVPN, 2 = Proxy Webshare, 3 = WireGuard ===
+    # === บังคับใช้โหมด 2 (Proxy Webshare ล้วน) อัตโนมัติ ไม่ถามใน CMD และไม่เปิด swap_bot.py ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
     if _net_mode not in ("1", "2", "3"):
-        print("\n" + "=" * 54)
-        print("  เลือกโหมดเชื่อมต่อเน็ต (Network Mode)")
-        print("    1 = ExpressVPN (swap_bot.py)")
-        print("    2 = Proxy Webshare (proxy.txt)")
-        print("    3 = WireGuard (.conf ในอีมูฯ)")
-        print("=" * 54)
-        while True:
-            try:
-                _choice = input("กรุณาเลือก (1, 2 หรือ 3) [ค่าเริ่มต้น 1]: ").strip()
-            except EOFError:
-                _choice = "1"
-            if _choice == "":
-                _net_mode = "1"
-                break
-            if _choice in ("1", "2", "3"):
-                _net_mode = _choice
-                break
-            print("กรุณาพิมพ์ 1, 2 หรือ 3 เท่านั้นครับ")
+        _net_mode = "2"
     os.environ["LGR_NET_MODE"] = _net_mode
     if _net_mode == "1":
         print("[NET-MODE] เลือก 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
     elif _net_mode == "2":
-        print("[NET-MODE] เลือก 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt)")
+        print("[NET-MODE] บังคับใช้โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
     else:
         print("[NET-MODE] เลือก 3 = WireGuard (เปิดใช้ WireGuard .conf ในอีมูฯ)")
     if not args.skip_warp:
