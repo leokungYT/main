@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.56"
+BOT_VERSION = "5.9.57"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -953,9 +953,14 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
         subprocess.run([*prefix, "shell", "su -c 'pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true'"],
                        capture_output=True, timeout=6, check=False, **kw)
 
-        # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และตั้ง iptables NAT redirect TCP
+        # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และเช็คว่ารันอยู่จริงก่อนเปิด iptables
         tproxy_script = (
-            f"(/data/local/tmp/gost -L \"red://:12345?sniffing=true&sniffing.fallback=true\" -F http://10.0.2.2:{int(local_port)} </dev/null >/dev/null 2>&1 &); "
+            f"rm -f /data/local/tmp/gost.log; "
+            f"(/data/local/tmp/gost -L \"red://:12345?sniffing=true&sniffing.timeout=1s&sniffing.fallback=true\" -F http://10.0.2.2:{int(local_port)} </dev/null >/data/local/tmp/gost.log 2>&1 &); "
+            f"sleep 0.5; "
+            f"if ! pgrep -f \"/[d]ata/local/tmp/gost\" >/dev/null 2>&1 && ! ps -ef 2>/dev/null | grep -q \"/[d]ata/local/tmp/gost\"; then "
+            f"  echo GOST_DEAD; cat /data/local/tmp/gost.log 2>/dev/null | head -n 5; exit 1; "
+            f"fi; "
             f"iptables -t nat -N LGR_TPROXY 2>/dev/null || true; "
             f"iptables -t nat -F LGR_TPROXY; "
             f"iptables -t nat -A LGR_TPROXY -d 0.0.0.0/8 -j RETURN; "
