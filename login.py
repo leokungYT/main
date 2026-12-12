@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.55"
+BOT_VERSION = "5.9.56"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -709,18 +709,28 @@ class _WebshareProxyBridge:
                 return
             method, target = parts[0].upper(), parts[1]
 
-            with self._lock:
-                proxy_cfg = dict(self._current)
-
-            auth_hdr = ""
-            if proxy_cfg.get("user") or proxy_cfg.get("password"):
-                token = _b64.b64encode(
-                    f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
-                ).decode("ascii")
-                auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
-
-            up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=15.0)
-            up.settimeout(15.0)
+            up = None
+            last_err = None
+            for attempt in range(2):
+                with self._lock:
+                    proxy_cfg = dict(self._current)
+                auth_hdr = ""
+                if proxy_cfg.get("user") or proxy_cfg.get("password"):
+                    token = _b64.b64encode(
+                        f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
+                    ).decode("ascii")
+                    auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
+                try:
+                    up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=12.0)
+                    up.settimeout(12.0)
+                    break
+                except Exception as e:
+                    last_err = e
+                    up = None
+                    if attempt == 0:
+                        self.rotate("connect-err", cooldown_sec=2.0)
+            if up is None:
+                raise last_err or OSError("upstream proxy connect failed")
 
             if method == "CONNECT":
                 connect_req = (
@@ -744,6 +754,7 @@ class _WebshareProxyBridge:
                     up.settimeout(None)
                     self._relay(cli, up)
                 else:
+                    self.rotate("connect-non200", cooldown_sec=2.0)
                     cli.sendall(resp if resp else b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
             else:
                 filtered_headers = [
@@ -11445,6 +11456,8 @@ class RangerGearBot(threading.Thread):
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
+        if _webshare_mode():
+            _signal_host_vpn_rotate(f"fixnet {self.device_id}")
         return os.path.basename(path)
 
     def _popup_monitor_loop(self):
