@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.52"
+BOT_VERSION = "5.9.53"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -936,10 +936,13 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             subprocess.run([*prefix, "shell", "chmod", "755", "/data/local/tmp/gost"],
                            capture_output=True, timeout=6, check=False, **kw)
 
+        # ปิด gost เก่าก่อน (ใช้ [g]ost กัน pkill -f ฆ่า shell ตัวเอง!)
+        subprocess.run([*prefix, "shell", "su -c 'pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true'"],
+                       capture_output=True, timeout=6, check=False, **kw)
+
         # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และตั้ง iptables NAT redirect TCP
         tproxy_script = (
-            f"pkill -f '/data/local/tmp/gost' 2>/dev/null || killall -9 gost 2>/dev/null || true; "
-            f"nohup /data/local/tmp/gost -L red://:12345 -F http://10.0.2.2:{int(local_port)} >/dev/null 2>&1 & "
+            f"(/data/local/tmp/gost -L red://:12345 -F http://10.0.2.2:{int(local_port)} </dev/null >/dev/null 2>&1 &); "
             f"iptables -t nat -N LGR_TPROXY 2>/dev/null || true; "
             f"iptables -t nat -F LGR_TPROXY; "
             f"iptables -t nat -A LGR_TPROXY -d 0.0.0.0/8 -j RETURN; "
@@ -974,7 +977,7 @@ def _webshare_clear_tproxy(adb_cmd, device_id):
         "iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
         "iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
         "iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
-        "pkill -f '/data/local/tmp/gost' 2>/dev/null || killall -9 gost 2>/dev/null || true"
+        "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true"
     )
     try:
         subprocess.run([*prefix, "shell", f"su -c '{cmd}'"], capture_output=True, timeout=10, check=False, **kw)
