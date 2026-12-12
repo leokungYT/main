@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.57"
+BOT_VERSION = "5.9.58"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -616,8 +616,8 @@ class _WebshareProxyBridge:
 
         self._srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
         self._srv.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
-        self._srv.bind(("127.0.0.1", 0))
-        self._srv.listen(64)
+        self._srv.bind(("0.0.0.0", 0))
+        self._srv.listen(128)
         self._srv.settimeout(1.0)
         self.local_port = self._srv.getsockname()[1]
 
@@ -666,20 +666,142 @@ class _WebshareProxyBridge:
             _thr.Thread(target=self._handle_client, args=(cli,), daemon=True).start()
 
     @staticmethod
+    def _parse_tls_sni(data):
+        try:
+            if len(data) < 43 or data[0] != 0x16:
+                return ""
+            p = 5 + 4 + 2 + 32
+            sid_len = data[p]
+            p += 1 + sid_len
+            if p + 2 > len(data):
+                return ""
+            cs_len = int.from_bytes(data[p:p + 2], "big")
+            p += 2 + cs_len
+            if p >= len(data):
+                return ""
+            comp_len = data[p]
+            p += 1 + comp_len
+            if p + 2 > len(data):
+                return ""
+            ext_total = int.from_bytes(data[p:p + 2], "big")
+            p += 2
+            end = min(len(data), p + ext_total)
+            while p + 4 <= end:
+                et = int.from_bytes(data[p:p + 2], "big")
+                el = int.from_bytes(data[p + 2:p + 4], "big")
+                body = data[p + 4:p + 4 + el]
+                if et == 0 and len(body) >= 5:
+                    name_len = int.from_bytes(body[3:5], "big")
+                    return body[5:5 + name_len].decode("latin-1", "ignore").strip()
+                p += 4 + el
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _tune_sock(s):
+        import socket as _sock
+        try:
+            s.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        try:
+            s.setsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
+
+    def _open_upstream_connect(self, host, port):
+        import socket as _sock
+        import base64 as _b64
+        last_err = None
+        for attempt in range(2):
+            with self._lock:
+                proxy_cfg = dict(self._current)
+            auth_hdr = ""
+            if proxy_cfg.get("user") or proxy_cfg.get("password"):
+                token = _b64.b64encode(
+                    f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
+                ).decode("ascii")
+                auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
+            up = None
+            try:
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=15.0)
+                up.settimeout(15.0)
+                connect_req = (
+                    f"CONNECT {host}:{port} HTTP/1.1\r\n"
+                    f"Host: {host}:{port}\r\n"
+                    f"{auth_hdr}"
+                    f"Proxy-Connection: keep-alive\r\n\r\n"
+                ).encode("latin-1")
+                up.sendall(connect_req)
+                resp = b""
+                while b"\r\n\r\n" not in resp and len(resp) < 16384:
+                    chunk = up.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                if b" 200 " in resp.split(b"\r\n", 1)[0]:
+                    return up, resp
+                try:
+                    up.close()
+                except Exception:
+                    pass
+                status_ln = resp.split(b"\r\n", 1)[0]
+                last_err = OSError(f"upstream CONNECT {status_ln!r}")
+                if attempt == 0:
+                    self.rotate("connect-non200", cooldown_sec=2.0)
+            except Exception as e:
+                last_err = e
+                if up is not None:
+                    try:
+                        up.close()
+                    except Exception:
+                        pass
+                if attempt == 0:
+                    self.rotate("connect-err", cooldown_sec=2.0)
+        raise last_err or OSError("upstream proxy connect failed")
+
+    @staticmethod
     def _relay(sock_a, sock_b):
         import select as _sel
+        import time as _t
+        socks = [sock_a, sock_b]
+        for s in socks:
+            try:
+                s.setblocking(False)
+            except OSError:
+                pass
+        last_io = _t.monotonic()
         try:
-            sockets = [sock_a, sock_b]
             while True:
-                r, _, _ = _sel.select(sockets, [], [], 300.0)
-                if not r:
+                r, _, err = _sel.select(socks, [], socks, 5.0)
+                if err:
                     break
+                if not r:
+                    if _t.monotonic() - last_io > 90.0:
+                        break
+                    continue
+                last_io = _t.monotonic()
                 for s in r:
-                    data = s.recv(65536)
+                    dst = sock_b if s is sock_a else sock_a
+                    try:
+                        data = s.recv(32768)
+                    except BlockingIOError:
+                        continue
                     if not data:
                         return
-                    dst = sock_b if s is sock_a else sock_a
-                    dst.sendall(data)
+                    view = memoryview(data)
+                    sent = 0
+                    while sent < len(view):
+                        try:
+                            n = dst.send(view[sent:])
+                            if n <= 0:
+                                return
+                            sent += n
+                        except BlockingIOError:
+                            _, w, _ = _sel.select([], [dst], [], 5.0)
+                            if not w:
+                                return
         except Exception:
             pass
 
@@ -688,7 +810,23 @@ class _WebshareProxyBridge:
         import base64 as _b64
         up = None
         try:
-            cli.settimeout(15.0)
+            self._tune_sock(cli)
+            cli.settimeout(20.0)
+            peek = cli.recv(8192, _sock.MSG_PEEK)
+            if not peek:
+                return
+
+            # 1) Transparent TLS redirect (iptables DNAT -> ClientHello with SNI)
+            if peek[0:1] == b"\x16":
+                sni = self._parse_tls_sni(peek)
+                if not sni:
+                    return
+                up, _ = self._open_upstream_connect(sni, 443)
+                self._tune_sock(up)
+                self._relay(cli, up)
+                return
+
+            # 2) Explicit HTTP CONNECT or HTTP request (global http_proxy / transparent port 80)
             buf = b""
             while b"\r\n\r\n" not in buf and len(buf) < 65536:
                 chunk = cli.recv(8192)
@@ -709,67 +847,54 @@ class _WebshareProxyBridge:
                 return
             method, target = parts[0].upper(), parts[1]
 
-            up = None
-            last_err = None
-            for attempt in range(2):
-                with self._lock:
-                    proxy_cfg = dict(self._current)
-                auth_hdr = ""
-                if proxy_cfg.get("user") or proxy_cfg.get("password"):
-                    token = _b64.b64encode(
-                        f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
-                    ).decode("ascii")
-                    auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
-                try:
-                    up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=12.0)
-                    up.settimeout(12.0)
-                    break
-                except Exception as e:
-                    last_err = e
-                    up = None
-                    if attempt == 0:
-                        self.rotate("connect-err", cooldown_sec=2.0)
-            if up is None:
-                raise last_err or OSError("upstream proxy connect failed")
-
             if method == "CONNECT":
-                connect_req = (
-                    f"CONNECT {target} HTTP/1.1\r\n"
-                    f"Host: {target}\r\n"
-                    f"{auth_hdr}"
-                    f"Proxy-Connection: keep-alive\r\n\r\n"
-                ).encode("latin-1")
-                up.sendall(connect_req)
-                resp = b""
-                while b"\r\n\r\n" not in resp and len(resp) < 16384:
-                    chunk = up.recv(4096)
-                    if not chunk:
-                        break
-                    resp += chunk
-                if b" 200 " in resp.split(b"\r\n", 1)[0]:
-                    cli.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    if rest:
-                        up.sendall(rest)
-                    cli.settimeout(None)
-                    up.settimeout(None)
-                    self._relay(cli, up)
+                if ":" in target:
+                    h, p_s = target.rsplit(":", 1)
+                    port = int(p_s) if p_s.isdigit() else 443
                 else:
-                    self.rotate("connect-non200", cooldown_sec=2.0)
-                    cli.sendall(resp if resp else b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
-            else:
-                filtered_headers = [
-                    ln for ln in lines[1:]
-                    if not ln.lower().startswith((b"proxy-authorization:", b"proxy-connection:", b"connection:"))
-                ]
-                if auth_hdr:
-                    filtered_headers.append(auth_hdr.rstrip("\r\n").encode("latin-1"))
-                filtered_headers.append(b"Connection: close")
-                filtered_headers.append(b"Proxy-Connection: close")
-                rebuilt = lines[0] + b"\r\n" + b"\r\n".join(filtered_headers) + b"\r\n\r\n" + rest
-                up.sendall(rebuilt)
-                cli.settimeout(None)
-                up.settimeout(None)
+                    h, port = target, 443
+                up, _ = self._open_upstream_connect(h.strip("[]"), port)
+                self._tune_sock(up)
+                cli.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                if rest:
+                    up.sendall(rest)
                 self._relay(cli, up)
+                return
+
+            # Plain HTTP (explicit http://... OR transparent port 80 with Host header)
+            import urllib.parse as _up
+            if target.lower().startswith(("http://", "https://")):
+                sp = _up.urlsplit(target)
+                host = sp.hostname or ""
+                port = sp.port or (443 if sp.scheme == "https" else 80)
+                rel = (sp.path or "/") + (f"?{sp.query}" if sp.query else "")
+                first_out = f"{method} {rel} HTTP/1.1".encode("latin-1")
+            else:
+                host_hdr = ""
+                for ln in lines[1:]:
+                    if ln.lower().startswith(b"host:"):
+                        host_hdr = ln.split(b":", 1)[1].decode("latin-1", "ignore").strip()
+                        break
+                if ":" in host_hdr:
+                    h, p_s = host_hdr.rsplit(":", 1)
+                    host = h.strip("[]")
+                    port = int(p_s) if p_s.isdigit() else 80
+                else:
+                    host, port = host_hdr.strip("[]"), 80
+                first_out = lines[0]
+            if not host:
+                return
+
+            up, _ = self._open_upstream_connect(host, port)
+            self._tune_sock(up)
+            filtered_headers = [
+                ln for ln in lines[1:]
+                if not ln.lower().startswith((b"proxy-authorization:", b"proxy-connection:", b"connection:"))
+            ]
+            filtered_headers.append(b"Connection: close")
+            rebuilt = first_out + b"\r\n" + b"\r\n".join(filtered_headers) + b"\r\n\r\n" + rest
+            up.sendall(rebuilt)
+            self._relay(cli, up)
         except Exception:
             try:
                 cli.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -881,120 +1006,129 @@ def _webshare_apply_proxy(adb_cmd, device_id):
         _emu_set_proxy(adb_cmd, device_id, port)
 
 
-_GOST_VERSION = "3.3.3"
-_GOST_LOCK = None
-try:
-    import threading as _thr_gost
-    _GOST_LOCK = _thr_gost.Lock()
-except Exception:
-    pass
-
-
-def _ensure_gost_binary(arch="amd64"):
-    """ดาวน์โหลด gost static binary (go-gost/gost) เก็บไว้ใน bin/gost_<arch> ครั้งเดียว"""
-    import tarfile as _tf
-    import urllib.request as _ur
-    _script_dir = os.path.dirname(os.path.abspath(__file__))
-    _bin_dir = os.path.join(_script_dir, "bin")
-    os.makedirs(_bin_dir, exist_ok=True)
-    out_path = os.path.join(_bin_dir, f"gost_{arch}")
-    if os.path.isfile(out_path) and os.path.getsize(out_path) > 1_000_000:
-        return out_path
-    lock = _GOST_LOCK or _threading2.Lock()
-    with lock:
-        if os.path.isfile(out_path) and os.path.getsize(out_path) > 1_000_000:
-            return out_path
-        url = f"https://github.com/go-gost/gost/releases/download/v{_GOST_VERSION}/gost_{_GOST_VERSION}_linux_{arch}.tar.gz"
-        tgz_path = out_path + ".tar.gz"
-        print(f"[WEBSHARE] กำลังดาวน์โหลด gost ({arch}) สำหรับ transparent proxy: {url}")
-        req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with _ur.urlopen(req, timeout=60) as resp, open(tgz_path, "wb") as f:
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                f.write(chunk)
-        with _tf.open(tgz_path, "r:gz") as tf:
-            member = next((m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == "gost"), None)
-            if not member:
-                raise RuntimeError("ไม่พบไฟล์ gost ใน archive")
-            with tf.extractfile(member) as src, open(out_path + ".tmp", "wb") as dst:
-                dst.write(src.read())
-        os.replace(out_path + ".tmp", out_path)
+def _webshare_detect_host_ip(adb_cmd, device_id, local_port):
+    """หา IP ของเครื่อง Windows ที่อีมูฯ ติดต่อได้จริง (10.0.2.2 -> default gateway -> adb reverse)"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    candidates = ["10.0.2.2"]
+    try:
+        r = subprocess.run([*prefix, "shell", "ip", "route"], capture_output=True, text=True, timeout=6, **kw)
+        for ln in (r.stdout or "").splitlines():
+            if ln.startswith("default via "):
+                gw = ln.split()[2].strip()
+                if gw and gw not in candidates:
+                    candidates.append(gw)
+                break
+    except Exception:
+        pass
+    for ip in candidates:
+        cmd = f"(toybox nc -w 2 {ip} {int(local_port)} </dev/null >/dev/null 2>&1 && echo OPEN) || (nc -w 2 {ip} {int(local_port)} </dev/null >/dev/null 2>&1 && echo OPEN) || echo SHUT"
         try:
-            os.remove(tgz_path)
-        except OSError:
+            r = subprocess.run([*prefix, "shell", cmd], capture_output=True, text=True, timeout=6, **kw)
+            if "OPEN" in (r.stdout or ""):
+                return ip, False
+        except Exception:
             pass
-        print(f"[WEBSHARE] ดาวน์โหลด gost ({arch}) สำเร็จ -> {out_path}")
-        return out_path
+    # Fallback: adb reverse tcp:<port> tcp:<port>
+    try:
+        subprocess.run([*prefix, "reverse", f"tcp:{int(local_port)}", f"tcp:{int(local_port)}"],
+                       capture_output=True, timeout=6, check=False, **kw)
+        return "127.0.0.1", True
+    except Exception:
+        return "10.0.2.2", False
 
 
 def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
-    """รัน gost transparent TCP redirect + iptables LGR_TPROXY บนอีมูฯ
-    เพื่อให้ทั้ง Java HTTP และ Native C++ socket ของเกมวิ่งออก Webshare Proxy ทั้งหมด"""
+    """ตั้งค่า hybrid proxy แบบ proxy_bridge.py ของ api-meoz:
+    1) iptables DNAT พอร์ต 443/80 ตรงไปที่ bridge บน Windows (อ่าน TLS SNI / HTTP Host)
+    2) บล็อก UDP 443 (QUIC) เพื่อให้เกมใช้ TCP 443 ผ่าน Proxy 100%
+    3) ไม่ต้องลง binary gost ในอีมูฯ"""
     prefix = _adb_prefix(adb_cmd, device_id)
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        r = subprocess.run([*prefix, "shell", "uname", "-m"], capture_output=True, text=True, timeout=6, **kw)
-        mach = (r.stdout or "").strip().lower()
-        arch = "arm64" if ("aarch64" in mach or "arm64" in mach) else "amd64"
-        local_gost = _ensure_gost_binary(arch)
+        # เปิด Windows Firewall ให้พอร์ต bridge (best-effort)
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["netsh", "advfirewall", "firewall", "add", "rule",
+                     f"name=LGRProxy{int(local_port)}", "dir=in", "action=allow",
+                     "protocol=TCP", f"localport={int(local_port)}"],
+                    capture_output=True, timeout=4, check=False, **kw
+                )
+            except Exception:
+                pass
 
-        # เช็คว่าบนอีมูฯ มี /data/local/tmp/gost แล้วหรือยัง
-        chk = subprocess.run([*prefix, "shell", "ls -l /data/local/tmp/gost 2>/dev/null"],
-                             capture_output=True, text=True, timeout=6, **kw)
-        if "/data/local/tmp/gost" not in (chk.stdout or ""):
-            subprocess.run([*prefix, "push", local_gost, "/data/local/tmp/gost"],
-                           capture_output=True, timeout=45, check=False, **kw)
-            subprocess.run([*prefix, "shell", "chmod", "755", "/data/local/tmp/gost"],
-                           capture_output=True, timeout=6, check=False, **kw)
-
-        # ปิด gost เก่าก่อน (ใช้ [g]ost กัน pkill -f ฆ่า shell ตัวเอง!)
+        # ปิด gost เก่าถ้ามีค้างจากเวอร์ชั่นก่อน
         subprocess.run([*prefix, "shell", "su -c 'pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true'"],
                        capture_output=True, timeout=6, check=False, **kw)
 
-        # สตาร์ท gost ใหม่ชี้ไป 10.0.2.2:<local_port> และเช็คว่ารันอยู่จริงก่อนเปิด iptables
+        host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
+        endpoint = f"{host_ip}:{int(local_port)}"
+        subprocess.run([*prefix, "shell", "settings", "put", "global", "http_proxy", endpoint],
+                       capture_output=True, timeout=6, check=False, **kw)
+
+        if use_reverse:
+            target_act = f"-j REDIRECT --to-ports {int(local_port)}"
+            masq_cmd = ""
+        else:
+            target_act = f"-j DNAT --to-destination {endpoint}"
+            masq_cmd = (
+                f"iptables -t nat -C POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null "
+                f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
+            )
+
         tproxy_script = (
-            f"rm -f /data/local/tmp/gost.log; "
-            f"(/data/local/tmp/gost -L \"red://:12345?sniffing=true&sniffing.timeout=1s&sniffing.fallback=true\" -F http://10.0.2.2:{int(local_port)} </dev/null >/data/local/tmp/gost.log 2>&1 &); "
-            f"sleep 0.5; "
-            f"if ! pgrep -f \"/[d]ata/local/tmp/gost\" >/dev/null 2>&1 && ! ps -ef 2>/dev/null | grep -q \"/[d]ata/local/tmp/gost\"; then "
-            f"  echo GOST_DEAD; cat /data/local/tmp/gost.log 2>/dev/null | head -n 5; exit 1; "
-            f"fi; "
-            f"iptables -t nat -N LGR_TPROXY 2>/dev/null || true; "
-            f"iptables -t nat -F LGR_TPROXY; "
-            f"iptables -t nat -A LGR_TPROXY -d 0.0.0.0/8 -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -d 10.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -N LGR_TPROXY; "
             f"iptables -t nat -A LGR_TPROXY -d 127.0.0.0/8 -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 10.0.0.0/8 -j RETURN; "
             f"iptables -t nat -A LGR_TPROXY -d 172.16.0.0/12 -j RETURN; "
             f"iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -d 224.0.0.0/4 -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -d 240.0.0.0/4 -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -p tcp -j REDIRECT --to-ports 12345; "
-            f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
-            f"iptables -t nat -A OUTPUT -p tcp -j LGR_TPROXY; "
+            f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d {host_ip} -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            f"iptables -t nat -I OUTPUT 1 -j LGR_TPROXY; "
+            f"{masq_cmd}"
+            f"iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -N LGR_TPROXY_UDP; "
+            f"iptables -A LGR_TPROXY_UDP -d 127.0.0.0/8 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 10.0.0.0/8 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 172.16.0.0/12 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
             f"echo TPROXY_OK"
         )
         res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
                              capture_output=True, text=True, timeout=15, **kw)
         if "TPROXY_OK" in (res.stdout or ""):
-            print(f"[WEBSHARE] [{device_id}] Transparent Proxy (gost+iptables -> :{local_port}) พร้อมใช้งาน ✓")
+            mode_lbl = "adb-reverse" if use_reverse else f"DNAT->{endpoint}"
+            print(f"[WEBSHARE] [{device_id}] Hybrid Proxy ({mode_lbl}) พร้อมใช้งาน ✓")
         else:
             err = (res.stderr or res.stdout or "").strip()[:120]
-            print(f"[WEBSHARE] [{device_id}] ⚠️ ตั้งค่า transparent proxy ไม่สมบูรณ์: {err}")
+            print(f"[WEBSHARE] [{device_id}] ⚠️ ตั้งค่า Hybrid Proxy ไม่สมบูรณ์: {err}")
     except Exception as e:
-        print(f"[WEBSHARE] [{device_id}] ⚠️ setup tproxy ล้มเหลว: {e}")
+        print(f"[WEBSHARE] [{device_id}] ⚠️ setup hybrid proxy ล้มเหลว: {e}")
 
 
 def _webshare_clear_tproxy(adb_cmd, device_id):
-    """ล้าง iptables LGR_TPROXY + ปิด gost บนอีมูฯ (ใช้ตอนสลับกลับ ExpressVPN)"""
+    """ล้าง iptables LGR_TPROXY + LGR_TPROXY_UDP + ปิด gost เก่าบนอีมูฯ"""
     prefix = _adb_prefix(adb_cmd, device_id)
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     cmd = (
         "iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; "
         "iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
         "iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
+        "iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
+        "iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
+        "iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
         "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true"
     )
     try:
