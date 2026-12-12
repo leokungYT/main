@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.50"
+BOT_VERSION = "5.9.51"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -669,7 +669,7 @@ class _WebshareProxyBridge:
         try:
             sockets = [sock_a, sock_b]
             while True:
-                r, _, _ = _sel.select(sockets, [], [], 30.0)
+                r, _, _ = _sel.select(sockets, [], [], 300.0)
                 if not r:
                     break
                 for s in r:
@@ -746,10 +746,12 @@ class _WebshareProxyBridge:
             else:
                 filtered_headers = [
                     ln for ln in lines[1:]
-                    if not ln.lower().startswith(b"proxy-authorization:")
+                    if not ln.lower().startswith((b"proxy-authorization:", b"proxy-connection:", b"connection:"))
                 ]
                 if auth_hdr:
                     filtered_headers.append(auth_hdr.rstrip("\r\n").encode("latin-1"))
+                filtered_headers.append(b"Connection: close")
+                filtered_headers.append(b"Proxy-Connection: close")
                 rebuilt = lines[0] + b"\r\n" + b"\r\n".join(filtered_headers) + b"\r\n\r\n" + rest
                 up.sendall(rebuilt)
                 cli.settimeout(None)
@@ -7058,7 +7060,11 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
     def _clear_proxy_for_device(self):
-        """Best-effort clean-up for proxy settings when disabled or restarting."""
+        """Best-effort clean-up for proxy settings when disabled or restarting.
+        (ถ้าอยู่ในโหมด Proxy Webshare จะไม่ลบ proxy ทิ้ง แต่จะตั้ง proxy Webshare ของจอนี้ให้แทน)"""
+        if _webshare_mode():
+            _webshare_apply_proxy(self.adb_cmd, self.device_id)
+            return True
         try:
             # ":0" = ล้าง proxy แบบที่ Android ยอมรับแน่นอน (ใส่ "" บางเวอร์ชันไม่ถือว่าล้าง) แล้วลบคีย์ทิ้ง
             self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "settings", "put", "global", "http_proxy", ":0"], timeout=12)
