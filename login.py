@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.53"
+BOT_VERSION = "5.9.54"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -34,6 +34,8 @@ KILL_VPN_HARDCODED = True
 #   configmain.json "login_min_gap_sec": 45 -> เว้นระยะระหว่าง login บนบอตเดียวกัน (กันเซิร์ฟฟลายจาก IP เดียว)
 #   เมื่อเปิด: fingerprint = IP + udid + UA คงที่, จังหวะยิงเท่านั้นที่ป้องกันแบน
 def _no_proxy_mode():
+    if os.environ.get("LGR_NET_MODE", "").strip() == "3":
+        return False
     if KILL_VPN_HARDCODED:
         return True
     try:
@@ -4001,6 +4003,11 @@ def load_config():
     #    no_proxy_mode=1 -> kill switch ชนะทุก flag อื่น (รวม wg_enabled=1 ที่ค้างจากรอบเก่า)
     #    wg_enabled=0 -> ข้ามทั้ง resolve + clear + wg_gen (เสียเวลา startup ฟรี)
     #    use_host_vpn=1 -> VPN อยู่บน Windows host - ข้าม resolve + gen ทั้งหมด (ไม่แตะโฟลเดอร์ wg/)
+    if os.environ.get("LGR_NET_MODE", "").strip() == "3":
+        config["no_proxy_mode"] = 0
+        config["use_host_vpn"] = 0
+        config["wg_enabled"] = 1
+
     if _no_proxy_mode():
         pass
     elif int(config.get("use_host_vpn", 0) or 0):
@@ -16821,37 +16828,40 @@ if __name__ == "__main__":
     parser.add_argument("--minimized", action="store_true", help="Minimize window")
     parser.add_argument("--skip-warp", action="store_true", help="Skip Cloudflare WARP bootstrap")
     parser.add_argument("--skip-pip", action="store_true", help="Skip Python dependency check/install")
-    parser.add_argument("--net-mode", type=str, choices=["1", "2"], help="1 = ExpressVPN, 2 = Proxy Webshare")
+    parser.add_argument("--net-mode", type=str, choices=["1", "2", "3"], help="1 = ExpressVPN, 2 = Proxy Webshare, 3 = WireGuard")
     args = parser.parse_args()
 
     print_startup_banner()
 
-    # === สลับโหมดเน็ตใน CMD ก่อนเริ่มบอท: 1 = ExpressVPN, 2 = Proxy Webshare ===
+    # === สลับโหมดเน็ตใน CMD ก่อนเริ่มบอท: 1 = ExpressVPN, 2 = Proxy Webshare, 3 = WireGuard ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
-    if _net_mode not in ("1", "2"):
+    if _net_mode not in ("1", "2", "3"):
         print("\n" + "=" * 54)
         print("  เลือกโหมดเชื่อมต่อเน็ต (Network Mode)")
         print("    1 = ExpressVPN (swap_bot.py)")
         print("    2 = Proxy Webshare (proxy.txt)")
+        print("    3 = WireGuard (.conf ในอีมูฯ)")
         print("=" * 54)
         while True:
             try:
-                _choice = input("กรุณาเลือก (1 หรือ 2) [ค่าเริ่มต้น 1]: ").strip()
+                _choice = input("กรุณาเลือก (1, 2 หรือ 3) [ค่าเริ่มต้น 1]: ").strip()
             except EOFError:
                 _choice = "1"
             if _choice == "":
                 _net_mode = "1"
                 break
-            if _choice in ("1", "2"):
+            if _choice in ("1", "2", "3"):
                 _net_mode = _choice
                 break
-            print("กรุณาพิมพ์ 1 หรือ 2 เท่านั้นครับ")
+            print("กรุณาพิมพ์ 1, 2 หรือ 3 เท่านั้นครับ")
     os.environ["LGR_NET_MODE"] = _net_mode
     if _net_mode == "1":
         print("[NET-MODE] เลือก 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
-    else:
+    elif _net_mode == "2":
         print("[NET-MODE] เลือก 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt)")
+    else:
+        print("[NET-MODE] เลือก 3 = WireGuard (เปิดใช้ WireGuard .conf ในอีมูฯ)")
     if not args.skip_warp:
         ensure_warp_bootstrap()
     if not args.skip_pip:
