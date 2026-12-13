@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.69"
+BOT_VERSION = "5.9.70"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -602,7 +602,7 @@ def load_proxy_pool(path=None):
 class _WebshareProxyBridge:
     """Local HTTP/CONNECT proxy forwarder สำหรับ 1 จอ -> ยิงออก Webshare พร้อม Basic Auth"""
 
-    def __init__(self, device_id, pool, cursor_ref, cursor_lock):
+    def __init__(self, device_id, pool, cursor_ref, cursor_lock, bad_proxies=None, bad_lock=None):
         import socket as _sock
         import threading as _thr
         self.device_id = device_id
@@ -610,8 +610,8 @@ class _WebshareProxyBridge:
         self._cursor_ref = cursor_ref
         self._cursor_lock = cursor_lock
         self._lock = _thr.Lock()
-        self._bad_proxies = {}  # raw -> expire_ts (ข้าม proxy ที่ต่อไม่ติดชั่วคราว 5 นาที)
-        self._bad_lock = _thr.Lock()
+        self._bad_proxies = bad_proxies if bad_proxies is not None else {}
+        self._bad_lock = bad_lock if bad_lock is not None else _thr.Lock()
         self._current = self._pick_next()
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
@@ -946,6 +946,8 @@ class _WebshareProxyManager:
             _random.shuffle(self.pool)
         self.cursor = [0]
         self.cursor_lock = _thr.Lock()
+        self.bad_proxies = {}
+        self.bad_lock = _thr.Lock()
         self.bridges = {}
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
@@ -973,7 +975,7 @@ class _WebshareProxyManager:
 
         ports_map = {}
         for dev in devices:
-            br = _WebshareProxyBridge(dev, self.pool, self.cursor, self.cursor_lock)
+            br = _WebshareProxyBridge(dev, self.pool, self.cursor, self.cursor_lock, self.bad_proxies, self.bad_lock)
             self.bridges[dev] = br
             ports_map[dev] = br.local_port
             print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()}")
