@@ -41,17 +41,55 @@ if !UPDATE_COUNT! GTR 0 (
 )
 
 :start_program
-echo.
-echo =========================================
-echo       Starting program (Proxy Webshare Mode)...
-echo =========================================
-echo.
-
-taskkill /F /IM swap_bot.exe >nul 2>&1
-for /f "tokens=1" %%P in ('wmic process where "name='python.exe' or name='pythonw.exe'" get ProcessId^,CommandLine 2^>nul ^| findstr /I "swap_bot.py"') do taskkill /F /PID %%P >nul 2>&1
-
-set "LGR_NET_MODE=2"
-python login.py --net-mode 2
+if exist "%~dp0proxy.txt" (
+    echo.
+    echo =========================================
+    echo       Found proxy.txt -^> Proxy Webshare Mode
+    echo =========================================
+    echo.
+    taskkill /F /IM swap_bot.exe >nul 2>&1
+    for /f "tokens=1" %%P in ('wmic process where "name='python.exe' or name='pythonw.exe'" get ProcessId^,CommandLine 2^>nul ^| findstr /I "swap_bot.py"') do taskkill /F /PID %%P >nul 2>&1
+    set "LGR_NET_MODE=2"
+    python login.py --net-mode 2
+) else (
+    echo.
+    echo =========================================
+    echo       No proxy.txt -^> Launching ExpressVPN + swap_bot.py
+    echo =========================================
+    echo.
+    set "EVPN_EXE="
+    set "P1=C:\Program Files (x86)\ExpressVPN\expressvpn-ui\ExpressVPN.exe"
+    set "P2=C:\Program Files\ExpressVPN\expressvpn-ui\ExpressVPN.exe"
+    set "P3=C:\Program Files (x86)\ExpressVPN\ExpressVPN.exe"
+    set "P4=C:\Program Files\ExpressVPN\ExpressVPN.exe"
+    if exist "!P1!" set "EVPN_EXE=!P1!"
+    if "!EVPN_EXE!"=="" if exist "!P2!" set "EVPN_EXE=!P2!"
+    if "!EVPN_EXE!"=="" if exist "!P3!" set "EVPN_EXE=!P3!"
+    if "!EVPN_EXE!"=="" if exist "!P4!" set "EVPN_EXE=!P4!"
+    if not "!EVPN_EXE!"=="" (
+        tasklist /FI "IMAGENAME eq ExpressVPN.exe" 2>nul | find /I "ExpressVPN.exe" >nul
+        if !errorlevel! equ 1 (
+            echo [*] starting ExpressVPN
+            start "" "!EVPN_EXE!"
+            echo [*] waiting 8s for ExpressVPN to boot...
+            timeout /t 8 /nobreak >nul
+        ) else (
+            echo [OK] ExpressVPN already running
+        )
+    )
+    set "SWAP_PY=%~dp0swap_bot\swap_bot.py"
+    if exist "!SWAP_PY!" (
+        wmic process where "name='python.exe' or name='pythonw.exe'" get CommandLine 2>nul | find /I "swap_bot.py" >nul
+        if !errorlevel! equ 1 (
+            echo [*] starting swap_bot.py
+            start "" /D "%~dp0swap_bot" pythonw "!SWAP_PY!"
+        ) else (
+            echo [OK] swap_bot already running
+        )
+    )
+    set "LGR_NET_MODE=1"
+    python login.py --net-mode 1
+)
 echo.
 echo =========================================
 echo       python login.py ended / error

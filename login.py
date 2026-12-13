@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.64"
+BOT_VERSION = "5.9.65"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -17015,16 +17015,21 @@ if __name__ == "__main__":
 
     print_startup_banner()
 
-    # === บังคับใช้โหมด 2 (Proxy Webshare ล้วน) อัตโนมัติ ไม่ถามใน CMD และไม่เปิด swap_bot.py ===
+    # === สลับโหมดอัตโนมัติตามไฟล์ proxy.txt: เจอ proxy.txt = Webshare (2), ไม่เจอ = ExpressVPN (1) ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
     if _net_mode not in ("1", "2", "3"):
-        _net_mode = "2"
+        _auto_pool = load_proxy_pool()
+        _net_mode = "2" if _auto_pool else "1"
+        if _auto_pool:
+            print(f"[NET-MODE] พบ proxy.txt ({len(_auto_pool)} รายการ) -> ใช้โหมด 2 = Proxy Webshare")
+        else:
+            print("[NET-MODE] ไม่พบ proxy.txt (หรือไฟล์ว่าง) -> สลับกลับไปใช้โหมด 1 = ExpressVPN")
     os.environ["LGR_NET_MODE"] = _net_mode
     if _net_mode == "1":
-        print("[NET-MODE] เลือก 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
+        print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
     elif _net_mode == "2":
-        print("[NET-MODE] บังคับใช้โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
+        print("[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
         # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
         if os.name == "nt":
             try:
