@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.63"
+BOT_VERSION = "5.9.64"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -626,6 +626,11 @@ class _WebshareProxyBridge:
 
     def _pick_next(self):
         with self._cursor_lock:
+            if self._cursor_ref[0] > 0 and self._cursor_ref[0] % len(self._pool) == 0:
+                try:
+                    _random.SystemRandom().shuffle(self._pool)
+                except Exception:
+                    _random.shuffle(self._pool)
             idx = self._cursor_ref[0] % len(self._pool)
             self._cursor_ref[0] += 1
             return self._pool[idx]
@@ -917,7 +922,11 @@ class _WebshareProxyManager:
 
     def __init__(self, devices, pool):
         import threading as _thr
-        self.pool = pool
+        self.pool = list(pool)
+        try:
+            _random.SystemRandom().shuffle(self.pool)
+        except Exception:
+            _random.shuffle(self.pool)
         self.cursor = [0]
         self.cursor_lock = _thr.Lock()
         self.bridges = {}
@@ -7463,8 +7472,9 @@ class RangerGearBot(threading.Thread):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         # Reset stale network/proxy state before each file/job. This prevents a
         # reused emulator from keeping a previous IP/proxy binding across files.
-        # (proxy ฟรีถูกถอดออกแล้ว - เหลือแค่ล้างของที่ค้างในอีมูฯ)
         self._clear_proxy_for_device()
+        if _webshare_mode():
+            _signal_host_vpn_rotate(f"reroll {self.device_id}")
         # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
         if _no_proxy_mode():
             self._force_kill_wg_on_emu()
