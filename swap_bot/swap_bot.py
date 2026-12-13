@@ -227,28 +227,26 @@ class VPNRotatorApp:
             if s and len(s) > 1:
                 locations.append(s)
                 
-        # STRICT whitelist: เฉพาะที่อยู่ใน RARE_COUNTRIES เท่านั้น
-        # ไม่มี fallback — ประเทศยอดนิยม/ไม่รู้จัก = ไม่เอา
-        rare_lower = {c.lower() for c in RARE_COUNTRIES}
+        # ใช้ทุกประเทศ/โซนที่ ExpressVPN มีทั้งหมด (ไม่จำกัดแค่ RARE_COUNTRIES แล้ว)
+        # เพื่อให้หมุนสุ่มได้เยอะ ไม่วนซ้ำกลุ่มเดิม
         picked = set()
         for loc in locations:
-            low = loc.lower()
-            if any(rare in low for rare in rare_lower):
-                picked.add(loc)
+            s = loc.strip()
+            if s:
+                picked.add(s)
         self.locations = sorted(picked)
 
         if not self.locations:
             self.locations = list(FALLBACK_LOCATIONS)
-            self.log("ดึงข้อมูลไม่สำเร็จ ใช้รายชื่อประเทศ rare สำรอง (Fallback)")
+            self.log("ดึงข้อมูลไม่สำเร็จ ใช้รายชื่อประเทศสำรอง (Fallback)")
 
-        # shard pool ตาม hostname: หมุน list ให้แต่ละเครื่องเริ่มคนละตำแหน่ง
-        # เครื่อง A กับ B จะหยิบประเทศคนละก้อนก่อน -> ลด overlap
-        n = len(self.locations)
-        if n > 0:
-            offset = self.machine_seed % n
-            self.locations = self.locations[offset:] + self.locations[:offset]
+        # สุ่มลำดับทุกประเทศอิสระต่อเครื่อง
+        try:
+            random.SystemRandom().shuffle(self.locations)
+        except Exception:
+            random.shuffle(self.locations)
 
-        self.log(f"พบ {len(self.locations)} ประเทศ rare (host={self.machine_id}, offset={self.machine_seed % max(n,1)})")
+        self.log(f"พบ {len(self.locations)} ประเทศ/โซนทั้งหมด (สุ่มอิสระ host={self.machine_id})")
 
     def get_rdp_client_ips(self):
         """คืน IP ของเครื่องที่ remote เข้ามาที่ port 3389"""
@@ -620,35 +618,26 @@ class VPNRotatorApp:
         return pool
 
     def pick_next_location(self, last):
-        """เลือก location รอบต่อไป — shard ตาม hostname + recent history + ping"""
-        # กัน rotate ซ้ำเครื่องตัวเองใน 4 ครั้งล่าสุด
-        recent_ban = set(self.recent_locations[-4:])
+        """สุ่มเลือก location จากทุกประเทศ/โซนของ ExpressVPN (ไม่วนลูปกลุ่มเล็ก)"""
+        # กันซ้ำใน 15 ครั้งล่าสุด (หรือครึ่งหนึ่งของจำนวนประเทศทั้งหมด)
+        ban_n = min(15, max(1, len(self.locations) // 2))
+        recent_ban = set(self.recent_locations[-ban_n:])
         if last:
             recent_ban.add(last)
 
-        full = [x for x in self.locations if x not in recent_ban] or \
-               [x for x in self.locations if x != last] or list(self.locations)
+        candidates = [x for x in self.locations if x not in recent_ban] or \
+                     [x for x in self.locations if x != last] or list(self.locations)
 
-        # shard: 80% หยิบจากโซนของเครื่องนี้ก่อน (ลดชนเครื่องอื่น)
-        shard = [x for x in self._shard_pool() if x not in recent_ban]
-        candidates = shard if (shard and random.random() < 0.8) else full
-
-        if not self.prefer_low_load_var.get() or not self.shuffle_var.get():
-            if self.shuffle_var.get():
-                return random.choice(candidates)
+        if not self.shuffle_var.get():
             return None  # caller จะจัดการ round-robin
 
-        # ยังไม่เคยลอง — สำรวจก่อน
-        untested = [x for x in candidates if x not in self.server_stats]
-        if untested:
-            return random.choice(untested)
+        if not self.prefer_low_load_var.get():
+            return random.choice(candidates)
 
-        # มี stats: top 40% ของ shard, epsilon 15% สุ่มจากทั้ง pool
-        ranked = sorted(candidates, key=lambda x: self.server_stats.get(x, 99999))
-        top_n = max(1, (len(ranked) * 2) // 5)
-        if random.random() < 0.15:
-            return random.choice(full)
-        return random.choice(ranked[:top_n])
+        # ถ้าเปิด prefer_low_load: ตัดตัวที่เคย ping พัง (99999ms) ออกก่อน แล้วสุ่มจากทุกประเทศที่เหลือ
+        healthy = [x for x in candidates if self.server_stats.get(x, 0) < 90000]
+        pool = healthy if healthy else candidates
+        return random.choice(pool)
 
     # keyword ที่บอกว่า "server นี้เต็ม/ใช้ไม่ได้" -> ให้สลับ server ใหม่ทันที
     # แทนที่จะ retry server เดิม (เสียเวลา)
