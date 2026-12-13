@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.65"
+BOT_VERSION = "5.9.66"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14408,6 +14408,10 @@ class RangerGearBot(threading.Thread):
                 try:
                     self._login_fixid_count += 1
                     print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), fixok -> refresh -> check...")
+                    if _webshare_mode() and self._login_fixid_count > 5:
+                        print(f"[{self.device_id}] [WEBSHARE] ติด fixid เกิน 5 รอบ ({self._login_fixid_count}/15) -> สลับ Proxy ทันที!")
+                        _signal_host_vpn_rotate(f"fixid-{self._login_fixid_count} {self.device_id}")
+                        sleep(0.5)
                     
                     if self._login_fixid_count >= 15:
                         print(f"[{self.device_id}] fixid limit reached (15 times)! Failing...")
