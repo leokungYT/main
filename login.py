@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.71"
+BOT_VERSION = "5.9.72"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11037,9 +11037,10 @@ class RangerGearBot(threading.Thread):
     # =========================================================
     @staticmethod
     def _tmpl_wants_color(template_path):
-        # raid-boss ทั้งโฟลเดอร์ (raid-boss1-6, back, checkpoint-rainboss) และ fixkaibynew โหลดดิบเป็นสี
+        # raid-boss ทั้งโฟลเดอร์ (raid-boss1-6, back, checkpoint-rainboss) และ fixkaibynew* โหลดดิบเป็นสี
         p = str(template_path).replace("\\", "/").lower()
-        return "/raid-boss/" in p or p.endswith("/fixkaibynew.bmp") or p == "fixkaibynew.bmp"
+        base = os.path.basename(p)
+        return "/raid-boss/" in p or base.startswith("fixkaibynew")
 
     @classmethod
     def _get_template(cls, template_path):
@@ -11481,12 +11482,13 @@ class RangerGearBot(threading.Thread):
         sleep(0.5) # Wait for UI to process text input
 
     # รูปไก่บี้ทุกแบบ - เพิ่มตัวใหม่ที่นี่ที่เดียว ทุกจุดที่เช็คใช้ลิสต์นี้ร่วมกัน
-    KAIBY_IMAGES = ("img/kaiby.png", "img/kaiby1.png", "img/kaiby2.bmp", "img/fixkaibynew.bmp")
+    KAIBY_IMAGES = ("img/kaiby.png", "img/kaiby1.png", "img/kaiby2.bmp")
+    FIXKAIBYNEW_STEMS = ("img/fixkaibynew", "img/fixkaibynew1", "img/fixkaibynew2")
 
-    def _match_fixkaibynew(self, similarity=0.85):
-        """เช็ค img/fixkaibynew.bmp แบบสี (BGR) + ยืนยันความมืดของแพตช์
-        กันหลอนหลอดไฟสว่างหน้า Lobby ปกติ (template มี mean ~10.8 บนพื้นมืด)"""
-        tmpl = self._get_template("img/fixkaibynew.bmp")
+    def _match_fixkaibynew_path(self, path, similarity=0.85):
+        """เช็ครูป fixkaibynew* แบบสี (BGR); ถ้าตัว template มืด (mean < 25 เช่นหลอดไฟมืด)
+        จะยืนยันความมืดของแพตช์บนจอ (mean <= 40) กันหลอนหลอดไฟสว่างหน้า Lobby ปกติ"""
+        tmpl = self._get_template(path)
         if tmpl is None:
             return False
         screen, tmpl = self._screen_for(tmpl)
@@ -11498,14 +11500,26 @@ class RangerGearBot(threading.Thread):
             _, max_val, _, max_loc = cv2.minMaxLoc(res)
             if max_val < sim:
                 return False
-            h, w = tmpl.shape[:2]
-            x, y = max_loc
-            patch = screen[y:y + h, x:x + w]
-            if float(patch.mean()) > 40.0:
-                return False
+            if float(tmpl.mean()) < 25.0:
+                h, w = tmpl.shape[:2]
+                x, y = max_loc
+                patch = screen[y:y + h, x:x + w]
+                if float(patch.mean()) > 40.0:
+                    return False
             return True
         except Exception:
             return False
+
+    def _find_fixkaibynew(self, similarity=0.85):
+        """เช็ค fixkaibynew / fixkaibynew1 / fixkaibynew2 (รองรับทั้ง .bmp และ .png) คืนชื่อไฟล์ที่เจอหรือ None"""
+        for stem in self.FIXKAIBYNEW_STEMS:
+            for ext in (".bmp", ".png"):
+                path = stem + ext
+                if self._get_template(path) is not None:
+                    if self._match_fixkaibynew_path(path, similarity=similarity):
+                        return os.path.basename(path)
+                    break
+        return None
 
     def find_kaiby(self, similarity=0.95):
         """คืนชื่อรูปไก่บี้ตัวแรกที่เจอบนจอที่จับไว้ (None = ไม่เจอ)
@@ -11513,12 +11527,9 @@ class RangerGearBot(threading.Thread):
         คืนชื่อไฟล์กลับไปด้วย จะได้ log ได้ว่าเจอตัวไหน โดยไม่ต้องไล่เช็คซ้ำอีกรอบ
         """
         for path in self.KAIBY_IMAGES:
-            if path == "img/fixkaibynew.bmp":
-                if self._match_fixkaibynew(similarity=similarity):
-                    return os.path.basename(path)
-            elif self.exists_in_cache(path, similarity=similarity):
+            if self.exists_in_cache(path, similarity=similarity):
                 return os.path.basename(path)
-        return None
+        return self._find_fixkaibynew(similarity=similarity)
 
     def _log_pos_cache(self, every_sec=120):
         """Occasionally report how often the remembered positions are paying off."""
@@ -11842,10 +11853,11 @@ class RangerGearBot(threading.Thread):
         self._last_popup_scan = now
         taps_at_entry = self._tap_count
 
-        # หลบไก่บี้ (kaibyskip=1): เจอ fixkaibynew.bmp จุดไหนก็ตามระหว่าง login/ทำงาน -> ปิดแอพ + ส่งไป kaiby/ + เริ่ม ID ใหม่ทันที
+        # หลบไก่บี้ (kaibyskip=1): เจอ fixkaibynew / fixkaibynew1 / fixkaibynew2 จุดไหนก็ตามระหว่าง login/ทำงาน -> ปิดแอพ + ส่งไป kaiby/ + เริ่ม ID ใหม่ทันที
         if config.get("kaibyskip", 0) == 1 and getattr(self, "_in_main_login", False):
-            if self._match_fixkaibynew(similarity=0.85):
-                raise KaibyDetectedError("พบ fixkaibynew.bmp (หลบไก่บี้)")
+            _fk_hit = self._find_fixkaibynew(similarity=0.85)
+            if _fk_hit:
+                raise KaibyDetectedError(f"พบ {_fk_hit} (หลบไก่บี้)")
 
         # checkline.png: Full original flow (synced with ranger-gear.py)
         if self.exists_in_cache("img/checkline.png", similarity=0.8):
