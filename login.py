@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.68"
+BOT_VERSION = "5.9.69"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -610,9 +610,9 @@ class _WebshareProxyBridge:
         self._cursor_ref = cursor_ref
         self._cursor_lock = cursor_lock
         self._lock = _thr.Lock()
-        self._current = self._pick_next()
         self._bad_proxies = {}  # raw -> expire_ts (ข้าม proxy ที่ต่อไม่ติดชั่วคราว 5 นาที)
         self._bad_lock = _thr.Lock()
+        self._current = self._pick_next()
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
 
