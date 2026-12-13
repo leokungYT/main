@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.70"
+BOT_VERSION = "5.9.71"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -2235,6 +2235,11 @@ def _fetch_wg_key():
 
 class WGNotUpError(RestartTimeoutError):
     """ต่อ VPN ไม่ขึ้น (wg_required) - ไม่ใช่ความผิดของไฟล์ -> คืนไฟล์กลับคิว ไม่ส่ง login-failed"""
+    pass
+
+
+class KaibyDetectedError(RestartTimeoutError):
+    """เจอรูปไก่บี้ (เช่น fixkaibynew.bmp) ขณะเปิดหลบไก่บี้ (kaibyskip=1) -> ปิดแอพ ส่งไป kaiby/ และเริ่ม ID ใหม่ทันที"""
     pass
 
 class SimpleUIStats:
@@ -10420,6 +10425,7 @@ class RangerGearBot(threading.Thread):
                         login_start_time = time.time()
                         self._fixid_fail = False
                         self._fixid_bad_file = False
+                        self._in_main_login = True
                         try:
                             status = self.main_login(injected_file)
                         except WGNotUpError as _wg_e:
@@ -10427,10 +10433,16 @@ class RangerGearBot(threading.Thread):
                             _reason = str(_wg_e) or "VPN ไม่ขึ้น"
                             print(f"[{self.device_id}] คืนไฟล์กลับคิว (ไม่ส่ง login-failed): {_reason}")
                             self.clear_and_restart()
+                        except KaibyDetectedError as _ke:
+                            status = "kaiby"
+                            print(f"[{self.device_id}] ⚠️ {_ke} -> ปิดแอพ ส่งไป kaiby/ และเริ่ม ID ใหม่ทันที")
+                            self.clear_and_restart()
                         except RestartTimeoutError:
                             status = "timeout"
                             print(f"[{self.device_id}] Caught 500s Timeout!")
                             self.clear_and_restart()
+                        finally:
+                            self._in_main_login = False
                         
                         if status == "wg_retry":
                             # ไฟล์ยังอยู่ที่เดิม ปล่อย lock ข้างล่าง แล้วพักก่อนลองใหม่ (รอใส่ไฟล์ .conf / VPN กลับมา)
@@ -10532,6 +10544,18 @@ class RangerGearBot(threading.Thread):
                     # Always ensure lock is removed after processing (handle_success/failure moves the file)
                     self._release_file_lock(xml_file)
                     
+                except KaibyDetectedError as _ke:
+                    print(f"[{self.device_id}] ⚠️ {_ke} -> ปิดแอพ ส่งไป kaiby/ และเริ่ม ID ใหม่ทันที")
+                    try:
+                        self.clear_and_restart()
+                    except Exception:
+                        pass
+                    self.handle_kaiby(xml_file)
+                    ui_stats.update_hero("❌ ไก่บี้")
+                    self.update_gui_status("Kaiby Detected", "error")
+                    self._release_file_lock(xml_file)
+                    self.first_loop_done = False
+                    sleep(1)
                 except RestartTimeoutError:
                     # หมดเวลาที่จุดอื่นนอกเหนือจาก main_login (first_loop / inject / ฯลฯ)
                     # เก็บกวาดแล้วไปไฟล์ถัดไป ไม่ให้ thread ตายไปเงียบ ๆ
@@ -10860,14 +10884,24 @@ class RangerGearBot(threading.Thread):
             if not injected:
                 return "failed"
             self.first_loop_done = False
+            self._in_main_login = True
             try:
                 return self.main_login(injected)
+            except KaibyDetectedError as _ke:
+                print(f"[{self.device_id}] [RECOVER] ⚠️ {_ke} -> ปิดแอพ ส่งไป kaiby/")
+                try:
+                    self.clear_and_restart()
+                except Exception:
+                    pass
+                return "kaiby"
             except RestartTimeoutError:
                 try:
                     self.clear_and_restart()
                 except Exception:
                     pass
                 return "timeout"
+            finally:
+                self._in_main_login = False
         except Exception as e:
             print(f"[{self.device_id}] [RECOVER] error: {e}", flush=True)
             return "failed"
@@ -11003,9 +11037,9 @@ class RangerGearBot(threading.Thread):
     # =========================================================
     @staticmethod
     def _tmpl_wants_color(template_path):
-        # raid-boss ทั้งโฟลเดอร์ (raid-boss1-6, back, checkpoint-rainboss) โหลดดิบเป็นสี
+        # raid-boss ทั้งโฟลเดอร์ (raid-boss1-6, back, checkpoint-rainboss) และ fixkaibynew โหลดดิบเป็นสี
         p = str(template_path).replace("\\", "/").lower()
-        return "/raid-boss/" in p
+        return "/raid-boss/" in p or p.endswith("/fixkaibynew.bmp") or p == "fixkaibynew.bmp"
 
     @classmethod
     def _get_template(cls, template_path):
@@ -11294,7 +11328,8 @@ class RangerGearBot(threading.Thread):
                         self.check_floating_popups()
                     except Exception as e:
                         print(f"[{self.device_id}] Popup check error: {e}")
-                    self._in_popup_check = False
+                    finally:
+                        self._in_popup_check = False
                 
         except Exception as e:
             print(f"[{self.device_id}] Capture error: {e}")
@@ -11446,7 +11481,31 @@ class RangerGearBot(threading.Thread):
         sleep(0.5) # Wait for UI to process text input
 
     # รูปไก่บี้ทุกแบบ - เพิ่มตัวใหม่ที่นี่ที่เดียว ทุกจุดที่เช็คใช้ลิสต์นี้ร่วมกัน
-    KAIBY_IMAGES = ("img/kaiby.png", "img/kaiby1.png", "img/kaiby2.bmp")
+    KAIBY_IMAGES = ("img/kaiby.png", "img/kaiby1.png", "img/kaiby2.bmp", "img/fixkaibynew.bmp")
+
+    def _match_fixkaibynew(self, similarity=0.85):
+        """เช็ค img/fixkaibynew.bmp แบบสี (BGR) + ยืนยันความมืดของแพตช์
+        กันหลอนหลอดไฟสว่างหน้า Lobby ปกติ (template มี mean ~10.8 บนพื้นมืด)"""
+        tmpl = self._get_template("img/fixkaibynew.bmp")
+        if tmpl is None:
+            return False
+        screen, tmpl = self._screen_for(tmpl)
+        if screen is None or screen.shape[0] < tmpl.shape[0] or screen.shape[1] < tmpl.shape[1]:
+            return False
+        sim = min(max(float(similarity), 0.85), 0.90)
+        try:
+            res = cv2.matchTemplate(screen, tmpl, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            if max_val < sim:
+                return False
+            h, w = tmpl.shape[:2]
+            x, y = max_loc
+            patch = screen[y:y + h, x:x + w]
+            if float(patch.mean()) > 40.0:
+                return False
+            return True
+        except Exception:
+            return False
 
     def find_kaiby(self, similarity=0.95):
         """คืนชื่อรูปไก่บี้ตัวแรกที่เจอบนจอที่จับไว้ (None = ไม่เจอ)
@@ -11454,7 +11513,10 @@ class RangerGearBot(threading.Thread):
         คืนชื่อไฟล์กลับไปด้วย จะได้ log ได้ว่าเจอตัวไหน โดยไม่ต้องไล่เช็คซ้ำอีกรอบ
         """
         for path in self.KAIBY_IMAGES:
-            if self.exists_in_cache(path, similarity=similarity):
+            if path == "img/fixkaibynew.bmp":
+                if self._match_fixkaibynew(similarity=similarity):
+                    return os.path.basename(path)
+            elif self.exists_in_cache(path, similarity=similarity):
                 return os.path.basename(path)
         return None
 
@@ -11779,6 +11841,11 @@ class RangerGearBot(threading.Thread):
             return
         self._last_popup_scan = now
         taps_at_entry = self._tap_count
+
+        # หลบไก่บี้ (kaibyskip=1): เจอ fixkaibynew.bmp จุดไหนก็ตามระหว่าง login/ทำงาน -> ปิดแอพ + ส่งไป kaiby/ + เริ่ม ID ใหม่ทันที
+        if config.get("kaibyskip", 0) == 1 and getattr(self, "_in_main_login", False):
+            if self._match_fixkaibynew(similarity=0.85):
+                raise KaibyDetectedError("พบ fixkaibynew.bmp (หลบไก่บี้)")
 
         # checkline.png: Full original flow (synced with ranger-gear.py)
         if self.exists_in_cache("img/checkline.png", similarity=0.8):
@@ -12243,7 +12310,7 @@ class RangerGearBot(threading.Thread):
         if self.exists_in_cache("img/unkhow.png"):
             return "unkhow"
 
-        if self.find_kaiby():
+        if config.get("kaibyskip", 0) == 1 and self.find_kaiby():
             return "kaiby"
 
         error_images = ["img/failed1.png", "img/fixalerterror1.png"]
@@ -15010,7 +15077,8 @@ class RangerGearBot(threading.Thread):
             if config.get("kaibyskip", 0) == 1:
                 reason = self.find_kaiby()
                 if reason:
-                    print(f"[{self.device_id}] {reason} detected! Stopping login...")
+                    print(f"[{self.device_id}] ⚠️ {reason} detected! ปิดแอพและส่งเข้าโฟลเดอร์ kaiby...")
+                    self.clear_and_restart()
                     return "kaiby"
 
             # Failed
