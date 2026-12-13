@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.67"
+BOT_VERSION = "5.9.68"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -611,6 +611,8 @@ class _WebshareProxyBridge:
         self._cursor_lock = cursor_lock
         self._lock = _thr.Lock()
         self._current = self._pick_next()
+        self._bad_proxies = {}  # raw -> expire_ts (ข้าม proxy ที่ต่อไม่ติดชั่วคราว 5 นาที)
+        self._bad_lock = _thr.Lock()
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
 
@@ -625,15 +627,29 @@ class _WebshareProxyBridge:
         self._accept_thread.start()
 
     def _pick_next(self):
+        import time as _t
         with self._cursor_lock:
-            if self._cursor_ref[0] > 0 and self._cursor_ref[0] % len(self._pool) == 0:
-                try:
-                    _random.SystemRandom().shuffle(self._pool)
-                except Exception:
-                    _random.shuffle(self._pool)
-            idx = self._cursor_ref[0] % len(self._pool)
-            self._cursor_ref[0] += 1
-            return self._pool[idx]
+            n = len(self._pool)
+            now = _t.time()
+            for _ in range(n):
+                if self._cursor_ref[0] > 0 and self._cursor_ref[0] % n == 0:
+                    try:
+                        _random.SystemRandom().shuffle(self._pool)
+                    except Exception:
+                        _random.shuffle(self._pool)
+                idx = self._cursor_ref[0] % n
+                self._cursor_ref[0] += 1
+                cand = self._pool[idx]
+                with self._bad_lock:
+                    exp = self._bad_proxies.get(cand["raw"], 0.0)
+                if exp <= now:
+                    return cand
+            return self._pool[self._cursor_ref[0] % n]
+
+    def mark_bad(self, raw, ttl_sec=300.0):
+        import time as _t
+        with self._bad_lock:
+            self._bad_proxies[raw] = _t.time() + ttl_sec
 
     def current_label(self):
         with self._lock:
@@ -730,7 +746,7 @@ class _WebshareProxyBridge:
                 auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
             up = None
             try:
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=12.0)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=4.0)
                 up.settimeout(12.0)
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
@@ -763,6 +779,7 @@ class _WebshareProxyBridge:
                     except Exception:
                         pass
                 if attempt < 3:
+                    self.mark_bad(proxy_cfg["raw"], ttl_sec=300.0)
                     self.rotate(f"connect-err:{type(e).__name__}", cooldown_sec=0.0)
         raise last_err or OSError("upstream proxy connect failed")
 
@@ -930,6 +947,7 @@ class _WebshareProxyManager:
         self.cursor = [0]
         self.cursor_lock = _thr.Lock()
         self.bridges = {}
+        self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
         self._script_dir = os.path.dirname(os.path.abspath(__file__))
         self._trigger_path = os.path.join(self._script_dir, ".webshare_rotate_trigger")
