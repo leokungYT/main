@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.72"
+BOT_VERSION = "5.9.73"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11483,7 +11483,7 @@ class RangerGearBot(threading.Thread):
 
     # รูปไก่บี้ทุกแบบ - เพิ่มตัวใหม่ที่นี่ที่เดียว ทุกจุดที่เช็คใช้ลิสต์นี้ร่วมกัน
     KAIBY_IMAGES = ("img/kaiby.png", "img/kaiby1.png", "img/kaiby2.bmp")
-    FIXKAIBYNEW_STEMS = ("img/fixkaibynew", "img/fixkaibynew1", "img/fixkaibynew2")
+    FIXKAIBYNEW_STEMS = ("img/fixkaibynew", "img/fixkaibynew1", "img/fixkaibynew2", "img/kaibyslowlv1")
 
     def _match_fixkaibynew_path(self, path, similarity=0.85):
         """เช็ครูป fixkaibynew* แบบสี (BGR); ถ้าตัว template มืด (mean < 25 เช่นหลอดไฟมืด)
