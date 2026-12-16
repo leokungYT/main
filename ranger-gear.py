@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.12"
+BOT_VERSION = "3.2.13"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1610,8 +1610,29 @@ class _WebshareProxyBridge:
         except OSError:
             pass
 
+    # โดเมนขยะ/โฆษณา/Telemetry ของ MuMu และ SDK ที่ไม่เกี่ยวกับเกม LINE Rangers
+    # ตัดทิ้งทันทีไม่ให้กินโควต้า connection (500 concurrent) ของ Webshare Proxy
+    _JUNK_HOST_SUFFIXES = (
+        "mumu.163.com", "netease.com", "163.com", "easebar.com", "nie.netease.com",
+        "appsflyer.com", "appsflyersdk.com", "adjust.com", "crashlytics.com",
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "app-measurement.com", "firebaselogging-pa.googleapis.com",
+        "firebaseinstallations.googleapis.com", "firebaseremoteconfig.googleapis.com",
+        "unityads.unity3d.com", "vungle.com", "applovin.com", "ironsrc.com",
+        "admob.com", "mopub.com", "scorecardresearch.com",
+    )
+
+    @classmethod
+    def _is_junk_host(cls, host):
+        h = (host or "").lower().rstrip(".")
+        if not h:
+            return False
+        return any(h == s or h.endswith("." + s) for s in cls._JUNK_HOST_SUFFIXES)
+
     def _open_upstream_connect(self, host, port):
         import socket as _sock
+        if self._is_junk_host(host):
+            raise OSError(f"blocked junk telemetry host {host}:{port}")
         if self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
         last_err = None
@@ -1724,7 +1745,7 @@ class _WebshareProxyBridge:
                 if err:
                     break
                 if not r:
-                    if _t.monotonic() - last_io > 90.0:
+                    if _t.monotonic() - last_io > 25.0:
                         break
                     continue
                 last_io = _t.monotonic()

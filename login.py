@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.77"
+BOT_VERSION = "5.9.78"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -822,9 +822,30 @@ class _WebshareProxyBridge:
         except OSError:
             pass
 
+    # โดเมนขยะ/โฆษณา/Telemetry ของ MuMu และ SDK ที่ไม่เกี่ยวกับเกม LINE Rangers
+    # ตัดทิ้งทันทีไม่ให้กินโควต้า connection (500 concurrent) ของ Webshare Proxy
+    _JUNK_HOST_SUFFIXES = (
+        "mumu.163.com", "netease.com", "163.com", "easebar.com", "nie.netease.com",
+        "appsflyer.com", "appsflyersdk.com", "adjust.com", "crashlytics.com",
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "app-measurement.com", "firebaselogging-pa.googleapis.com",
+        "firebaseinstallations.googleapis.com", "firebaseremoteconfig.googleapis.com",
+        "unityads.unity3d.com", "vungle.com", "applovin.com", "ironsrc.com",
+        "admob.com", "mopub.com", "scorecardresearch.com",
+    )
+
+    @classmethod
+    def _is_junk_host(cls, host):
+        h = (host or "").lower().rstrip(".")
+        if not h:
+            return False
+        return any(h == s or h.endswith("." + s) for s in cls._JUNK_HOST_SUFFIXES)
+
     def _open_upstream_connect(self, host, port):
         import socket as _sock
         import base64 as _b64
+        if self._is_junk_host(host):
+            raise OSError(f"blocked junk telemetry host {host}:{port}")
         if self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
         last_err = None
@@ -944,7 +965,7 @@ class _WebshareProxyBridge:
                 if err:
                     break
                 if not r:
-                    if _t.monotonic() - last_io > 90.0:
+                    if _t.monotonic() - last_io > 25.0:
                         break
                     continue
                 last_io = _t.monotonic()
