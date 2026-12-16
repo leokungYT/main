@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.73"
+BOT_VERSION = "5.9.74"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -44,20 +44,26 @@ def _no_proxy_mode():
         return False
 
 
+_ACTIVE_WEBSHARE_MANAGER = None
+
+
 def _webshare_mode():
     return os.environ.get("LGR_NET_MODE", "").strip() == "2"
 
 
 def _signal_host_vpn_rotate(reason=""):
     """เขียนไฟล์ trigger เพื่อให้ host_wg_rotator.py / windscribe_gui_rotator.py สลับ IP ทันที
-    หรือถ้าอยู่ในโหมด Proxy Webshare (LGR_NET_MODE=2) ให้ส่งสัญญาณสลับ Proxy ใน proxy.txt แทน
-    - ใช้ตอน login fail / IP โดน block / fixnet detect
-    - rotator จะเช็คทุก 5 วิ ถ้าเจอไฟล์ -> rotate + ลบไฟล์; มี cool-off กันสลับรัว
-    - เขียนเสมอ (ไม่ต้องสน use_host_vpn) - ถ้าไม่มี rotator ก็เขียนไฟล์ทิ้งไม่มีผล"""
+    หรือถ้าอยู่ในโหมด Proxy Webshare (LGR_NET_MODE=2) ให้สั่งสลับ Proxy ใน proxy.txt ทันที
+    - ใช้ตอน login fail / IP โดน block / fixnet / fixnetv3 / alert2 detect
+    - ในโหมด Webshare จะเรียก _ACTIVE_WEBSHARE_MANAGER.rotate_for() ในหน่วยความจำทันที (0ms ไม่มี race กับไฟล์)"""
     try:
         import os as _os
         _script_dir = _os.path.dirname(_os.path.abspath(__file__))
         if _webshare_mode():
+            mgr = _ACTIVE_WEBSHARE_MANAGER
+            if mgr is not None:
+                mgr.rotate_for(str(reason)[:200])
+                return
             _ws_trig = _os.path.join(_script_dir, ".webshare_rotate_trigger")
             with open(_ws_trig, "a", encoding="utf-8") as f:
                 f.write(str(reason)[:200] + "\n")
@@ -602,7 +608,8 @@ def load_proxy_pool(path=None):
 class _WebshareProxyBridge:
     """Local HTTP/CONNECT proxy forwarder สำหรับ 1 จอ -> ยิงออก Webshare พร้อม Basic Auth"""
 
-    def __init__(self, device_id, pool, cursor_ref, cursor_lock, bad_proxies=None, bad_lock=None):
+    def __init__(self, device_id, pool, cursor_ref, cursor_lock, bad_proxies=None, bad_lock=None,
+                 dead_targets=None, dead_targets_lock=None):
         import socket as _sock
         import threading as _thr
         self.device_id = device_id
@@ -612,6 +619,10 @@ class _WebshareProxyBridge:
         self._lock = _thr.Lock()
         self._bad_proxies = bad_proxies if bad_proxies is not None else {}
         self._bad_lock = bad_lock if bad_lock is not None else _thr.Lock()
+        self._dead_targets = dead_targets if dead_targets is not None else {}
+        self._dead_targets_lock = dead_targets_lock if dead_targets_lock is not None else _thr.Lock()
+        self._active_upstreams = set()
+        self._active_lock = _thr.Lock()
         self._current = self._pick_next()
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
@@ -626,11 +637,12 @@ class _WebshareProxyBridge:
         self._accept_thread = _thr.Thread(target=self._serve_loop, daemon=True, name=f"WSBridge-{device_id}")
         self._accept_thread.start()
 
-    def _pick_next(self):
+    def _pick_next(self, exclude_raw=None):
         import time as _t
         with self._cursor_lock:
             n = len(self._pool)
             now = _t.time()
+            fallback = None
             for _ in range(n):
                 if self._cursor_ref[0] > 0 and self._cursor_ref[0] % n == 0:
                     try:
@@ -640,35 +652,89 @@ class _WebshareProxyBridge:
                 idx = self._cursor_ref[0] % n
                 self._cursor_ref[0] += 1
                 cand = self._pool[idx]
+                if exclude_raw and n > 1 and cand["raw"] == exclude_raw:
+                    continue
+                if fallback is None:
+                    fallback = cand
                 with self._bad_lock:
                     exp = self._bad_proxies.get(cand["raw"], 0.0)
                 if exp <= now:
                     return cand
-            return self._pool[self._cursor_ref[0] % n]
+            return fallback or self._pool[self._cursor_ref[0] % n]
 
     def mark_bad(self, raw, ttl_sec=300.0):
         import time as _t
         with self._bad_lock:
             self._bad_proxies[raw] = _t.time() + ttl_sec
 
+    def _is_target_dead(self, host, port):
+        import time as _t
+        key = (host, int(port))
+        with self._dead_targets_lock:
+            exp = self._dead_targets.get(key, 0.0)
+        return exp > _t.time()
+
+    def _mark_target_dead(self, host, port, ttl_sec=60.0):
+        import time as _t
+        key = (host, int(port))
+        with self._dead_targets_lock:
+            self._dead_targets[key] = _t.time() + ttl_sec
+
+    def _register_upstream(self, sock):
+        with self._active_lock:
+            self._active_upstreams.add(sock)
+
+    def _unregister_upstream(self, sock):
+        with self._active_lock:
+            self._active_upstreams.discard(sock)
+
+    def _drop_active_upstreams(self):
+        """ปิด socket ค้างที่กำลังวิ่งผ่าน Proxy ตัวเก่า เพื่อให้เกมเปิดการเชื่อมต่อใหม่ผ่าน Proxy ตัวใหม่ทันที"""
+        with self._active_lock:
+            socks = list(self._active_upstreams)
+            self._active_upstreams.clear()
+        for s in socks:
+            try:
+                s.shutdown(2)
+            except Exception:
+                pass
+            try:
+                s.close()
+            except Exception:
+                pass
+
     def current_label(self):
         with self._lock:
             return self._current["raw"]
 
-    def rotate(self, reason="", cooldown_sec=5.0):
+    def rotate(self, reason="", cooldown_sec=5.0, expected_raw=None, mark_current_bad_ttl=0.0, drop_active=False):
         import time as _t
         now = _t.time()
         with self._lock:
-            if now - self._last_rotate_ts < cooldown_sec:
+            old_raw = self._current["raw"]
+            # CAS: ถ้าเธรดอื่นสลับหนี expected_raw ไปแล้ว ไม่ต้องสลับซ้ำ (กันพายุสลับ 6-10 รอบติด)
+            if expected_raw is not None and old_raw != expected_raw:
+                return old_raw
+            if cooldown_sec > 0 and (now - self._last_rotate_ts < cooldown_sec):
                 return None
+            if mark_current_bad_ttl > 0:
+                self.mark_bad(old_raw, ttl_sec=mark_current_bad_ttl)
             self._last_rotate_ts = now
-            self._current = self._pick_next()
+            self._current = self._pick_next(exclude_raw=old_raw)
             lbl = self._current["raw"]
-        print(f"[WEBSHARE] [{self.device_id}] สลับ Proxy -> {lbl}" + (f" ({reason})" if reason else ""))
+        if drop_active:
+            self._drop_active_upstreams()
+        msg = f"[WEBSHARE] [{self.device_id}] สลับ Proxy -> {lbl}" + (f" ({reason})" if reason else "") + "\n"
+        try:
+            sys.stdout.write(msg)
+            sys.stdout.flush()
+        except Exception:
+            pass
         return lbl
 
     def stop(self):
         self._stop_evt.set()
+        self._drop_active_upstreams()
         try:
             self._srv.close()
         except Exception:
@@ -734,7 +800,10 @@ class _WebshareProxyBridge:
     def _open_upstream_connect(self, host, port):
         import socket as _sock
         import base64 as _b64
+        if self._is_target_dead(host, port):
+            raise OSError(f"target {host}:{port} recently unreachable")
         last_err = None
+        target_fail_proxies = set()
         for attempt in range(4):
             with self._lock:
                 proxy_cfg = dict(self._current)
@@ -745,9 +814,13 @@ class _WebshareProxyBridge:
                 ).decode("ascii")
                 auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
             up = None
+            phase = "tcp"
             try:
+                # ขั้นที่ 1: เชื่อม TCP ไปที่ตัว Proxy เอง (ถ้า timeout/refused = ตัว Proxy ตายจริง)
                 up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=4.0)
-                up.settimeout(12.0)
+                phase = "connect"
+                # ขั้นที่ 2: สั่ง Proxy CONNECT ไปยังปลายทาง host:port
+                up.settimeout(8.0)
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
@@ -761,16 +834,41 @@ class _WebshareProxyBridge:
                     if not chunk:
                         break
                     resp += chunk
-                if b" 200 " in resp.split(b"\r\n", 1)[0]:
+                status_ln = resp.split(b"\r\n", 1)[0]
+                if b" 200 " in status_ln:
+                    self._register_upstream(up)
                     return up, resp
                 try:
                     up.close()
                 except Exception:
                     pass
-                status_ln = resp.split(b"\r\n", 1)[0]
+                up = None
                 last_err = OSError(f"upstream CONNECT {status_ln!r}")
-                if attempt < 3:
-                    self.rotate("connect-non200", cooldown_sec=0.0)
+                # 407/402/429/503 หรือตอบว่าง = ปัญหาที่ตัว Proxy เอง -> แบน 5 นาที + สลับทันที
+                is_proxy_fault = (not status_ln) or any(
+                    c in status_ln for c in (b" 407 ", b" 402 ", b" 429 ", b" 503 ")
+                )
+                if is_proxy_fault:
+                    if attempt < 3:
+                        self.rotate(
+                            f"proxy-non200:{status_ln.decode('latin-1', 'ignore')[:24]}",
+                            cooldown_sec=0.0,
+                            expected_raw=proxy_cfg["raw"],
+                            mark_current_bad_ttl=300.0,
+                            drop_active=True,
+                        )
+                    continue
+                # 502/504/403 ฯลฯ จากปลายทาง: ลองสลับอีก 1 ตัว ถ้า 2 Proxy พังปลายทางเดียวกัน = ปลายทางตายเอง
+                target_fail_proxies.add(proxy_cfg["raw"])
+                if len(target_fail_proxies) >= 2:
+                    self._mark_target_dead(host, port, ttl_sec=60.0)
+                    break
+                self.rotate(
+                    f"connect-non200->{host}",
+                    cooldown_sec=0.0,
+                    expected_raw=proxy_cfg["raw"],
+                    mark_current_bad_ttl=60.0,
+                )
             except Exception as e:
                 last_err = e
                 if up is not None:
@@ -778,9 +876,30 @@ class _WebshareProxyBridge:
                         up.close()
                     except Exception:
                         pass
+                if phase == "tcp" or isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError)):
+                    # ตัว Proxy เองต่อไม่ติด/ตัดสาย -> แบน 5 นาที + สลับทันที (CAS กันพายุสลับ)
+                    if attempt < 3:
+                        self.rotate(
+                            f"proxy-err:{type(e).__name__}",
+                            cooldown_sec=0.0,
+                            expected_raw=proxy_cfg["raw"],
+                            mark_current_bad_ttl=300.0,
+                            drop_active=True,
+                        )
+                    continue
+                # TimeoutError ระหว่างรอปลายทาง host:port ตอบ CONNECT:
+                # ลองสลับ Proxy อีกแค่ 1 ตัว ถ้า 2 ตัวที่ยังมีชีวิตต่อ host:port เดียวกันไม่ได้ -> ปลายทางตายเอง หยุดเผา Proxy!
+                target_fail_proxies.add(proxy_cfg["raw"])
+                if len(target_fail_proxies) >= 2:
+                    self._mark_target_dead(host, port, ttl_sec=60.0)
+                    break
                 if attempt < 3:
-                    self.mark_bad(proxy_cfg["raw"], ttl_sec=300.0)
-                    self.rotate(f"connect-err:{type(e).__name__}", cooldown_sec=0.0)
+                    self.rotate(
+                        f"target-timeout:{host}",
+                        cooldown_sec=0.0,
+                        expected_raw=proxy_cfg["raw"],
+                        mark_current_bad_ttl=60.0,
+                    )
         raise last_err or OSError("upstream proxy connect failed")
 
     @staticmethod
@@ -928,6 +1047,7 @@ class _WebshareProxyBridge:
             except Exception:
                 pass
             if up is not None:
+                self._unregister_upstream(up)
                 try:
                     up.close()
                 except Exception:
@@ -948,6 +1068,8 @@ class _WebshareProxyManager:
         self.cursor_lock = _thr.Lock()
         self.bad_proxies = {}
         self.bad_lock = _thr.Lock()
+        self.dead_targets = {}
+        self.dead_targets_lock = _thr.Lock()
         self.bridges = {}
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
@@ -975,7 +1097,11 @@ class _WebshareProxyManager:
 
         ports_map = {}
         for dev in devices:
-            br = _WebshareProxyBridge(dev, self.pool, self.cursor, self.cursor_lock, self.bad_proxies, self.bad_lock)
+            br = _WebshareProxyBridge(
+                dev, self.pool, self.cursor, self.cursor_lock,
+                self.bad_proxies, self.bad_lock,
+                self.dead_targets, self.dead_targets_lock,
+            )
             self.bridges[dev] = br
             ports_map[dev] = br.local_port
             print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()}")
@@ -987,8 +1113,33 @@ class _WebshareProxyManager:
         except Exception:
             pass
 
+        global _ACTIVE_WEBSHARE_MANAGER
+        _ACTIVE_WEBSHARE_MANAGER = self
+
         self._watch_thread = _thr.Thread(target=self._watch_triggers, daemon=True, name="WSRotateWatch")
         self._watch_thread.start()
+
+    def rotate_for(self, reason="", cooldown_sec=2.0, mark_bad_ttl=120.0, drop_active=True):
+        """สลับ Proxy ทันทีในหน่วยความจำ (0ms) พร้อมแบน Proxy เก่าชั่วคราว + ตัด socket ค้าง"""
+        reason_s = str(reason or "")
+        matched = False
+        for dev, br in self.bridges.items():
+            if dev in reason_s:
+                br.rotate(
+                    reason=reason_s,
+                    cooldown_sec=cooldown_sec,
+                    mark_current_bad_ttl=mark_bad_ttl,
+                    drop_active=drop_active,
+                )
+                matched = True
+        if not matched:
+            for br in self.bridges.values():
+                br.rotate(
+                    reason=reason_s,
+                    cooldown_sec=cooldown_sec,
+                    mark_current_bad_ttl=mark_bad_ttl,
+                    drop_active=drop_active,
+                )
 
     def _watch_triggers(self):
         import time as _t
@@ -1002,19 +1153,15 @@ class _WebshareProxyManager:
                     except OSError:
                         pass
                     for reason in lines:
-                        matched = False
-                        for dev, br in self.bridges.items():
-                            if dev in reason:
-                                br.rotate(reason=reason)
-                                matched = True
-                        if not matched:
-                            for br in self.bridges.values():
-                                br.rotate(reason=reason)
+                        self.rotate_for(reason)
             except Exception:
                 pass
             _t.sleep(0.5)
 
     def stop(self):
+        global _ACTIVE_WEBSHARE_MANAGER
+        if _ACTIVE_WEBSHARE_MANAGER is self:
+            _ACTIVE_WEBSHARE_MANAGER = None
         self._stop_evt.set()
         for br in self.bridges.values():
             br.stop()
@@ -11774,6 +11921,8 @@ class RangerGearBot(threading.Thread):
                         if max_val >= 0.8:
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
+                            if _webshare_mode():
+                                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
                             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
@@ -12056,6 +12205,8 @@ class RangerGearBot(threading.Thread):
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
             self._fixnetv3_count += 1
             print(f"[{self.device_id}] [POPUP] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
+            if _webshare_mode():
+                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
             sleep(0.5)
             
@@ -14429,6 +14580,8 @@ class RangerGearBot(threading.Thread):
                 continue                      # ด้านบนของลูป (_need_restart) จะเคลียร์แอป + ปิด/เปิด VPN ให้
             if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
+                if _webshare_mode():
+                    _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
                 self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                 sleep(0.5)
                 continue
@@ -14458,8 +14611,12 @@ class RangerGearBot(threading.Thread):
                 if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
                     self._alert2_start_time = time.time()
                     print(f"[{self.device_id}] Detected alert2.png... waiting {config.get('alert2_timeout_sec', 15)}s to clear app")
+                    if _webshare_mode():
+                        _signal_host_vpn_rotate(f"alert2 {self.device_id}")
                 elif time.time() - self._alert2_start_time >= float(config.get("alert2_timeout_sec", 15)):
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
+                    if _webshare_mode():
+                        _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
                     _abort = self._open_app_or_abort("alert2")
@@ -14507,6 +14664,8 @@ class RangerGearBot(threading.Thread):
                 try:
                     self._login_fixid_count += 1
                     print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), fixok -> refresh -> check...")
+                    if _webshare_mode() and self._login_fixid_count in (3, 6, 9, 12):
+                        _signal_host_vpn_rotate(f"fixid-{self._login_fixid_count} {self.device_id}")
                     
                     if self._login_fixid_count >= 15:
                         print(f"[{self.device_id}] fixid limit reached (15 times)! Failing...")
