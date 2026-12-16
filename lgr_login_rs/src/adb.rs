@@ -79,12 +79,16 @@ impl AdbClient {
             let parts: Vec<&str> = ln.split_whitespace().collect();
             if parts.len() >= 2 && parts[1] == "device" {
                 let d = parts[0].to_string();
-                if d.starts_with("emulator-") || d.starts_with("127.0.0.1:") {
+                if d.starts_with("emulator-") {
                     devs.push(d);
                 }
             }
         }
-        devs.sort();
+        devs.sort_by_key(|d| {
+            d.strip_prefix("emulator-")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(u32::MAX)
+        });
         devs
     }
 

@@ -101,7 +101,6 @@ impl LgrLoginApp {
         };
         let st = Arc::clone(&self.state);
         std::thread::spawn(move || {
-            adb.connect_mumu_ports();
             let devs = adb.list_devices();
             {
                 let mut g = st.devices.lock().unwrap();
@@ -444,7 +443,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.1)"),
+            .with_title("LGR Bot (Rust Full v0.2.2)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
