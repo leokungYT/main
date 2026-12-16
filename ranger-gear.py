@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.10"
+BOT_VERSION = "3.2.11"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -2033,6 +2033,134 @@ def _webshare_apply_proxy(adb_cmd, device_id):
     port = _webshare_port_for_device(device_id)
     if port:
         _emu_set_proxy(adb_cmd, device_id, port)
+
+
+def _webshare_detect_host_ip(adb_cmd, device_id, local_port):
+    """หา IP ของเครื่อง Windows ที่อีมูฯ ติดต่อได้จริง (10.0.2.2 -> default gateway -> adb reverse)"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    candidates = ["10.0.2.2"]
+    try:
+        r = subprocess.run([*prefix, "shell", "ip", "route"], capture_output=True, text=True, timeout=6, **kw)
+        for ln in (r.stdout or "").splitlines():
+            if ln.startswith("default via "):
+                gw = ln.split()[2].strip()
+                if gw and gw not in candidates:
+                    candidates.append(gw)
+                break
+    except Exception:
+        pass
+    for ip in candidates:
+        cmd = f"(toybox nc -w 2 {ip} {int(local_port)} </dev/null >/dev/null 2>&1 && echo OPEN) || (nc -w 2 {ip} {int(local_port)} </dev/null >/dev/null 2>&1 && echo OPEN) || echo SHUT"
+        try:
+            r = subprocess.run([*prefix, "shell", cmd], capture_output=True, text=True, timeout=6, **kw)
+            if "OPEN" in (r.stdout or ""):
+                return ip, False
+        except Exception:
+            pass
+    try:
+        subprocess.run([*prefix, "reverse", f"tcp:{int(local_port)}", f"tcp:{int(local_port)}"],
+                       capture_output=True, timeout=6, check=False, **kw)
+        return "127.0.0.1", True
+    except Exception:
+        return "10.0.2.2", False
+
+
+def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
+    """ตั้งค่า Hybrid Proxy (iptables DNAT/REDIRECT พอร์ต 443/80 + บล็อก UDP 443 QUIC)
+    เพื่อให้ทั้ง Java HTTP และ C++ socket ของเกม LINE Rangers วิ่งผ่าน Proxy แยกของจอนี้ 100%"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["netsh", "advfirewall", "firewall", "add", "rule",
+                     f"name=LGRProxy{int(local_port)}", "dir=in", "action=allow",
+                     "protocol=TCP", f"localport={int(local_port)}"],
+                    capture_output=True, timeout=4, check=False, **kw
+                )
+            except Exception:
+                pass
+
+        subprocess.run([*prefix, "shell", "su -c 'pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true'"],
+                       capture_output=True, timeout=6, check=False, **kw)
+
+        host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
+        endpoint = f"{host_ip}:{int(local_port)}"
+        subprocess.run([*prefix, "shell", "settings", "put", "global", "http_proxy", endpoint],
+                       capture_output=True, timeout=6, check=False, **kw)
+        subprocess.run([*prefix, "shell", "settings", "put", "global", "https_proxy", endpoint],
+                       capture_output=True, timeout=6, check=False, **kw)
+
+        if use_reverse:
+            target_act = f"-j REDIRECT --to-ports {int(local_port)}"
+            masq_cmd = ""
+        else:
+            target_act = f"-j DNAT --to-destination {endpoint}"
+            masq_cmd = (
+                f"iptables -t nat -C POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null "
+                f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
+            )
+
+        tproxy_script = (
+            f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
+            f"iptables -t nat -N LGR_TPROXY; "
+            f"iptables -t nat -A LGR_TPROXY -d 127.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 10.0.0.0/8 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 172.16.0.0/12 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -d {host_ip} -j RETURN; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            f"iptables -t nat -I OUTPUT 1 -j LGR_TPROXY; "
+            f"{masq_cmd}"
+            f"iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
+            f"iptables -N LGR_TPROXY_UDP; "
+            f"iptables -A LGR_TPROXY_UDP -d 127.0.0.0/8 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 10.0.0.0/8 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 172.16.0.0/12 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
+            f"iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
+            f"echo TPROXY_OK"
+        )
+        res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
+                             capture_output=True, text=True, timeout=15, **kw)
+        if "TPROXY_OK" in (res.stdout or ""):
+            mode_lbl = "adb-reverse" if use_reverse else f"DNAT->{endpoint}"
+            print(f"[WEBSHARE] [{device_id}] Hybrid Proxy ({mode_lbl}) พร้อมใช้งาน ✓")
+        else:
+            err = (res.stderr or res.stdout or "").strip()[:120]
+            print(f"[WEBSHARE] [{device_id}] ⚠️ ตั้งค่า Hybrid Proxy ไม่สมบูรณ์: {err}")
+    except Exception as e:
+        print(f"[WEBSHARE] [{device_id}] ⚠️ setup hybrid proxy ล้มเหลว: {e}")
+
+
+def _webshare_clear_tproxy(adb_cmd, device_id):
+    """ล้าง iptables LGR_TPROXY + LGR_TPROXY_UDP + ปิด gost เก่าบนอีมูฯ"""
+    prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    cmd = (
+        "iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -F LGR_TPROXY 2>/dev/null || true; "
+        "iptables -t nat -X LGR_TPROXY 2>/dev/null || true; "
+        "iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
+        "iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
+        "iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
+        "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true"
+    )
+    try:
+        subprocess.run([*prefix, "shell", f"su -c '{cmd}'"], capture_output=True, timeout=10, check=False, **kw)
+    except Exception:
+        pass
 
 
 # หมายเหตุ: _ensure_swap_bot_running() ย้ายไปเรียกใน __main__ หลังเลือกโหมด
@@ -7511,10 +7639,24 @@ if __name__ == "__main__":
             print(f"{Fore.YELLOW}[WEBSHARE] proxy.txt ว่างหรือไม่มี - ปิดโหมด Webshare รอบนี้{Style.RESET_ALL}")
             os.environ["LGR_NET_MODE"] = "3"
         else:
-            print(f"[WEBSHARE] โหลด {len(_ws_pool)} proxy จาก proxy.txt - เปิด bridge per-device...")
+            print(f"[WEBSHARE] โหลด {len(_ws_pool)} proxy จาก proxy.txt - เปิด bridge per-device + Hybrid TProxy...")
             _ws_manager = _WebshareProxyManager(devices, _ws_pool)
+            import atexit as _atexit
+            _atexit.register(_ws_manager.stop)
+            _ws_threads = []
             for _d in devices:
                 _webshare_apply_proxy(adb_path, _d)
+                _p = _webshare_port_for_device(_d)
+                if _p:
+                    _t = threading.Thread(target=_webshare_setup_tproxy, args=(adb_path, _d, _p), daemon=True)
+                    _t.start()
+                    _ws_threads.append(_t)
+            for _t in _ws_threads:
+                _t.join(timeout=60)
+    else:
+        for _d in devices:
+            _webshare_clear_tproxy(adb_path, _d)
+            _emu_clear_proxy(adb_path, _d)
 
     # === ล้างเน็ตทุกจอก่อนเริ่ม: ปิด VPN (WireGuard) ที่ค้าง + ล้าง proxy ค้าง แล้วเช็คว่าออกเน็ตได้ ===
     reset_network_all(devices)
