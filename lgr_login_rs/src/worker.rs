@@ -899,38 +899,43 @@ fn run_login_until_lobby(
             }
         }
 
-        // 13) event.png -> tap + BACK spam until cancel.png or lobby marker
+        // 13) event.png -> กด event แล้วรัว BACK จนเจอ cancel.png (กด) หรือ stoplogin.png (sim 0.90)
+        //     + เช็ค event ซ้ำจนเงียบครบ 5 วิ (เหมือน login.py L15582-15603 & _event_back_spam)
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "event.png", 0.85) {
             last_activity = Instant::now();
             idle_loops = 0;
             event_passed = true;
-            state.log(format!("[{}] [EVENT] detected ({},{}) -> BACK spam", dev, x, y));
-            adb.tap(dev, x, y);
-            sleep_interruptible(state, 900);
-            let mut backs = 0u32;
-            while backs < 30 && state.running.load(Ordering::Relaxed) {
-                for _ in 0..cfg.event_back_step {
-                    adb.keyevent(dev, "KEYCODE_BACK");
-                    backs += 1;
-                }
-                sleep_interruptible(state, (cfg.event_back_wait_sec * 1000.0) as u64);
-                if let Some(ef) = adb.capture_screen(dev) {
+            if let Some(outcome) = run_event_back_spam(dev, adb, templates, pos_mem, state, (x, y), &cfg, kaibyskip_on) {
+                return outcome;
+            }
+            // Quiet check 5s: ถ้ายังมี event.png โผล่อีก -> รัว BACK อีกรอบ; ถ้าเจอ cancel.png -> กดแล้วรีเซ็ตเวลา
+            let clear_dur = Duration::from_secs(5);
+            let mut quiet_since = Instant::now();
+            while quiet_since.elapsed() < clear_dur && state.running.load(Ordering::Relaxed) {
+                if let Some(qf) = adb.capture_screen(dev) {
                     if kaibyskip_on {
-                        if let Some(hit) = detect_kaiby(&ef, templates, pos_mem) {
+                        if let Some(hit) = detect_kaiby(&qf, templates, pos_mem) {
                             return LoginOutcome::Kaiby(hit);
                         }
                     }
-                    if let Some((cx, cy, _)) = find_tmpl(&ef, templates, pos_mem, "cancel.png", 0.85) {
-                        state.log(format!("[{}] [EVENT] cancel.png -> tap ({},{})", dev, cx, cy));
-                        adb.tap(dev, cx, cy);
-                        sleep_interruptible(state, (cfg.event_after_cancel_wait_sec * 1000.0) as u64);
-                        break;
+                    if let Some((ex, ey, _)) = find_tmpl(&qf, templates, pos_mem, "event.png", 0.85) {
+                        if let Some(outcome) = run_event_back_spam(dev, adb, templates, pos_mem, state, (ex, ey), &cfg, kaibyskip_on) {
+                            return outcome;
+                        }
+                        quiet_since = Instant::now();
+                        continue;
                     }
-                    if detect_lobby_marker(&ef, templates, pos_mem).is_some() {
-                        return LoginOutcome::Success;
+                    if let Some((cx, cy, _)) = find_tmpl(&qf, templates, pos_mem, "cancel.png", 0.85) {
+                        state.log(format!("[{}] [EVENT] cancel.png during quiet wait -> tap ({},{})", dev, cx, cy));
+                        adb.tap(dev, cx, cy);
+                        sleep_interruptible(state, 1000);
+                        quiet_since = Instant::now();
+                        continue;
                     }
                 }
+                sleep_interruptible(state, 500);
             }
+            state.log(format!("[{}] [EVENT] Clear for 5s -> done event phase", dev));
             continue;
         }
 
@@ -949,6 +954,60 @@ fn run_login_until_lobby(
     }
 
     LoginOutcome::Stopped
+}
+
+fn run_event_back_spam(
+    dev: &str,
+    adb: &AdbClient,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+    state: &SharedAppState,
+    event_xy: (i32, i32),
+    cfg: &AppConfig,
+    kaibyskip_on: bool,
+) -> Option<LoginOutcome> {
+    state.log(format!(
+        "[{}] [EVENT] Detected event.png ({},{}) -> tap & BACK spam",
+        dev, event_xy.0, event_xy.1
+    ));
+    adb.tap(dev, event_xy.0, event_xy.1);
+    sleep_interruptible(state, 1000);
+
+    let step = cfg.event_back_step.max(1);
+    let wait_ms = (cfg.event_back_wait_sec.max(0.2) * 1000.0) as u64;
+    let after_cancel_ms = (cfg.event_after_cancel_wait_sec.max(0.5) * 1000.0) as u64;
+    let mut back_press_count: u32 = 0;
+
+    while back_press_count < 30 && state.running.load(Ordering::Relaxed) {
+        for _ in 0..step {
+            adb.keyevent(dev, "4");
+            back_press_count += 1;
+        }
+        state.log(format!(
+            "[{}] [EVENT] Back x{} (Total: {})",
+            dev, step, back_press_count
+        ));
+        sleep_interruptible(state, wait_ms);
+
+        if let Some(ef) = adb.capture_screen(dev) {
+            if kaibyskip_on {
+                if let Some(hit) = detect_kaiby(&ef, templates, pos_mem) {
+                    return Some(LoginOutcome::Kaiby(hit));
+                }
+            }
+            if let Some((cx, cy, _)) = find_tmpl(&ef, templates, pos_mem, "cancel.png", 0.85) {
+                state.log(format!("[{}] [EVENT] Found cancel.png -> tap ({},{})", dev, cx, cy));
+                adb.tap(dev, cx, cy);
+                sleep_interruptible(state, after_cancel_ms);
+                break;
+            }
+            if find_tmpl(&ef, templates, pos_mem, "stoplogin.png", 0.90).is_some() {
+                state.log(format!("[{}] [EVENT] Found stoplogin.png -> breaking BACK loop", dev));
+                break;
+            }
+        }
+    }
+    None
 }
 
 fn detect_lobby_marker(
