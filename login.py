@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.76"
+BOT_VERSION = "5.9.77"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -6123,6 +6123,22 @@ class DeviceLogTee:
 
 _imgsearch_err_seen = set()
 
+_IMG_SEARCH_CACHE = {}
+
+
+def _imread_unicode(path, flag=cv2.IMREAD_COLOR):
+    """อ่านรูปผ่าน numpy.fromfile + cv2.imdecode รองรับ path ภาษาไทยบน Windows และไม่พ่น cv::findDecoder WARN"""
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        buf = np.fromfile(path, dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flag)
+    except Exception:
+        return None
+
+
 def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NORMED):
     """หา template บนภาพจอ คืน list จุดกึ่งกลาง เรียงจากคะแนนมากไปน้อย
 
@@ -6131,8 +6147,21 @@ def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NO
     เพราะ except กลืน error) และถ้ามี error จริงจะ print ให้เห็นครั้งแรกเสมอ
     """
     try:
-        find_img = cv2.imread(find_img_path, cv2.IMREAD_COLOR)
-        if find_img is None or adb_img is None:
+        if adb_img is None:
+            return []
+        if find_img_path not in _IMG_SEARCH_CACHE:
+            full_path = find_img_path
+            if not os.path.isabs(full_path):
+                full_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), full_path)
+            full_path = os.path.normpath(full_path)
+            if not os.path.isfile(full_path):
+                _root, _ext = os.path.splitext(full_path)
+                _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+                if os.path.isfile(_alt):
+                    full_path = _alt
+            _IMG_SEARCH_CACHE[find_img_path] = _imread_unicode(full_path, cv2.IMREAD_COLOR)
+        find_img = _IMG_SEARCH_CACHE.get(find_img_path)
+        if find_img is None:
             return []
         h, w = find_img.shape[:2]
         result = cv2.matchTemplate(adb_img, find_img, method)
@@ -11293,7 +11322,7 @@ class RangerGearBot(threading.Thread):
                 return None
 
             flag = cv2.IMREAD_COLOR if cls._tmpl_wants_color(template_path) else 0
-            tmpl = cv2.imread(full_path, flag)
+            tmpl = _imread_unicode(full_path, flag)
             if tmpl is None:
                 print(f"[WARN] Failed to read image (integrity check): {full_path}")
             cls._template_cache_cls[template_path] = tmpl

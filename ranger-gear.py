@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.11"
+BOT_VERSION = "3.2.12"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -2858,14 +2858,37 @@ def get_connected_devices():
         return []
 
 
+_IMG_SEARCH_CACHE = {}
+
+def _imread_unicode(path, flag=cv2.IMREAD_COLOR):
+    """อ่านรูปผ่าน numpy.fromfile + cv2.imdecode รองรับ path ภาษาไทยบน Windows และไม่พ่น cv::findDecoder WARN"""
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        buf = np.fromfile(path, dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flag)
+    except Exception:
+        return None
+
+
 def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NORMED):
     try:
-        if not os.path.exists(find_img_path):
-            _root, _ext = os.path.splitext(find_img_path)
-            _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
-            if os.path.exists(_alt):
-                find_img_path = _alt
-        find_img = cv2.imread(find_img_path, cv2.IMREAD_COLOR)
+        if adb_img is None:
+            return []
+        if find_img_path not in _IMG_SEARCH_CACHE:
+            full_path = find_img_path
+            if not os.path.isabs(full_path):
+                full_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), full_path)
+            full_path = os.path.normpath(full_path)
+            if not os.path.isfile(full_path):
+                _root, _ext = os.path.splitext(full_path)
+                _alt = _root + (".bmp" if _ext.lower() == ".png" else ".png")
+                if os.path.isfile(_alt):
+                    full_path = _alt
+            _IMG_SEARCH_CACHE[find_img_path] = _imread_unicode(full_path, cv2.IMREAD_COLOR)
+        find_img = _IMG_SEARCH_CACHE.get(find_img_path)
         if find_img is None:
             return []
         
@@ -4866,7 +4889,7 @@ class RangerGearBot(threading.Thread):
                     cls._template_cache_cls[template_path] = None
                     return None
                 
-            tmpl = cv2.imread(full_path, 0)
+            tmpl = _imread_unicode(full_path, 0)
             if tmpl is None:
                 print(f"[WARN] Failed to read image (integrity check): {full_path}")
             cls._template_cache_cls[template_path] = tmpl
