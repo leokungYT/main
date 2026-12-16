@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.8"
+BOT_VERSION = "3.2.9"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1401,7 +1401,7 @@ class _WebshareProxyBridge:
     """Local HTTP/CONNECT proxy forwarder สำหรับ 1 จอ -> ยิงออก Webshare พร้อม Basic Auth"""
 
     def __init__(self, device_id, pool, cursor_ref, cursor_lock, bad_proxies=None, bad_lock=None,
-                 dead_targets=None, dead_targets_lock=None):
+                 dead_targets=None, dead_targets_lock=None, in_use=None, in_use_lock=None):
         import socket as _sock
         import threading as _thr
         self.device_id = device_id
@@ -1413,6 +1413,8 @@ class _WebshareProxyBridge:
         self._bad_lock = bad_lock if bad_lock is not None else _thr.Lock()
         self._dead_targets = dead_targets if dead_targets is not None else {}
         self._dead_targets_lock = dead_targets_lock if dead_targets_lock is not None else _thr.Lock()
+        self._in_use = in_use if in_use is not None else {}
+        self._in_use_lock = in_use_lock if in_use_lock is not None else _thr.Lock()
         self._active_upstreams = set()
         self._active_lock = _thr.Lock()
         self._current = self._pick_next()
@@ -1427,12 +1429,24 @@ class _WebshareProxyBridge:
         self._accept_thread = _thr.Thread(target=self._serve_loop, daemon=True, name=f"WSBridge-{device_id}")
         self._accept_thread.start()
 
+    def _claim_in_use(self, new_raw, old_raw=None):
+        with self._in_use_lock:
+            if old_raw and self._in_use.get(old_raw) == self.device_id:
+                del self._in_use[old_raw]
+            self._in_use[new_raw] = self.device_id
+
+    def _release_in_use(self):
+        with self._in_use_lock:
+            for k in [r for r, d in self._in_use.items() if d == self.device_id]:
+                del self._in_use[k]
+
     def _pick_next(self, exclude_raw=None):
         import time as _t
         with self._cursor_lock:
             n = len(self._pool)
             now = _t.time()
-            fallback = None
+            fallback_free = None
+            fallback_any = None
             for _ in range(n):
                 if self._cursor_ref[0] > 0 and self._cursor_ref[0] % n == 0:
                     try:
@@ -1442,15 +1456,25 @@ class _WebshareProxyBridge:
                 idx = self._cursor_ref[0] % n
                 self._cursor_ref[0] += 1
                 cand = self._pool[idx]
-                if exclude_raw and n > 1 and cand["raw"] == exclude_raw:
+                raw = cand["raw"]
+                if exclude_raw and n > 1 and raw == exclude_raw:
                     continue
-                if fallback is None:
-                    fallback = cand
+                if fallback_any is None:
+                    fallback_any = cand
+                with self._in_use_lock:
+                    owner = self._in_use.get(raw)
+                if owner is not None and owner != self.device_id:
+                    continue
+                if fallback_free is None:
+                    fallback_free = cand
                 with self._bad_lock:
-                    exp = self._bad_proxies.get(cand["raw"], 0.0)
+                    exp = self._bad_proxies.get(raw, 0.0)
                 if exp <= now:
+                    self._claim_in_use(raw, old_raw=exclude_raw)
                     return cand
-            return fallback or self._pool[self._cursor_ref[0] % n]
+            chosen = fallback_free or fallback_any or self._pool[self._cursor_ref[0] % n]
+            self._claim_in_use(chosen["raw"], old_raw=exclude_raw)
+            return chosen
 
     def mark_bad(self, raw, ttl_sec=300.0):
         import time as _t
@@ -1522,6 +1546,7 @@ class _WebshareProxyBridge:
 
     def stop(self):
         self._stop_evt.set()
+        self._release_in_use()
         self._drop_active_upstreams()
         try:
             self._srv.close()
@@ -1830,17 +1855,39 @@ class _WebshareProxyManager:
 
     def __init__(self, devices, pool):
         import threading as _thr
-        self.pool = list(pool)
-        try:
-            _random.SystemRandom().shuffle(self.pool)
-        except Exception:
-            _random.shuffle(self.pool)
+        import socket as _sock
+        import zlib as _zlib
+
+        base_pool = sorted(list(pool), key=lambda x: x["raw"])
+        shard_spec = (os.environ.get("LGR_PROXY_SHARD", "") or str(config.get("proxy_shard", "") or "")).strip()
+        shard_label = ""
+        if "/" in shard_spec:
+            try:
+                _k_s, _t_s = shard_spec.split("/", 1)
+                _k, _t = int(_k_s), int(_t_s)
+                if 1 <= _k <= _t and len(base_pool) >= _t:
+                    base_pool = [p for i, p in enumerate(base_pool) if (i % _t) == (_k - 1)]
+                    shard_label = f"shard {_k}/{_t} -> {len(base_pool)} IP"
+            except Exception:
+                pass
+        if not shard_label and len(base_pool) > 1:
+            try:
+                _hn = _sock.gethostname() or "host"
+            except Exception:
+                _hn = "host"
+            _off = _zlib.crc32(_hn.encode("utf-8", "ignore")) % len(base_pool)
+            base_pool = base_pool[_off:] + base_pool[:_off]
+            shard_label = f"host={_hn} offset={_off}/{len(base_pool)}"
+
+        self.pool = base_pool
         self.cursor = [0]
         self.cursor_lock = _thr.Lock()
         self.bad_proxies = {}
         self.bad_lock = _thr.Lock()
         self.dead_targets = {}
         self.dead_targets_lock = _thr.Lock()
+        self.in_use = {}
+        self.in_use_lock = _thr.Lock()
         self.bridges = {}
         self._last_rotate_ts = 0.0
         self._stop_evt = _thr.Event()
@@ -1863,16 +1910,40 @@ class _WebshareProxyManager:
                 )
             except Exception:
                 pass
+        dev_list = list(devices)
+        n_dev = len(dev_list)
+        dedicated = (n_dev > 0 and len(self.pool) >= n_dev * 2)
+        if dedicated:
+            print(f"[WEBSHARE] แยกพูล IP ส่วนตัว: {n_dev} จอ x ~{len(self.pool) // n_dev} IP/จอ (ไม่ซ้ำกัน 100% | {shard_label})")
+        else:
+            try:
+                _random.SystemRandom().shuffle(self.pool)
+            except Exception:
+                _random.shuffle(self.pool)
+            print(f"[WEBSHARE] ใช้พูลรวม {len(self.pool)} IP + in_use lock กันชน ({shard_label})")
         ports_map = {}
-        for dev in devices:
+        for idx_dev, dev in enumerate(dev_list):
+            if dedicated:
+                dev_pool = [p for i, p in enumerate(self.pool) if (i % n_dev) == idx_dev]
+                try:
+                    _random.SystemRandom().shuffle(dev_pool)
+                except Exception:
+                    _random.shuffle(dev_pool)
+                dev_cursor = [0]
+                dev_cursor_lock = _thr.Lock()
+            else:
+                dev_pool = self.pool
+                dev_cursor = self.cursor
+                dev_cursor_lock = self.cursor_lock
             br = _WebshareProxyBridge(
-                dev, self.pool, self.cursor, self.cursor_lock,
+                dev, dev_pool, dev_cursor, dev_cursor_lock,
                 self.bad_proxies, self.bad_lock,
                 self.dead_targets, self.dead_targets_lock,
+                self.in_use, self.in_use_lock,
             )
             self.bridges[dev] = br
             ports_map[dev] = br.local_port
-            print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()}")
+            print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()} (pool {len(dev_pool)} IP)")
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ports_map)
         try:
             with open(self._ports_path, "w", encoding="utf-8") as f:
