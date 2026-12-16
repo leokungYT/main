@@ -182,9 +182,25 @@ pub fn process_box(
     state: &SharedAppState,
 ) -> TaskResult {
     state.update_device(dev, "Opening Boxes", "working", None, None);
-    let seq = ["box1.png", "box2.png", "box3.png", "box4.png", "box5.png", "box6.png", "end_box.png"];
+    state.log(format!("[{}] [BOX] Starting box sequence...", dev));
+
+    // Exact 1:1 port of login.py box_seq:
+    // ['box1.png', 'box2.png', 'box3.png', 'box4.png', 'box5.png', 'box6.png', 'end_box.png']
+    // Special rule after box1.png: wait up to 20s for box2.png or end_box.png.
+    // If end_box.png appears or box2.png not found -> click box5.png (Close X) and return!
+    let seq = [
+        "box1.png",
+        "box2.png",
+        "box3.png",
+        "box4.png",
+        "box5.png",
+        "box6.png",
+        "end_box.png",
+    ];
+
     for item in seq {
-        let dl = Instant::now() + Duration::from_secs(18);
+        let dl = Instant::now() + Duration::from_secs(20);
+        let mut clicked = false;
         while Instant::now() < dl && state.running.load(Ordering::Relaxed) {
             let Some(f) = adb.capture_screen(dev) else {
                 sleep_interruptible(state, 500);
@@ -198,22 +214,79 @@ pub fn process_box(
             if clear_floating_net_and_gems(dev, adb, templates, pos_mem, state, &f) {
                 continue;
             }
-            if item != "box1.png" && find_tmpl(&f, templates, pos_mem, "end_box.png", 0.82).is_some() {
-                if let Some((x, y, _)) = find_tmpl(&f, templates, pos_mem, "end_box.png", 0.82) {
-                    adb.tap(dev, x, y);
+            if item == "end_box.png" {
+                // end_box.png = empty box indicator -> close via box5.png if visible
+                if find_tmpl(&f, templates, pos_mem, "end_box.png", 0.82).is_some() {
+                    state.log(format!("[{}] [BOX] end_box.png -> done", dev));
+                    if let Some((bx, by, _)) = find_tmpl(&f, templates, pos_mem, "box5.png", 0.82) {
+                        adb.tap(dev, bx, by);
+                        sleep_interruptible(state, 800);
+                    }
+                    return TaskResult::Complete;
                 }
-                sleep_interruptible(state, 800);
-                return TaskResult::Complete;
+                // Already back at lobby?
+                if find_tmpl(&f, templates, pos_mem, "gacha.png", 0.82).is_some()
+                    || find_tmpl(&f, templates, pos_mem, "stoplogin.png", 0.82).is_some()
+                {
+                    return TaskResult::Complete;
+                }
+                sleep_interruptible(state, 400);
+                continue;
             }
+
             if let Some((x, y, _)) = find_tmpl(&f, templates, pos_mem, item, 0.82) {
+                state.log(format!("[{}] [BOX] Found {} -> tap ({},{})", dev, item, x, y));
                 adb.tap(dev, x, y);
                 sleep_interruptible(state, 800);
+                clicked = true;
+
+                // SPECIAL CASE: box1.png -> wait up to 20s for box2.png or end_box.png
+                if item == "box1.png" {
+                    state.log(format!("[{}] [BOX] Waiting 20s for box2.png or end_box.png...", dev));
+                    let mut found_cont = false;
+                    let w_dl = Instant::now() + Duration::from_secs(20);
+                    while Instant::now() < w_dl && state.running.load(Ordering::Relaxed) {
+                        if let Some(bf) = adb.capture_screen(dev) {
+                            if clear_floating_net_and_gems(dev, adb, templates, pos_mem, state, &bf) {
+                                continue;
+                            }
+                            if find_tmpl(&bf, templates, pos_mem, "box2.png", 0.82).is_some() {
+                                state.log(format!("[{}] [BOX] box2.png detected -> proceeding", dev));
+                                found_cont = true;
+                                break;
+                            }
+                            if find_tmpl(&bf, templates, pos_mem, "end_box.png", 0.82).is_some() {
+                                state.log(format!("[{}] [BOX] end_box.png detected -> closing via box5.png", dev));
+                                break;
+                            }
+                        }
+                        sleep_interruptible(state, 400);
+                    }
+                    if !found_cont {
+                        let b5_dl = Instant::now() + Duration::from_secs(10);
+                        while Instant::now() < b5_dl && state.running.load(Ordering::Relaxed) {
+                            if let Some(bf) = adb.capture_screen(dev) {
+                                if let Some((bx, by, _)) = find_tmpl(&bf, templates, pos_mem, "box5.png", 0.82) {
+                                    state.log(format!("[{}] [BOX] Clicked box5.png ({},{}) -> done", dev, bx, by));
+                                    adb.tap(dev, bx, by);
+                                    sleep_interruptible(state, 800);
+                                    break;
+                                }
+                            }
+                            sleep_interruptible(state, 300);
+                        }
+                        return TaskResult::Complete;
+                    }
+                }
                 break;
             }
-            sleep_interruptible(state, 400);
+            sleep_interruptible(state, 450);
+        }
+        if !clicked && item == "box1.png" {
+            state.log(format!("[{}] [BOX] box1.png not found -> skipping box", dev));
+            break;
         }
     }
-    back_to_lobby(dev, adb, templates, pos_mem, state, 10);
     TaskResult::Complete
 }
 
