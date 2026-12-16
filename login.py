@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.78"
+BOT_VERSION = "5.9.79"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1269,6 +1269,162 @@ class _WebshareProxyManager:
         self._stop_evt.set()
         for br in self.bridges.values():
             br.stop()
+
+
+class _RustWebshareProxyManager:
+    """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
+    - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
+
+    @staticmethod
+    def find_exe():
+        base = os.path.dirname(os.path.abspath(__file__))
+        for rel in (
+            os.path.join("bin", "ws_proxy_bridge.exe"),
+            "ws_proxy_bridge.exe",
+            os.path.join("ws_proxy_bridge", "target", "release", "ws_proxy_bridge.exe"),
+        ):
+            p = os.path.join(base, rel)
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def __init__(self, exe_path, devices, proxy_file=None):
+        import threading as _thr
+        import time as _t
+        self._script_dir = os.path.dirname(os.path.abspath(__file__))
+        self._ports_path = os.path.join(self._script_dir, ".webshare_ports.json")
+        self._trigger_path = os.path.join(self._script_dir, ".webshare_rotate_trigger")
+        self._control_port = 0
+        self._proc = None
+
+        if not proxy_file:
+            for cand in (
+                os.path.join(self._script_dir, "proxy.txt"),
+                os.path.join(self._script_dir, "bin", "proxy.txt"),
+            ):
+                if os.path.isfile(cand):
+                    proxy_file = cand
+                    break
+        if not proxy_file or not os.path.isfile(proxy_file):
+            raise FileNotFoundError("proxy.txt not found")
+
+        if os.name == "nt":
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(
+                    ["netsh", "advfirewall", "firewall", "add", "rule",
+                     "name=LGR_Rust_Webshare", "dir=in", "action=allow",
+                     f"program={exe_path}", "enable=yes"],
+                    capture_output=True, timeout=4, check=False, **_kw
+                )
+            except Exception:
+                pass
+
+        cmd = [
+            exe_path,
+            "--proxy-file", proxy_file,
+            "--devices", ",".join(devices),
+            "--ports-file", self._ports_path,
+            "--trigger-file", self._trigger_path,
+        ]
+        shard_spec = (os.environ.get("LGR_PROXY_SHARD", "") or str(config.get("proxy_shard", "") or "")).strip()
+        if shard_spec:
+            cmd.extend(["--shard", shard_spec])
+
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            **kw,
+        )
+
+        ready_evt = _thr.Event()
+        ready_data = {}
+
+        def _pump():
+            try:
+                for line in self._proc.stdout:
+                    s = line.rstrip("\r\n")
+                    if s.startswith("WS_BRIDGE_READY "):
+                        try:
+                            ready_data.update(_json.loads(s[len("WS_BRIDGE_READY "):]))
+                        except Exception:
+                            pass
+                        ready_evt.set()
+                    elif s:
+                        try:
+                            sys.stdout.write(s + "\n")
+                            sys.stdout.flush()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            finally:
+                ready_evt.set()
+
+        self._pump_thread = _thr.Thread(target=_pump, daemon=True, name="WSRustPump")
+        self._pump_thread.start()
+
+        if not ready_evt.wait(timeout=8.0) or not ready_data:
+            self.stop()
+            raise RuntimeError("ws_proxy_bridge.exe did not become ready within 8s")
+
+        self._control_port = int(ready_data.pop("__control_port__", 0) or 0)
+        os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ready_data)
+        global _ACTIVE_WEBSHARE_MANAGER
+        _ACTIVE_WEBSHARE_MANAGER = self
+
+    def rotate_for(self, reason="", **_kwargs):
+        if not self._control_port:
+            return
+        try:
+            import urllib.request as _ur
+            import urllib.parse as _up
+            url = f"http://127.0.0.1:{self._control_port}/rotate?reason={_up.quote_plus(str(reason or ''))}"
+            with _ur.urlopen(url, timeout=1.0) as _r:
+                _r.read(64)
+        except Exception:
+            pass
+
+    def stop(self):
+        global _ACTIVE_WEBSHARE_MANAGER
+        if _ACTIVE_WEBSHARE_MANAGER is self:
+            _ACTIVE_WEBSHARE_MANAGER = None
+        if self._control_port:
+            try:
+                import urllib.request as _ur
+                with _ur.urlopen(f"http://127.0.0.1:{self._control_port}/shutdown", timeout=0.8) as _r:
+                    _r.read(64)
+            except Exception:
+                pass
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+
+def _create_webshare_manager(devices, pool):
+    """ใช้ Rust ws_proxy_bridge.exe ก่อน (ลื่นกว่า ไม่มี GIL) ถ้าไม่มีค่อย fallback เป็น Python bridge"""
+    if int(config.get("use_rust_proxy_bridge", 1) or 0):
+        exe = _RustWebshareProxyManager.find_exe()
+        if exe:
+            try:
+                print(f"[WEBSHARE] เปิด Rust Async Bridge: {exe}")
+                return _RustWebshareProxyManager(exe, devices)
+            except Exception as e:
+                print(f"[WEBSHARE] Rust bridge เริ่มไม่สำเร็จ ({e}) -> fallback ใช้ Python bridge")
+    return _WebshareProxyManager(devices, pool)
 
 
 def _webshare_port_for_device(device_id):
@@ -17551,7 +17707,7 @@ if __name__ == "__main__":
             print("[WEBSHARE] ❌ ไม่พบ proxy ใน proxy.txt (หรือไฟล์ว่าง) - รันต่อโดยไม่ตั้ง proxy")
         else:
             print(f"[WEBSHARE] โหลด proxy.txt สำเร็จ: {len(_ws_pool)} รายการ")
-            _ws_manager = _WebshareProxyManager(devices, _ws_pool)
+            _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
             # ติดตั้ง gost + iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมทั้ง Java HTTP + C++ socket ของเกม)
