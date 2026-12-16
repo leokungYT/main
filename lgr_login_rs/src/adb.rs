@@ -164,12 +164,32 @@ impl AdbClient {
         let _ = self.shell(dev, &format!("am force-stop {}", GAME_PKG));
     }
 
-    pub fn start_app(&self, dev: &str) -> bool {
-        let out = self.shell(dev, &format!("am start -n {}", GAME_ACTIVITY));
-        if out.contains("Error") || out.contains("does not exist") {
-            let _ = self.shell(dev, &format!("monkey -p {} -c android.intent.category.LAUNCHER 1", GAME_PKG));
+    pub fn resolve_game_activity(&self, dev: &str) -> Option<String> {
+        let out = self.shell(dev, &format!("cmd package resolve-activity --brief {}", GAME_PKG));
+        for ln in out.lines() {
+            let s = ln.trim();
+            if s.starts_with(&format!("{}/", GAME_PKG)) {
+                return Some(s.to_string());
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        None
+    }
+
+    pub fn start_app(&self, dev: &str) -> bool {
+        // 1) Try dynamically resolved activity via am start -S -n
+        if let Some(act) = self.resolve_game_activity(dev) {
+            let _ = self.shell(dev, &format!("am start -S -n {}", act));
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            if self.app_running(dev) {
+                return true;
+            }
+        }
+        // 2) Fallback: monkey launcher (works on all Android versions regardless of activity name)
+        let _ = self.shell(
+            dev,
+            &format!("monkey -p {} -c android.intent.category.LAUNCHER 1", GAME_PKG),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2500));
         self.app_running(dev)
     }
 
