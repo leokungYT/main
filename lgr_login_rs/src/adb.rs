@@ -1,0 +1,320 @@
+use crate::vision::ScreenFrame;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+pub const GAME_PKG: &str = "com.linecorp.LGRGS";
+pub const GAME_ACTIVITY: &str = "com.linecorp.LGRGS/com.linecorp.common.activity.LineActivity";
+pub const REMOTE_PREF_PATH: &str = "/data/data/com.linecorp.LGRGS/shared_prefs/_LINE_COCOS_PREF_KEY.xml";
+
+#[derive(Clone)]
+pub struct AdbClient {
+    pub adb_path: String,
+}
+
+impl AdbClient {
+    pub fn find() -> Option<Self> {
+        let candidates = [
+            "adb.exe",
+            "adb",
+            r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
+            r"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+            r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
+            r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
+            r"D:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
+            r"D:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+        ];
+        for c in candidates {
+            let ok = Command::new(c)
+                .arg("version")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                return Some(Self {
+                    adb_path: c.to_string(),
+                });
+            }
+        }
+        None
+    }
+
+    pub fn run(&self, args: &[&str]) -> Option<Vec<u8>> {
+        let out = Command::new(&self.adb_path)
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if out.status.success() {
+            Some(out.stdout)
+        } else {
+            None
+        }
+    }
+
+    pub fn shell(&self, dev: &str, cmd: &str) -> String {
+        Command::new(&self.adb_path)
+            .args(["-s", dev, "shell", cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| {
+                let mut s = String::from_utf8_lossy(&o.stdout).to_string();
+                if s.trim().is_empty() {
+                    s = String::from_utf8_lossy(&o.stderr).to_string();
+                }
+                s
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn list_devices(&self) -> Vec<String> {
+        let out = self.run(&["devices"]).unwrap_or_default();
+        let text = String::from_utf8_lossy(&out);
+        let mut devs = Vec::new();
+        for ln in text.lines().skip(1) {
+            let parts: Vec<&str> = ln.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] == "device" {
+                let d = parts[0].to_string();
+                if d.starts_with("emulator-") || d.starts_with("127.0.0.1:") {
+                    devs.push(d);
+                }
+            }
+        }
+        devs.sort();
+        devs
+    }
+
+    pub fn is_online(&self, dev: &str) -> bool {
+        let out = Command::new(&self.adb_path)
+            .args(["-s", dev, "get-state"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).trim() == "device")
+            .unwrap_or(false)
+    }
+
+    pub fn capture_screen(&self, dev: &str) -> Option<ScreenFrame> {
+        let raw = self.run(&["-s", dev, "exec-out", "screencap"])?;
+        if raw.len() > 16 {
+            let w = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+            let h = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+            if w > 0 && h > 0 && w <= 4096 && h <= 4096 {
+                let body = w * h * 4;
+                if raw.len() >= 16 + body {
+                    return ScreenFrame::from_rgba(w, h, &raw[16..16 + body]);
+                } else if raw.len() >= 12 + body {
+                    return ScreenFrame::from_rgba(w, h, &raw[12..12 + body]);
+                }
+            }
+        }
+        // Fallback: PNG
+        ScreenFrame::from_encoded_bytes(&raw)
+    }
+
+    pub fn tap(&self, dev: &str, x: i32, y: i32) {
+        let xs = x.to_string();
+        let ys = y.to_string();
+        let _ = Command::new(&self.adb_path)
+            .args(["-s", dev, "shell", "input", "tap", &xs, &ys])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
+    pub fn keyevent(&self, dev: &str, code: &str) {
+        let _ = Command::new(&self.adb_path)
+            .args(["-s", dev, "shell", "input", "keyevent", code])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
+    pub fn force_stop(&self, dev: &str) {
+        let _ = self.shell(dev, &format!("am force-stop {}", GAME_PKG));
+    }
+
+    pub fn start_app(&self, dev: &str) -> bool {
+        let out = self.shell(dev, &format!("am start -n {}", GAME_ACTIVITY));
+        if out.contains("Error") || out.contains("does not exist") {
+            let _ = self.shell(dev, &format!("monkey -p {} -c android.intent.category.LAUNCHER 1", GAME_PKG));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        self.app_running(dev)
+    }
+
+    pub fn app_running(&self, dev: &str) -> bool {
+        !self.shell(dev, &format!("pidof {}", GAME_PKG)).trim().is_empty()
+    }
+
+    pub fn clear_shared_prefs(&self, dev: &str) {
+        let _ = self.shell(
+            dev,
+            &format!("su -c 'rm -f {} 2>/dev/null || true'", REMOTE_PREF_PATH),
+        );
+    }
+
+    pub fn inject_xml(&self, dev: &str, local_path: &Path) -> bool {
+        self.force_stop(dev);
+        let _ = self.shell(dev, &format!("su -c 'killall -9 {} 2>/dev/null || true'", GAME_PKG));
+        std::thread::sleep(std::time::Duration::from_millis(800));
+
+        let tmp_remote = "/data/local/tmp/_lgr_inject.xml";
+        let local_s = local_path.to_string_lossy().to_string();
+        let push_ok = Command::new(&self.adb_path)
+            .args(["-s", dev, "push", &local_s, tmp_remote])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !push_ok {
+            return false;
+        }
+        let cmd = format!(
+            "su -c 'mkdir -p /data/data/{pkg}/shared_prefs && cp -f {tmp} {dst} && chmod 666 {dst} && rm -f {tmp} && echo INJECT_OK'",
+            pkg = GAME_PKG,
+            tmp = tmp_remote,
+            dst = REMOTE_PREF_PATH
+        );
+        let out = self.shell(dev, &cmd);
+        out.contains("INJECT_OK")
+    }
+
+    pub fn pull_xml(&self, dev: &str, dest_local: &PathBuf) -> bool {
+        let tmp_remote = "/data/local/tmp/_lgr_pull.xml";
+        let prep = self.shell(
+            dev,
+            &format!(
+                "su -c 'cp -f {} {} && chmod 644 {} && echo PULL_READY'",
+                REMOTE_PREF_PATH, tmp_remote, tmp_remote
+            ),
+        );
+        if !prep.contains("PULL_READY") {
+            return false;
+        }
+        let dst_s = dest_local.to_string_lossy().to_string();
+        let ok = Command::new(&self.adb_path)
+            .args(["-s", dev, "pull", tmp_remote, &dst_s])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = self.shell(dev, &format!("rm -f {}", tmp_remote));
+        ok && dest_local.is_file()
+    }
+
+    pub fn setup_webshare_tproxy(&self, dev: &str, local_port: u16) -> String {
+        let mut candidates = vec!["10.0.2.2".to_string()];
+        let route = self.shell(dev, "ip route");
+        for ln in route.lines() {
+            if let Some(rest) = ln.strip_prefix("default via ") {
+                if let Some(gw) = rest.split_whitespace().next() {
+                    if !gw.is_empty() && !candidates.iter().any(|c| c == gw) {
+                        candidates.push(gw.to_string());
+                    }
+                }
+            }
+        }
+        let mut host_ip = "10.0.2.2".to_string();
+        let mut use_reverse = false;
+        let mut found = false;
+        for ip in &candidates {
+            let probe = self.shell(
+                dev,
+                &format!(
+                    "(toybox nc -w 2 {0} {1} </dev/null >/dev/null 2>&1 && echo OPEN) || (nc -w 2 {0} {1} </dev/null >/dev/null 2>&1 && echo OPEN) || echo SHUT",
+                    ip, local_port
+                ),
+            );
+            if probe.contains("OPEN") {
+                host_ip = ip.clone();
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            let _ = self.run(&[
+                "-s",
+                dev,
+                "reverse",
+                &format!("tcp:{}", local_port),
+                &format!("tcp:{}", local_port),
+            ]);
+            host_ip = "127.0.0.1".to_string();
+            use_reverse = true;
+        }
+        let endpoint = format!("{}:{}", host_ip, local_port);
+        let _ = self.shell(dev, &format!("settings put global http_proxy {}", endpoint));
+        let _ = self.shell(dev, &format!("settings put global https_proxy {}", endpoint));
+
+        let (target_act, masq_cmd) = if use_reverse {
+            (format!("-j REDIRECT --to-ports {}", local_port), String::new())
+        } else {
+            (
+                format!("-j DNAT --to-destination {}", endpoint),
+                format!(
+                    "iptables -t nat -C POSTROUTING -p tcp -d {0} --dport {1} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -p tcp -d {0} --dport {1} -j MASQUERADE 2>/dev/null || true; ",
+                    host_ip, local_port
+                ),
+            )
+        };
+        let script = format!(
+            "iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -F LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -X LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -N LGR_TPROXY; \
+             iptables -t nat -A LGR_TPROXY -d 127.0.0.0/8 -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -d 10.0.0.0/8 -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -d 172.16.0.0/12 -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -d {host} -j RETURN; \
+             iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {act}; \
+             iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {act}; \
+             iptables -t nat -I OUTPUT 1 -j LGR_TPROXY; \
+             {masq}\
+             iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; \
+             iptables -F LGR_TPROXY_UDP 2>/dev/null || true; \
+             iptables -X LGR_TPROXY_UDP 2>/dev/null || true; \
+             iptables -N LGR_TPROXY_UDP; \
+             iptables -A LGR_TPROXY_UDP -d 127.0.0.0/8 -j RETURN; \
+             iptables -A LGR_TPROXY_UDP -d 10.0.0.0/8 -j RETURN; \
+             iptables -A LGR_TPROXY_UDP -d 172.16.0.0/12 -j RETURN; \
+             iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; \
+             iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; \
+             iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; \
+             echo TPROXY_OK",
+            host = host_ip,
+            act = target_act,
+            masq = masq_cmd
+        );
+        let out = self.shell(dev, &format!("su -c '{}'", script));
+        if out.contains("TPROXY_OK") {
+            if use_reverse {
+                "adb-reverse".to_string()
+            } else {
+                format!("DNAT->{}", endpoint)
+            }
+        } else {
+            format!("http_proxy({})", endpoint)
+        }
+    }
+
+    pub fn clear_webshare_tproxy(&self, dev: &str) {
+        let _ = self.shell(
+            dev,
+            "su -c 'iptables -t nat -D OUTPUT -j LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -F LGR_TPROXY 2>/dev/null || true; \
+             iptables -t nat -X LGR_TPROXY 2>/dev/null || true; \
+             iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; \
+             iptables -F LGR_TPROXY_UDP 2>/dev/null || true; \
+             iptables -X LGR_TPROXY_UDP 2>/dev/null || true'",
+        );
+        let _ = self.shell(dev, "settings put global http_proxy :0");
+        let _ = self.shell(dev, "settings delete global http_proxy");
+        let _ = self.shell(dev, "settings delete global https_proxy");
+    }
+}

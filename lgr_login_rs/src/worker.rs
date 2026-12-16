@@ -1,0 +1,649 @@
+use crate::adb::AdbClient;
+use crate::config::AppConfig;
+use crate::proxy::ProxyBridgeHandle;
+use crate::vision::{PositionCache, ScreenFrame, TemplateBank};
+use chrono::Local;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct DeviceUiState {
+    pub device_id: String,
+    pub status: String,
+    pub badge: String, // "idle", "working", "success", "kaiby", "error"
+    pub current_file: String,
+    pub proxy: String,
+    pub iter: u32,
+}
+
+pub struct SharedAppState {
+    pub running: AtomicBool,
+    pub success_count: AtomicUsize,
+    pub kaiby_count: AtomicUsize,
+    pub fail_count: AtomicUsize,
+    pub queue_count: AtomicUsize,
+    pub devices: Mutex<Vec<DeviceUiState>>,
+    pub logs: Mutex<VecDeque<String>>,
+    pub claimed_files: Mutex<HashSet<PathBuf>>,
+    pub cfg: Mutex<AppConfig>,
+    pub proxy_bridge: Mutex<Option<Arc<ProxyBridgeHandle>>>,
+}
+
+impl SharedAppState {
+    pub fn new(cfg: AppConfig) -> Arc<Self> {
+        Arc::new(Self {
+            running: AtomicBool::new(false),
+            success_count: AtomicUsize::new(0),
+            kaiby_count: AtomicUsize::new(0),
+            fail_count: AtomicUsize::new(0),
+            queue_count: AtomicUsize::new(0),
+            devices: Mutex::new(Vec::new()),
+            logs: Mutex::new(VecDeque::with_capacity(600)),
+            claimed_files: Mutex::new(HashSet::new()),
+            cfg: Mutex::new(cfg),
+            proxy_bridge: Mutex::new(None),
+        })
+    }
+
+    pub fn log(&self, msg: impl Into<String>) {
+        let ts = Local::now().format("%H:%M:%S");
+        let line = format!("[{}] {}", ts, msg.into());
+        if let Ok(mut g) = self.logs.lock() {
+            if g.len() >= 500 {
+                g.pop_front();
+            }
+            g.push_back(line);
+        }
+    }
+
+    pub fn update_device(&self, dev: &str, status: &str, badge: &str, file: Option<&str>, iter: Option<u32>) {
+        if let Ok(mut g) = self.devices.lock() {
+            if let Some(d) = g.iter_mut().find(|x| x.device_id == dev) {
+                d.status = status.to_string();
+                d.badge = badge.to_string();
+                if let Some(f) = file {
+                    d.current_file = f.to_string();
+                }
+                if let Some(it) = iter {
+                    d.iter = it;
+                }
+            }
+        }
+    }
+
+    pub fn refresh_device_proxies(&self) {
+        let map: HashMap<String, String> = {
+            let g = self.proxy_bridge.lock().unwrap();
+            match g.as_ref() {
+                Some(b) => b.current_proxies(),
+                None => HashMap::new(),
+            }
+        };
+        if map.is_empty() {
+            return;
+        }
+        if let Ok(mut devs) = self.devices.lock() {
+            for d in devs.iter_mut() {
+                if let Some(p) = map.get(&d.device_id) {
+                    d.proxy = p.clone();
+                }
+            }
+        }
+    }
+
+    pub fn rotate_proxy(&self, reason: &str) {
+        if let Ok(g) = self.proxy_bridge.lock() {
+            if let Some(b) = g.as_ref() {
+                b.rotate(reason);
+            }
+        }
+    }
+
+    fn claim_next_xml(&self) -> Option<PathBuf> {
+        let input_dir = self.cfg.lock().unwrap().input_dir.clone();
+        let dir = if Path::new(&input_dir).is_dir() {
+            PathBuf::from(&input_dir)
+        } else if Path::new("backup").is_dir() {
+            PathBuf::from("backup")
+        } else {
+            return None;
+        };
+        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("xml"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        self.queue_count.store(files.len(), Ordering::Relaxed);
+        let mut claimed = self.claimed_files.lock().unwrap();
+        for f in files {
+            if !claimed.contains(&f) {
+                claimed.insert(f.clone());
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    fn release_xml(&self, path: &Path) {
+        if let Ok(mut g) = self.claimed_files.lock() {
+            g.remove(path);
+        }
+    }
+}
+
+enum LoginOutcome {
+    Success,
+    Kaiby(String),
+    Failed(String),
+    Requeue(String),
+    Stopped,
+}
+
+const KAIBY_STD: &[&str] = &["kaiby.png", "kaiby1.png", "kaiby2.bmp"];
+const KAIBY_NEW: &[&str] = &[
+    "fixkaibynew.bmp",
+    "fixkaibynew1.bmp",
+    "fixkaibynew2.bmp",
+    "kaibyslowlv1.bmp",
+];
+
+pub fn spawn_worker(
+    dev: String,
+    adb: AdbClient,
+    templates: Arc<TemplateBank>,
+    state: Arc<SharedAppState>,
+) {
+    std::thread::spawn(move || {
+        let (pos_cache_on, margin) = {
+            let c = state.cfg.lock().unwrap();
+            (c.pos_cache, c.pos_cache_margin)
+        };
+        let mut pos_mem = PositionCache::new(pos_cache_on, margin);
+        state.log(format!("[{}] Worker started", dev));
+
+        while state.running.load(Ordering::Relaxed) {
+            let xml_path = match state.claim_next_xml() {
+                Some(p) => p,
+                None => {
+                    state.update_device(&dev, "Waiting for XML...", "idle", Some("-"), Some(0));
+                    sleep_interruptible(&state, 2000);
+                    continue;
+                }
+            };
+            let fname = xml_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("id.xml")
+                .to_string();
+
+            state.update_device(&dev, "Injecting XML", "working", Some(&fname), Some(0));
+            state.log(format!("[{}] Processing: {}", dev, fname));
+
+            if !adb.is_online(&dev) {
+                state.log(format!("[{}] ADB offline - requeue {}", dev, fname));
+                state.release_xml(&xml_path);
+                sleep_interruptible(&state, 4000);
+                continue;
+            }
+
+            if !adb.inject_xml(&dev, &xml_path) {
+                state.log(format!("[{}] Inject failed - requeue {}", dev, fname));
+                state.release_xml(&xml_path);
+                sleep_interruptible(&state, 3000);
+                continue;
+            }
+
+            let outcome = run_login_for_id(&dev, &adb, &templates, &mut pos_mem, &state);
+            let cfg = state.cfg.lock().unwrap().clone();
+
+            match outcome {
+                LoginOutcome::Success => {
+                    state.update_device(&dev, "Backing up...", "success", None, None);
+                    let _ = fs::create_dir_all(&cfg.success_dir);
+                    let dst = PathBuf::from(&cfg.success_dir).join(&fname);
+                    let pulled = adb.pull_xml(&dev, &dst);
+                    if pulled {
+                        let _ = fs::remove_file(&xml_path);
+                    } else {
+                        let _ = move_file(&xml_path, &dst);
+                    }
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    state.success_count.fetch_add(1, Ordering::Relaxed);
+                    state.update_device(&dev, "Success ✓", "success", None, None);
+                    state.log(format!("[{}] ✓ Success -> {}/{}", dev, cfg.success_dir, fname));
+                }
+                LoginOutcome::Kaiby(hit) => {
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    let _ = fs::create_dir_all(&cfg.kaiby_dir);
+                    let dst = PathBuf::from(&cfg.kaiby_dir).join(&fname);
+                    let _ = move_file(&xml_path, &dst);
+                    state.kaiby_count.fetch_add(1, Ordering::Relaxed);
+                    state.update_device(&dev, &format!("Kaiby ({})", hit), "kaiby", None, None);
+                    state.log(format!("[{}] ⚠️ Kaiby ({}) -> ปิดแอพ ส่งไป {}/{}", dev, hit, cfg.kaiby_dir, fname));
+                }
+                LoginOutcome::Failed(why) => {
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    state.rotate_proxy(&format!("login-failed {}", dev));
+                    let _ = fs::create_dir_all(&cfg.failed_dir);
+                    let dst = PathBuf::from(&cfg.failed_dir).join(&fname);
+                    let _ = move_file(&xml_path, &dst);
+                    state.fail_count.fetch_add(1, Ordering::Relaxed);
+                    state.update_device(&dev, &format!("Failed ({})", why), "error", None, None);
+                    state.log(format!("[{}] ✗ Failed ({}) -> {}/{}", dev, why, cfg.failed_dir, fname));
+                }
+                LoginOutcome::Requeue(why) => {
+                    adb.force_stop(&dev);
+                    state.update_device(&dev, &format!("Requeue ({})", why), "idle", None, None);
+                    state.log(format!("[{}] Requeued {} ({})", dev, fname, why));
+                }
+                LoginOutcome::Stopped => {
+                    state.update_device(&dev, "Stopped", "idle", None, None);
+                }
+            }
+            state.release_xml(&xml_path);
+        }
+
+        state.update_device(&dev, "Stopped", "idle", None, None);
+        state.log(format!("[{}] Worker stopped", dev));
+    });
+}
+
+fn run_login_for_id(
+    dev: &str,
+    adb: &AdbClient,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+    state: &SharedAppState,
+) -> LoginOutcome {
+    let cfg = state.cfg.lock().unwrap().clone();
+    state.rotate_proxy(&format!("reroll {}", dev));
+    adb.force_stop(dev);
+    sleep_interruptible(state, 700);
+    if !state.running.load(Ordering::Relaxed) {
+        return LoginOutcome::Stopped;
+    }
+
+    state.update_device(dev, "Launching app", "working", None, Some(0));
+    if !adb.start_app(dev) {
+        adb.start_app(dev);
+    }
+    sleep_interruptible(state, 1500);
+
+    // Black screen check
+    let black_deadline = Instant::now() + Duration::from_secs_f64(cfg.black_screen_timeout_sec);
+    while Instant::now() < black_deadline && state.running.load(Ordering::Relaxed) {
+        if let Some(frame) = adb.capture_screen(dev) {
+            if frame.black_ratio() < 0.75 {
+                break;
+            }
+        }
+        sleep_interruptible(state, 600);
+    }
+
+    let mut loop_count: u32 = 0;
+    let mut fixid_count: u32 = 0;
+    let mut fixnetv3_count: u32 = 0;
+    let mut event_passed = false;
+    let mut fixokk_since: Option<Instant> = None;
+    let mut alert2_since: Option<Instant> = None;
+    let mut last_activity = Instant::now();
+
+    while state.running.load(Ordering::Relaxed) {
+        loop_count += 1;
+        state.update_device(dev, "Logging in...", "working", None, Some(loop_count));
+
+        if last_activity.elapsed() > Duration::from_secs(500) {
+            return LoginOutcome::Requeue("500s timeout".to_string());
+        }
+
+        if loop_count % 100 == 0 {
+            state.log(format!("[{}] [STUCK] {} iter -> relaunch app", dev, loop_count));
+            state.rotate_proxy(&format!("force-stop {}", dev));
+            adb.force_stop(dev);
+            sleep_interruptible(state, 1500);
+            adb.start_app(dev);
+            sleep_interruptible(state, 3000);
+            continue;
+        }
+
+        let frame = match adb.capture_screen(dev) {
+            Some(f) => f,
+            None => {
+                sleep_interruptible(state, 1000);
+                continue;
+            }
+        };
+
+        // Check app alive every 5 loops
+        if loop_count % 5 == 0 && !adb.app_running(dev) {
+            state.log(format!("[{}] App crashed - relaunching", dev));
+            adb.start_app(dev);
+            sleep_interruptible(state, 3000);
+            continue;
+        }
+
+        let kaibyskip_on = state.cfg.lock().unwrap().kaibyskip;
+
+        // 1) Kaibyskip (High priority!)
+        if kaibyskip_on {
+            if let Some(hit) = detect_kaiby(&frame, templates, pos_mem) {
+                return LoginOutcome::Kaiby(hit);
+            }
+        }
+
+        // 2) Lobby / Success check (stoplogin.png)
+        if find_tmpl(&frame, templates, pos_mem, "stoplogin.png", 0.80).is_some() {
+            return LoginOutcome::Success;
+        }
+
+        // 3) Login failed
+        if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.90).is_some() {
+            return LoginOutcome::Failed("login-failed.png".to_string());
+        }
+        if find_tmpl(&frame, templates, pos_mem, "fixid1.png", 0.95).is_some() {
+            return LoginOutcome::Failed("fixid1.png".to_string());
+        }
+
+        // 4) Network popups (fixnet1, fixnet, fixplay, fixnetv2, fixnetv3)
+        let mut handled_net = false;
+        for net_img in ["fixnet-tiket.png", "fixnet1.png", "fixnet.png", "fixplay.png"] {
+            if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, net_img, 0.82) {
+                state.log(format!("[{}] [NET] {} -> tap ({},{})", dev, net_img, x, y));
+                adb.tap(dev, x, y);
+                if net_img != "fixplay.png" {
+                    state.rotate_proxy(&format!("fixnet {}", dev));
+                }
+                sleep_interruptible(state, 700);
+                handled_net = true;
+                break;
+            }
+        }
+        if handled_net {
+            continue;
+        }
+
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixnetv2.png", 0.80) {
+            state.log(format!("[{}] [NET] fixnetv2 -> tap ({},{})", dev, x, y));
+            state.rotate_proxy(&format!("fixnetv2 {}", dev));
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 800);
+            if let Some(f2) = adb.capture_screen(dev) {
+                if let Some((ox, oy, _)) = find_tmpl(&f2, templates, pos_mem, "fixnetv2ok.png", 0.80) {
+                    adb.tap(dev, ox, oy);
+                }
+            }
+            continue;
+        }
+
+        if find_tmpl(&frame, templates, pos_mem, "fixnetv3.png", 0.80).is_some() {
+            fixnetv3_count += 1;
+            state.log(format!("[{}] [NET] fixnetv3 (#{}) -> tap (472,361)", dev, fixnetv3_count));
+            state.rotate_proxy(&format!("fixnetv3 {}", dev));
+            adb.tap(dev, 472, 361);
+            if fixnetv3_count >= 8 {
+                state.log(format!("[{}] fixnetv3 >= 8 -> force-stop & rotate", dev));
+                state.rotate_proxy(&format!("force-stop {}", dev));
+                adb.force_stop(dev);
+                sleep_interruptible(state, 1500);
+                adb.start_app(dev);
+                fixnetv3_count = 0;
+            }
+            sleep_interruptible(state, 800);
+            continue;
+        } else {
+            fixnetv3_count = 0;
+        }
+
+        // 5) checkline.png (LINE terms & login flow)
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "checkline.png", 0.80) {
+            last_activity = Instant::now();
+            state.log(format!("[{}] [POPUP] checkline.png -> running agreement flow", dev));
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 600);
+            // Wait check-l1.png
+            let dl1 = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl1 && state.running.load(Ordering::Relaxed) {
+                if let Some(f) = adb.capture_screen(dev) {
+                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l1.png", 0.85) {
+                        adb.tap(dev, cx, cy);
+                        break;
+                    }
+                }
+                sleep_interruptible(state, 400);
+            }
+            sleep_interruptible(state, 500);
+            for (cx, cy) in [(932, 207), (930, 279), (928, 351), (928, 423)] {
+                adb.tap(dev, cx, cy);
+                sleep_interruptible(state, 400);
+            }
+            let dl4 = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < dl4 && state.running.load(Ordering::Relaxed) {
+                if let Some(f) = adb.capture_screen(dev) {
+                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l4.png", 0.80)
+                        .or_else(|| find_tmpl(&f, templates, pos_mem, "check-lg4.png", 0.80))
+                    {
+                        adb.tap(dev, cx, cy);
+                        break;
+                    }
+                }
+                sleep_interruptible(state, 400);
+            }
+            let dlook = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < dlook && state.running.load(Ordering::Relaxed) {
+                if let Some(f) = adb.capture_screen(dev) {
+                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-ook.png", 0.80) {
+                        adb.tap(dev, cx, cy);
+                        break;
+                    }
+                }
+                sleep_interruptible(state, 400);
+            }
+            continue;
+        }
+
+        // 6) fixaccep / fixcak / unkhow / fixbuglogin
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixaccep.png", 0.78) {
+            last_activity = Instant::now();
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 700);
+            continue;
+        }
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixcak.png", 0.85) {
+            last_activity = Instant::now();
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 700);
+            continue;
+        }
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "unkhow.png", 0.85) {
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 1500);
+            return LoginOutcome::Requeue("unkhow.png".to_string());
+        }
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixbuglogin.png", 0.85) {
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 1500);
+            adb.force_stop(dev);
+            sleep_interruptible(state, 2000);
+            adb.start_app(dev);
+            continue;
+        }
+
+        // 7) fixid.png -> tap OK -> tap refresh (up to 15 tries)
+        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.85).is_some() {
+            last_activity = Instant::now();
+            fixid_count += 1;
+            state.log(format!("[{}] fixid.png ({}/15)", dev, fixid_count));
+            if matches!(fixid_count, 3 | 6 | 9 | 12) {
+                state.rotate_proxy(&format!("fixid-{} {}", fixid_count, dev));
+            }
+            if fixid_count >= 15 {
+                state.rotate_proxy(&format!("fixid-15 {}", dev));
+                return LoginOutcome::Failed("fixid x15".to_string());
+            }
+            if let Some((ox, oy, _)) = find_tmpl(&frame, templates, pos_mem, "fixokk.png", 0.80)
+                .or_else(|| find_tmpl(&frame, templates, pos_mem, "fixok.png", 0.80))
+            {
+                adb.tap(dev, ox, oy);
+            }
+            sleep_interruptible(state, 700);
+            let dl_ref = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < dl_ref && state.running.load(Ordering::Relaxed) {
+                if let Some(f) = adb.capture_screen(dev) {
+                    if let Some((rx, ry, _)) = find_tmpl(&f, templates, pos_mem, "refresh.png", 0.80) {
+                        adb.tap(dev, rx, ry);
+                        break;
+                    }
+                }
+                sleep_interruptible(state, 400);
+            }
+            continue;
+        }
+
+        // 8) alert2 persistence (15s stuck -> rotate & restart)
+        if find_tmpl(&frame, templates, pos_mem, "alert2.png", 0.80).is_some() {
+            match alert2_since {
+                None => {
+                    alert2_since = Some(Instant::now());
+                }
+                Some(t0) if t0.elapsed().as_secs_f64() >= cfg.alert2_timeout_sec => {
+                    state.log(format!("[{}] alert2 stuck {:.0}s -> rotate & restart", dev, cfg.alert2_timeout_sec));
+                    state.rotate_proxy(&format!("alert2-clear {}", dev));
+                    adb.force_stop(dev);
+                    sleep_interruptible(state, 1500);
+                    adb.start_app(dev);
+                    alert2_since = None;
+                    sleep_interruptible(state, 2000);
+                    continue;
+                }
+                _ => {}
+            }
+        } else {
+            alert2_since = None;
+        }
+
+        // 9) fixokk (wait 5s) / fixok (before event)
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixokk.png", 0.80) {
+            match fixokk_since {
+                None => fixokk_since = Some(Instant::now()),
+                Some(t0) if t0.elapsed() >= Duration::from_secs(5) => {
+                    last_activity = Instant::now();
+                    adb.tap(dev, x, y);
+                    fixokk_since = None;
+                    sleep_interruptible(state, 1000);
+                    continue;
+                }
+                _ => {}
+            }
+        } else {
+            fixokk_since = None;
+        }
+
+        if !event_passed {
+            if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixok.png", 0.80) {
+                last_activity = Instant::now();
+                adb.tap(dev, x, y);
+                sleep_interruptible(state, 700);
+                continue;
+            }
+        }
+
+        // 10) event.png -> tap + BACK spam until cancel.png or stoplogin.png (or kaiby!)
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "event.png", 0.85) {
+            last_activity = Instant::now();
+            event_passed = true;
+            state.log(format!("[{}] [EVENT] detected -> BACK spam", dev));
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 900);
+            let mut backs = 0u32;
+            while backs < 30 && state.running.load(Ordering::Relaxed) {
+                for _ in 0..cfg.event_back_step {
+                    adb.keyevent(dev, "KEYCODE_BACK");
+                    backs += 1;
+                }
+                sleep_interruptible(state, (cfg.event_back_wait_sec * 1000.0) as u64);
+                if let Some(ef) = adb.capture_screen(dev) {
+                    if kaibyskip_on {
+                        if let Some(hit) = detect_kaiby(&ef, templates, pos_mem) {
+                            return LoginOutcome::Kaiby(hit);
+                        }
+                    }
+                    if let Some((cx, cy, _)) = find_tmpl(&ef, templates, pos_mem, "cancel.png", 0.85) {
+                        adb.tap(dev, cx, cy);
+                        sleep_interruptible(state, (cfg.event_after_cancel_wait_sec * 1000.0) as u64);
+                        break;
+                    }
+                    if find_tmpl(&ef, templates, pos_mem, "stoplogin.png", 0.80).is_some() {
+                        return LoginOutcome::Success;
+                    }
+                }
+            }
+            continue;
+        }
+
+        sleep_interruptible(state, cfg.loop_delay_ms);
+    }
+
+    LoginOutcome::Stopped
+}
+
+fn detect_kaiby(
+    frame: &ScreenFrame,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+) -> Option<String> {
+    for name in KAIBY_STD {
+        if find_tmpl(frame, templates, pos_mem, name, 0.85).is_some() {
+            return Some((*name).to_string());
+        }
+    }
+    for name in KAIBY_NEW {
+        if find_tmpl(frame, templates, pos_mem, name, 0.85).is_some() {
+            return Some((*name).to_string());
+        }
+    }
+    None
+}
+
+fn find_tmpl(
+    frame: &ScreenFrame,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+    name: &str,
+    threshold: f32,
+) -> Option<(i32, i32, f32)> {
+    let tmpl = templates.get(name)?;
+    let key = format!("{}:{:.2}", name, threshold);
+    pos_mem.find(frame, &tmpl, &key, threshold)
+}
+
+fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)?;
+    fs::remove_file(src)?;
+    Ok(())
+}
+
+fn sleep_interruptible(state: &SharedAppState, total_ms: u64) {
+    let mut left = total_ms;
+    while left > 0 && state.running.load(Ordering::Relaxed) {
+        let step = left.min(200);
+        std::thread::sleep(Duration::from_millis(step));
+        left -= step;
+    }
+}
