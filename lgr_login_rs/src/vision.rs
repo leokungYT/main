@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub struct ScreenFrame {
+    pub orig_width: usize,
+    pub orig_height: usize,
     pub width: usize,
     pub height: usize,
     pub gray: Vec<u8>,
     pub rgb: Vec<u8>, // 3 bytes per pixel (R, G, B)
-    // 2x and 4x downsampled grayscale pyramids for ultra-fast coarse-to-fine matching (200x faster!)
+    // Integral images of `gray` (stride = width + 1) for O(1) patch variance in exact step=1 search
+    pub ii: Vec<u64>,
+    pub ii2: Vec<u64>,
+    // 2x and 4x downsampled grayscale pyramids for fast coarse-to-fine matching
     pub w2: usize,
     pub h2: usize,
     pub gray2: Vec<u8>,
@@ -55,18 +60,23 @@ impl ScreenFrame {
             gray.push(y);
         }
         let (fw, fh, fgray, frgb) = if w != 960 || h != 540 {
-            let (rg, rr) = resize_nn_raw(&gray, &rgb, w, h, 960, 540);
+            let (rg, rr) = resize_bilinear_raw(&gray, &rgb, w, h, 960, 540);
             (960, 540, rg, rr)
         } else {
             (w, h, gray, rgb)
         };
+        let (ii, ii2) = build_integral(&fgray, fw, fh);
         let (w2, h2, gray2) = box_downsample_2x(&fgray, fw, fh);
         let (w4, h4, gray4) = box_downsample_2x(&gray2, w2, h2);
         Some(Self {
+            orig_width: w,
+            orig_height: h,
             width: fw,
             height: fh,
             gray: fgray,
             rgb: frgb,
+            ii,
+            ii2,
             w2,
             h2,
             gray2,
@@ -92,19 +102,57 @@ impl ScreenFrame {
     }
 }
 
-fn resize_nn_raw(gray: &[u8], rgb: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> (Vec<u8>, Vec<u8>) {
+fn resize_bilinear_raw(
+    gray: &[u8],
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    nw: usize,
+    nh: usize,
+) -> (Vec<u8>, Vec<u8>) {
     let mut ogray = vec![0u8; nw * nh];
     let mut orgb = vec![0u8; nw * nh * 3];
+    let scale_x = w as f32 / nw as f32;
+    let scale_y = h as f32 / nh as f32;
     for ny in 0..nh {
-        let sy = (ny * h) / nh;
+        let fy = ((ny as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (h - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(h - 1);
+        let wy = fy - y0 as f32;
+        let wy0 = 1.0 - wy;
         for nx in 0..nw {
-            let sx = (nx * w) / nw;
-            let si = sy * w + sx;
+            let fx = ((nx as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (w - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let wx = fx - x0 as f32;
+            let wx0 = 1.0 - wx;
+
+            let i00 = y0 * w + x0;
+            let i01 = y0 * w + x1;
+            let i10 = y1 * w + x0;
+            let i11 = y1 * w + x1;
+
+            let w00 = wy0 * wx0;
+            let w01 = wy0 * wx;
+            let w10 = wy * wx0;
+            let w11 = wy * wx;
+
             let di = ny * nw + nx;
-            ogray[di] = gray[si];
-            orgb[di * 3] = rgb[si * 3];
-            orgb[di * 3 + 1] = rgb[si * 3 + 1];
-            orgb[di * 3 + 2] = rgb[si * 3 + 2];
+            ogray[di] = (gray[i00] as f32 * w00
+                + gray[i01] as f32 * w01
+                + gray[i10] as f32 * w10
+                + gray[i11] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+
+            for c in 0..3 {
+                orgb[di * 3 + c] = (rgb[i00 * 3 + c] as f32 * w00
+                    + rgb[i01 * 3 + c] as f32 * w01
+                    + rgb[i10 * 3 + c] as f32 * w10
+                    + rgb[i11 * 3 + c] as f32 * w11)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
         }
     }
     (ogray, orgb)
@@ -298,13 +346,27 @@ impl PositionCache {
             }
         }
 
-        // 2) Pyramid coarse-to-fine full-screen search (200x faster than full-res!)
+        // 2) Exact or coarse-to-fine full-screen search:
+        //    - Small templates (<=36x36 like check-l1 24x24, event 30x27): 100% EXACT step=1 using O(1) integral images
+        //      (zero misses even on 1px crisp borders where a 1px shift drops NCC from 1.0 to -0.13!)
+        //    - Medium/thin templates: 2x pyramid + top-16 peak refinement
+        //    - Large templates (>=48x36): 4x pyramid + top-16 peak refinement
         let mut best: Option<(usize, usize, f32)> = None;
 
-        if tmpl.w4 >= 4 && tmpl.h4 >= 4 && tmpl.gray4_norm > 1e-4 && screen.w4 >= tmpl.w4 && screen.h4 >= tmpl.h4 {
+        if tmpl.w <= 36 && tmpl.h <= 36 {
+            best = search_exact_integral(screen, tmpl, threshold);
+        } else if tmpl.w >= 48
+            && tmpl.h >= 36
+            && tmpl.w4 >= 8
+            && tmpl.h4 >= 8
+            && tmpl.gray4_norm > 1e-4
+            && screen.w4 >= tmpl.w4
+            && screen.h4 >= tmpl.h4
+        {
             let mx4 = screen.w4 - tmpl.w4;
             let my4 = screen.h4 - tmpl.h4;
-            let coarse_th = (threshold - 0.24).max(0.45);
+            let coarse_th = (threshold - 0.30).max(0.35);
+            let mut top_peaks: Vec<(f32, usize, usize)> = Vec::with_capacity(16);
             for y4 in 0..=my4 {
                 for x4 in 0..=mx4 {
                     let s4 = ncc_plane(&screen.gray4, screen.w4, &tmpl.gray4_zm, tmpl.w4, tmpl.h4, tmpl.gray4_norm, x4, y4);
@@ -323,26 +385,42 @@ impl PositionCache {
                                 }
                             }
                         }
+                    } else if s4 > 0.10 {
+                        push_top_k(&mut top_peaks, 16, (s4, x4 * 4, y4 * 4));
                     }
                 }
                 if best.map(|b| b.2 >= 0.96).unwrap_or(false) {
                     break;
                 }
             }
+            if best.is_none() {
+                for (_, fx, fy) in top_peaks {
+                    let rx0 = fx.saturating_sub(4);
+                    let ry0 = fy.saturating_sub(4);
+                    let rx1 = (fx + 4).min(max_x);
+                    let ry1 = (fy + 4).min(max_y);
+                    if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
+                        if verify_dim_guard(screen, tmpl, bx, by) && best.map(|b| bs > b.2).unwrap_or(true) {
+                            best = Some((bx, by, bs));
+                        }
+                    }
+                }
+            }
         } else if tmpl.w2 >= 4 && tmpl.h2 >= 4 && tmpl.gray2_norm > 1e-4 && screen.w2 >= tmpl.w2 && screen.h2 >= tmpl.h2 {
             let mx2 = screen.w2 - tmpl.w2;
             let my2 = screen.h2 - tmpl.h2;
-            let coarse_th = (threshold - 0.18).max(0.45);
+            let coarse_th = (threshold - 0.28).max(0.38);
+            let mut top_peaks: Vec<(f32, usize, usize)> = Vec::with_capacity(16);
             for y2 in 0..=my2 {
                 for x2 in 0..=mx2 {
                     let s2 = ncc_plane(&screen.gray2, screen.w2, &tmpl.gray2_zm, tmpl.w2, tmpl.h2, tmpl.gray2_norm, x2, y2);
                     if s2 >= coarse_th {
                         let fx = x2 * 2;
                         let fy = y2 * 2;
-                        let rx0 = fx.saturating_sub(2);
-                        let ry0 = fy.saturating_sub(2);
-                        let rx1 = (fx + 2).min(max_x);
-                        let ry1 = (fy + 2).min(max_y);
+                        let rx0 = fx.saturating_sub(3);
+                        let ry0 = fy.saturating_sub(3);
+                        let rx1 = (fx + 3).min(max_x);
+                        let ry1 = (fy + 3).min(max_y);
                         if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
                             if verify_dim_guard(screen, tmpl, bx, by) && best.map(|b| bs > b.2).unwrap_or(true) {
                                 best = Some((bx, by, bs));
@@ -351,10 +429,25 @@ impl PositionCache {
                                 }
                             }
                         }
+                    } else if s2 > 0.15 {
+                        push_top_k(&mut top_peaks, 16, (s2, x2 * 2, y2 * 2));
                     }
                 }
                 if best.map(|b| b.2 >= 0.96).unwrap_or(false) {
                     break;
+                }
+            }
+            if best.is_none() {
+                for (_, fx, fy) in top_peaks {
+                    let rx0 = fx.saturating_sub(3);
+                    let ry0 = fy.saturating_sub(3);
+                    let rx1 = (fx + 3).min(max_x);
+                    let ry1 = (fy + 3).min(max_y);
+                    if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
+                        if verify_dim_guard(screen, tmpl, bx, by) && best.map(|b| bs > b.2).unwrap_or(true) {
+                            best = Some((bx, by, bs));
+                        }
+                    }
                 }
             }
         } else {
@@ -405,6 +498,98 @@ impl PositionCache {
         } else {
             None
         }
+    }
+}
+
+fn build_integral(gray: &[u8], w: usize, h: usize) -> (Vec<u64>, Vec<u64>) {
+    let stride = w + 1;
+    let mut ii = vec![0u64; stride * (h + 1)];
+    let mut ii2 = vec![0u64; stride * (h + 1)];
+    for y in 0..h {
+        let mut rsum = 0u64;
+        let mut rsum2 = 0u64;
+        let src_row = y * w;
+        let dst_row = (y + 1) * stride;
+        let prev_row = y * stride;
+        for x in 0..w {
+            let v = gray[src_row + x] as u64;
+            rsum += v;
+            rsum2 += v * v;
+            ii[dst_row + x + 1] = ii[prev_row + x + 1] + rsum;
+            ii2[dst_row + x + 1] = ii2[prev_row + x + 1] + rsum2;
+        }
+    }
+    (ii, ii2)
+}
+
+fn search_exact_integral(screen: &ScreenFrame, tmpl: &Template, threshold: f32) -> Option<(usize, usize, f32)> {
+    let sw = screen.width;
+    let tw = tmpl.w;
+    let th = tmpl.h;
+    if sw < tw || screen.height < th || tmpl.gray_norm < 1e-5 {
+        return None;
+    }
+    let max_x = sw - tw;
+    let max_y = screen.height - th;
+    let stride = sw + 1;
+    let n = (tw * th) as f64;
+    let t_norm = tmpl.gray_norm;
+    let mut best: Option<(usize, usize, f32)> = None;
+
+    for y in 0..=max_y {
+        let r0 = y * stride;
+        let r1 = (y + th) * stride;
+        for x in 0..=max_x {
+            let sum_i = (screen.ii[r1 + x + tw] + screen.ii[r0 + x] - screen.ii[r0 + x + tw] - screen.ii[r1 + x]) as f64;
+            let sum_i2 = (screen.ii2[r1 + x + tw] + screen.ii2[r0 + x] - screen.ii2[r0 + x + tw] - screen.ii2[r1 + x]) as f64;
+            let var_i = sum_i2 - (sum_i * sum_i) / n;
+            if var_i <= 1e-3 {
+                continue;
+            }
+            let mut dot = 0.0f32;
+            let mut ti = 0usize;
+            for ty in 0..th {
+                let srow = &screen.gray[(y + ty) * sw + x..(y + ty) * sw + x + tw];
+                let trow = &tmpl.gray_zm[ti..ti + tw];
+                for k in 0..tw {
+                    dot += (srow[k] as f32) * trow[k];
+                }
+                ti += tw;
+            }
+            let s = dot / ((var_i.sqrt() as f32) * t_norm);
+            if s >= threshold {
+                let final_s = if tmpl.wants_color { ncc_rgb(screen, tmpl, x, y) } else { s };
+                if final_s >= threshold
+                    && verify_dim_guard(screen, tmpl, x, y)
+                    && best.map(|b| final_s > b.2).unwrap_or(true)
+                {
+                    best = Some((x, y, final_s));
+                    if final_s >= 0.96 {
+                        return best;
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+#[inline]
+fn push_top_k(peaks: &mut Vec<(f32, usize, usize)>, k: usize, item: (f32, usize, usize)) {
+    if peaks.len() < k {
+        peaks.push(item);
+        return;
+    }
+    let mut min_i = 0usize;
+    let mut min_v = peaks[0].0;
+    for (i, p) in peaks.iter().enumerate().skip(1) {
+        if p.0 < min_v {
+            min_v = p.0;
+            min_i = i;
+        }
+    }
+    if item.0 > min_v {
+        peaks[min_i] = item;
     }
 }
 
@@ -525,4 +710,146 @@ fn ncc_rgb(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
         return 0.0;
     }
     dot / (var_i.sqrt() * tmpl.rgb_norm)
+}
+
+/// Fast coarse-to-fine best score (0.0..1.0) for [WATCH] diagnostics.
+pub fn best_score(screen: &ScreenFrame, tmpl: &Template) -> f32 {
+    if screen.width < tmpl.w || screen.height < tmpl.h {
+        return 0.0;
+    }
+    let max_x = screen.width - tmpl.w;
+    let max_y = screen.height - tmpl.h;
+    if tmpl.w2 >= 4 && tmpl.h2 >= 4 && tmpl.gray2_norm > 1e-4 && screen.w2 >= tmpl.w2 && screen.h2 >= tmpl.h2 {
+        let mx2 = screen.w2 - tmpl.w2;
+        let my2 = screen.h2 - tmpl.h2;
+        let mut top_s = -1.0f32;
+        let mut top_x = 0usize;
+        let mut top_y = 0usize;
+        for y2 in 0..=my2 {
+            for x2 in 0..=mx2 {
+                let s2 = ncc_plane(&screen.gray2, screen.w2, &tmpl.gray2_zm, tmpl.w2, tmpl.h2, tmpl.gray2_norm, x2, y2);
+                if s2 > top_s {
+                    top_s = s2;
+                    top_x = x2;
+                    top_y = y2;
+                }
+            }
+        }
+        let fx = top_x * 2;
+        let fy = top_y * 2;
+        let rx0 = fx.saturating_sub(3);
+        let ry0 = fy.saturating_sub(3);
+        let rx1 = (fx + 3).min(max_x);
+        let ry1 = (fy + 3).min(max_y);
+        let mut best = 0.0f32;
+        for y in ry0..=ry1 {
+            for x in rx0..=rx1 {
+                let s = ncc_at(screen, tmpl, x, y);
+                if s > best {
+                    best = s;
+                }
+            }
+        }
+        best
+    } else {
+        let mut best = 0.0f32;
+        for y in 0..=max_y {
+            for x in 0..=max_x {
+                let s = ncc_at(screen, tmpl, x, y);
+                if s > best {
+                    best = s;
+                }
+            }
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_real_templates_odd_offsets() {
+        let img_dir = PathBuf::from("../img");
+        if !img_dir.is_dir() {
+            return;
+        }
+        let bank = TemplateBank::new(img_dir.clone());
+        let names = [
+            "checkline.png",
+            "check-l1.png",
+            "check-l4.png",
+            "check-ok1.png",
+            "fixnet1.png",
+            "fixnetv3.png",
+            "stoplogin.png",
+            "fixkaibynew.bmp",
+            "fixaccep.png",
+            "refresh.png",
+            "check.png",
+        ];
+        // Test at odd pixel offset (137, 213) — worst case for 2x/4x pyramid phase alignment
+        let px = 137usize;
+        let py = 213usize;
+        for name in names {
+            let full = img_dir.join(name);
+            if !full.is_file() {
+                continue;
+            }
+            let raw_bytes = std::fs::read(&full).expect("read tmpl");
+            let img = image::load_from_memory(&raw_bytes).expect("decode tmpl").to_rgba8();
+            let (tw, th) = img.dimensions();
+            // Textured background (not flat)
+            let mut bg = vec![0u8; 960 * 540 * 4];
+            for y in 0..540usize {
+                for x in 0..960usize {
+                    let i = (y * 960 + x) * 4;
+                    bg[i] = ((x * 7 + y * 13) % 180) as u8;
+                    bg[i + 1] = ((x * 11 + y * 5) % 180) as u8;
+                    bg[i + 2] = ((x * 3 + y * 17) % 180) as u8;
+                    bg[i + 3] = 255;
+                }
+            }
+            for ty in 0..th as usize {
+                for tx in 0..tw as usize {
+                    let p = img.get_pixel(tx as u32, ty as u32);
+                    let di = ((py + ty) * 960 + (px + tx)) * 4;
+                    bg[di] = p[0];
+                    bg[di + 1] = p[1];
+                    bg[di + 2] = p[2];
+                    bg[di + 3] = 255;
+                }
+            }
+            let frame = ScreenFrame::from_rgba(960, 540, &bg).expect("frame");
+            let tmpl = bank.get(name).expect("tmpl");
+            let mut cache = PositionCache::new(false, 20);
+            let t0 = std::time::Instant::now();
+            let found = cache.find(&frame, &tmpl, name, 0.80);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!("  {:20} ({:3}x{:2}) -> {:?} in {:.2}ms", name, tw, th, found, ms);
+            assert!(
+                found.is_some(),
+                "FAILED to match real template {} ({}x{}) at odd offset ({},{})",
+                name,
+                tw,
+                th,
+                px,
+                py
+            );
+            let (cx, cy, score) = found.unwrap();
+            let exp_cx = (px + tw as usize / 2) as i32;
+            let exp_cy = (py + th as usize / 2) as i32;
+            assert!(
+                (cx - exp_cx).abs() <= 1 && (cy - exp_cy).abs() <= 1 && score >= 0.95,
+                "Bad match for {}: got ({},{}) score={:.3}, expected ({},{})",
+                name,
+                cx,
+                cy,
+                score,
+                exp_cx,
+                exp_cy
+            );
+        }
+    }
 }

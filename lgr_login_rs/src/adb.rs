@@ -1,7 +1,9 @@
 use crate::vision::ScreenFrame;
+use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub const GAME_PKG: &str = "com.linecorp.LGRGS";
@@ -11,6 +13,7 @@ pub const REMOTE_PREF_PATH: &str = "/data/data/com.linecorp.LGRGS/shared_prefs/_
 #[derive(Clone)]
 pub struct AdbClient {
     pub adb_path: String,
+    tap_scales: Arc<Mutex<HashMap<String, (f64, f64)>>>,
 }
 
 impl AdbClient {
@@ -37,6 +40,7 @@ impl AdbClient {
             if ok {
                 return Some(Self {
                     adb_path: c.to_string(),
+                    tap_scales: Arc::new(Mutex::new(HashMap::new())),
                 });
             }
         }
@@ -102,27 +106,62 @@ impl AdbClient {
             .unwrap_or(false)
     }
 
-    pub fn capture_screen(&self, dev: &str) -> Option<ScreenFrame> {
-        let raw = self.run(&["-s", dev, "exec-out", "screencap"])?;
-        if raw.len() > 16 {
-            let w = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-            let h = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
-            if w > 0 && h > 0 && w <= 4096 && h <= 4096 {
-                let body = w * h * 4;
-                if raw.len() >= 16 + body {
-                    return ScreenFrame::from_rgba(w, h, &raw[16..16 + body]);
-                } else if raw.len() >= 12 + body {
-                    return ScreenFrame::from_rgba(w, h, &raw[12..12 + body]);
-                }
+    fn record_frame_scale(&self, dev: &str, frame: &ScreenFrame) {
+        if frame.orig_width > 0 && frame.orig_height > 0 {
+            let sx = frame.orig_width as f64 / 960.0;
+            let sy = frame.orig_height as f64 / 540.0;
+            if let Ok(mut g) = self.tap_scales.lock() {
+                g.insert(dev.to_string(), (sx, sy));
             }
         }
-        // Fallback: PNG
-        ScreenFrame::from_encoded_bytes(&raw)
+    }
+
+    pub fn dev_xy(&self, dev: &str, x: i32, y: i32) -> (i32, i32) {
+        let (sx, sy) = self
+            .tap_scales
+            .lock()
+            .ok()
+            .and_then(|g| g.get(dev).copied())
+            .unwrap_or((1.0, 1.0));
+        ((x as f64 * sx).round() as i32, (y as f64 * sy).round() as i32)
+    }
+
+    pub fn capture_screen(&self, dev: &str) -> Option<ScreenFrame> {
+        if let Some(raw) = self.run(&["-s", dev, "exec-out", "screencap"]) {
+            if raw.len() > 16 {
+                let w = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                let h = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+                if w > 0 && h > 0 && w <= 4096 && h <= 4096 {
+                    let body = w * h * 4;
+                    let frame_opt = if raw.len() >= 16 + body {
+                        ScreenFrame::from_rgba(w, h, &raw[16..16 + body])
+                    } else if raw.len() >= 12 + body {
+                        ScreenFrame::from_rgba(w, h, &raw[12..12 + body])
+                    } else {
+                        None
+                    };
+                    if let Some(frame) = frame_opt {
+                        self.record_frame_scale(dev, &frame);
+                        return Some(frame);
+                    }
+                }
+            }
+            if let Some(frame) = ScreenFrame::from_encoded_bytes(&raw) {
+                self.record_frame_scale(dev, &frame);
+                return Some(frame);
+            }
+        }
+        // Fallback: PNG via screencap -p
+        let png = self.run(&["-s", dev, "exec-out", "screencap", "-p"])?;
+        let frame = ScreenFrame::from_encoded_bytes(&png)?;
+        self.record_frame_scale(dev, &frame);
+        Some(frame)
     }
 
     pub fn tap(&self, dev: &str, x: i32, y: i32) {
-        let xs = x.to_string();
-        let ys = y.to_string();
+        let (dx, dy) = self.dev_xy(dev, x, y);
+        let xs = dx.to_string();
+        let ys = dy.to_string();
         let _ = Command::new(&self.adb_path)
             .args(["-s", dev, "shell", "input", "tap", &xs, &ys])
             .creation_flags(CREATE_NO_WINDOW)
@@ -130,10 +169,12 @@ impl AdbClient {
     }
 
     pub fn swipe(&self, dev: &str, x1: i32, y1: i32, x2: i32, y2: i32, duration_ms: u32) {
-        let s1 = x1.to_string();
-        let s2 = y1.to_string();
-        let s3 = x2.to_string();
-        let s4 = y2.to_string();
+        let (dx1, dy1) = self.dev_xy(dev, x1, y1);
+        let (dx2, dy2) = self.dev_xy(dev, x2, y2);
+        let s1 = dx1.to_string();
+        let s2 = dy1.to_string();
+        let s3 = dx2.to_string();
+        let s4 = dy2.to_string();
         let sd = duration_ms.to_string();
         let _ = Command::new(&self.adb_path)
             .args(["-s", dev, "shell", "input", "swipe", &s1, &s2, &s3, &s4, &sd])

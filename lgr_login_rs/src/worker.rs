@@ -7,7 +7,7 @@ use crate::tasks_core::{
     scan_folder_items, TaskResult,
 };
 use crate::tasks_gacha::{process_auto_trade, process_shopgacha, process_swap_shop};
-use crate::vision::{PositionCache, ScreenFrame, TemplateBank};
+use crate::vision::{best_score, PositionCache, ScreenFrame, TemplateBank};
 use chrono::Local;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -472,11 +472,16 @@ fn run_login_until_lobby(
     }
 
     let mut loop_count: u32 = 0;
+    let mut idle_loops: u32 = 0;
+    let mut cap_fails: u32 = 0;
     let mut fixid_count: u32 = 0;
+    let mut fixid_seen = false;
     let mut fixnetv3_count: u32 = 0;
     let mut event_passed = false;
     let mut fixokk_since: Option<Instant> = None;
     let mut alert2_since: Option<Instant> = None;
+    let mut checkline_cooldown_until: Option<Instant> = None;
+    let mut logged_res = false;
     let mut last_activity = Instant::now();
 
     while state.running.load(Ordering::Relaxed) {
@@ -498,14 +503,34 @@ fn run_login_until_lobby(
         }
 
         let frame = match adb.capture_screen(dev) {
-            Some(f) => f,
+            Some(f) => {
+                cap_fails = 0;
+                if !logged_res {
+                    logged_res = true;
+                    if f.orig_width != 960 || f.orig_height != 540 {
+                        state.log(format!(
+                            "[{}] [SCREEN] {}x{} -> 960x540 (auto-scale tap x{:.2}/x{:.2})",
+                            dev,
+                            f.orig_width,
+                            f.orig_height,
+                            f.orig_width as f64 / 960.0,
+                            f.orig_height as f64 / 540.0
+                        ));
+                    }
+                }
+                f
+            }
             None => {
+                cap_fails += 1;
+                if cap_fails == 1 || cap_fails % 5 == 0 {
+                    state.log(format!("[{}] [CAPTURE] screencap failed ({}x)", dev, cap_fails));
+                }
                 sleep_interruptible(state, 1000);
                 continue;
             }
         };
 
-        if loop_count % 5 == 0 && !adb.app_running(dev) {
+        if loop_count % 15 == 0 && !adb.app_running(dev) {
             state.log(format!("[{}] App crashed - relaunching", dev));
             adb.start_app(dev);
             sleep_interruptible(state, 3000);
@@ -514,16 +539,24 @@ fn run_login_until_lobby(
 
         let kaibyskip_on = state.cfg.lock().unwrap().kaibyskip;
 
+        // 0) หลบไก่บี้ (kaibyskip=1): เจอ kaiby / fixkaibynew / fixkaibynew1 / fixkaibynew2 -> ปิดแอพ + ส่ง kaiby ทันที
         if kaibyskip_on {
             if let Some(hit) = detect_kaiby(&frame, templates, pos_mem) {
                 return LoginOutcome::Kaiby(hit);
             }
         }
 
-        if find_tmpl(&frame, templates, pos_mem, "stoplogin.png", 0.80).is_some() {
-            return LoginOutcome::Success;
+        // 1) fixaccep.png (DECLINE / ACCEPT) — มักเด้งซ้อนทับทั้ง fixid และหน้า Event -> กดก่อนเสมอ
+        if let Some((x, y, sc)) = find_tmpl(&frame, templates, pos_mem, "fixaccep.png", 0.78) {
+            last_activity = Instant::now();
+            idle_loops = 0;
+            state.log(format!("[{}] [POPUP] fixaccep.png ({:.2}) -> tap ({},{})", dev, sc, x, y));
+            adb.tap(dev, x, y);
+            sleep_interruptible(state, 500);
+            continue;
         }
 
+        // 2) fixid1.png / login-failed.png -> failed ทันที
         if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.90).is_some() {
             return LoginOutcome::Failed("login-failed.png".to_string());
         }
@@ -531,15 +564,138 @@ fn run_login_until_lobby(
             return LoginOutcome::Failed("fixid1.png".to_string());
         }
 
+        // 3) checkline.png: Full original login.py flow
+        // click checkline -> check-l1 -> 4 checkboxes (932,207),(930,279),(928,351),(928,423)
+        // -> check-l4 (or fallback Agree 430,475) -> check-ok1 -> wait clear + cooldown
+        let cl_cooling = checkline_cooldown_until
+            .map(|t| Instant::now() < t)
+            .unwrap_or(false);
+        if !cl_cooling {
+            if let Some((x, y, sc)) = find_tmpl(&frame, templates, pos_mem, "checkline.png", 0.80) {
+                last_activity = Instant::now();
+                idle_loops = 0;
+                state.log(format!(
+                    "[{}] [POPUP] checkline.png ({:.2}) detected! Running full sequence...",
+                    dev, sc
+                ));
+                adb.tap(dev, x, y);
+                sleep_interruptible(state, 500);
+
+                // Step 1: Wait + CLICK check-l1.png (<=60s, sim 0.85)
+                let dl1 = Instant::now() + Duration::from_secs(60);
+                while Instant::now() < dl1 && state.running.load(Ordering::Relaxed) {
+                    if let Some(f) = adb.capture_screen(dev) {
+                        if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l1.png", 0.85) {
+                            state.log(format!("[{}] [POPUP] Found + click check-l1.png ({},{})", dev, cx, cy));
+                            adb.tap(dev, cx, cy);
+                            break;
+                        }
+                    }
+                    sleep_interruptible(state, 300);
+                }
+
+                // Step 2: Tap 4 checkboxes (72px spacing)
+                state.log(format!(
+                    "[{}] [POPUP] Tapping 4 checkboxes (932,207), (930,279), (928,351), (928,423)...",
+                    dev
+                ));
+                for (cx, cy) in [(932, 207), (930, 279), (928, 351), (928, 423)] {
+                    adb.tap(dev, cx, cy);
+                    sleep_interruptible(state, 500);
+                }
+
+                // Step 3: Wait + CLICK check-l4.png (<=30s, sim 0.80)
+                let dl4 = Instant::now() + Duration::from_secs(30);
+                let mut clicked_l4 = false;
+                while Instant::now() < dl4 && state.running.load(Ordering::Relaxed) {
+                    if let Some(f) = adb.capture_screen(dev) {
+                        if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l4.png", 0.80) {
+                            state.log(format!("[{}] [POPUP] Found + click check-l4.png ({},{})", dev, cx, cy));
+                            adb.tap(dev, cx, cy);
+                            clicked_l4 = true;
+                            break;
+                        }
+                    }
+                    sleep_interruptible(state, 300);
+                }
+
+                // Step 3b: Fallback Agree button at (430, 475) if check-l4 missing & checkline still visible
+                if !clicked_l4 {
+                    if let Some(f) = adb.capture_screen(dev) {
+                        if find_tmpl(&f, templates, pos_mem, "checkline.png", 0.80).is_some() {
+                            state.log(format!("[{}] [POPUP] check-l4 not found -> tap Agree (430,475)", dev));
+                            adb.tap(dev, 430, 475);
+                            sleep_interruptible(state, 500);
+                        }
+                    }
+                }
+
+                // Step 4: Wait + CLICK check-ok1.png (60 * 300ms = 18s, sim 0.80)
+                for _ in 0..60 {
+                    if !state.running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Some(f) = adb.capture_screen(dev) {
+                        if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-ok1.png", 0.80) {
+                            state.log(format!("[{}] [POPUP] Found + click check-ok1.png ({},{}) - DONE", dev, cx, cy));
+                            adb.tap(dev, cx, cy);
+                            sleep_interruptible(state, 300);
+                            break;
+                        }
+                    }
+                    sleep_interruptible(state, 300);
+                }
+
+                // Step 5: Wait for popup to clear (<=15s) + cooldown
+                let settled_dl = Instant::now() + Duration::from_secs(15);
+                let mut settled = false;
+                while Instant::now() < settled_dl && state.running.load(Ordering::Relaxed) {
+                    if let Some(f) = adb.capture_screen(dev) {
+                        if find_tmpl(&f, templates, pos_mem, "checkline.png", 0.80).is_none() {
+                            settled = true;
+                            break;
+                        }
+                    }
+                    sleep_interruptible(state, 300);
+                }
+                checkline_cooldown_until = Some(Instant::now() + Duration::from_secs(if settled { 3 } else { 15 }));
+                state.log(if settled {
+                    format!("[{}] [POPUP] Checkline settled!", dev)
+                } else {
+                    format!("[{}] [POPUP] Checkline still visible; cooldown 15s", dev)
+                });
+                continue;
+            }
+        }
+
+        // 4) Network popups: fixnet1.png / fixnet.png / fixplay.png (repeat until gone up to 10x)
         let mut handled_net = false;
-        for net_img in ["fixnet-tiket.png", "fixnet1.png", "fixnet.png", "fixplay.png"] {
-            if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, net_img, 0.82) {
-                state.log(format!("[{}] [NET] {} -> tap ({},{})", dev, net_img, x, y));
+        for net_img in ["fixnet1.png", "fixnet.png", "fixplay.png"] {
+            if let Some((x, y, sc)) = find_tmpl(&frame, templates, pos_mem, net_img, 0.80) {
+                idle_loops = 0;
+                state.log(format!("[{}] [NET] {} ({:.2}) -> tap ({},{})", dev, net_img, sc, x, y));
                 adb.tap(dev, x, y);
                 if net_img != "fixplay.png" {
                     state.rotate_proxy(&format!("fixnet {}", dev));
                 }
-                sleep_interruptible(state, 700);
+                for click_n in 2..=10 {
+                    sleep_interruptible(state, 700);
+                    let Some(nf) = adb.capture_screen(dev) else { break; };
+                    if net_img == "fixplay.png" {
+                        if let Some((ox, oy, _)) = find_tmpl(&nf, templates, pos_mem, "check-ok1.png", 0.80) {
+                            state.log(format!("[{}] [NET] check-ok1.png after fixplay -> tap ({},{})", dev, ox, oy));
+                            adb.tap(dev, ox, oy);
+                            sleep_interruptible(state, 400);
+                            break;
+                        }
+                    }
+                    if let Some((nx, ny, _)) = find_tmpl(&nf, templates, pos_mem, net_img, 0.80) {
+                        state.log(format!("[{}] [NET] {} (#{}) -> tap ({},{})", dev, net_img, click_n, nx, ny));
+                        adb.tap(dev, nx, ny);
+                    } else {
+                        break;
+                    }
+                }
                 handled_net = true;
                 break;
             }
@@ -548,20 +704,26 @@ fn run_login_until_lobby(
             continue;
         }
 
-        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixnetv2.png", 0.80) {
-            state.log(format!("[{}] [NET] fixnetv2 -> tap ({},{})", dev, x, y));
+        // 5) fixnetv2.png -> fixnetv2ok.png
+        if let Some((x, y, sc)) = find_tmpl(&frame, templates, pos_mem, "fixnetv2.png", 0.80) {
+            idle_loops = 0;
+            state.log(format!("[{}] [NET] fixnetv2 ({:.2}) -> tap ({},{})", dev, sc, x, y));
             state.rotate_proxy(&format!("fixnetv2 {}", dev));
             adb.tap(dev, x, y);
-            sleep_interruptible(state, 800);
+            sleep_interruptible(state, 600);
             if let Some(f2) = adb.capture_screen(dev) {
                 if let Some((ox, oy, _)) = find_tmpl(&f2, templates, pos_mem, "fixnetv2ok.png", 0.80) {
+                    state.log(format!("[{}] [NET] fixnetv2ok -> tap ({},{})", dev, ox, oy));
                     adb.tap(dev, ox, oy);
+                    sleep_interruptible(state, 300);
                 }
             }
             continue;
         }
 
+        // 6) fixnetv3.png -> tap (472, 361)
         if find_tmpl(&frame, templates, pos_mem, "fixnetv3.png", 0.80).is_some() {
+            idle_loops = 0;
             fixnetv3_count += 1;
             state.log(format!("[{}] [NET] fixnetv3 (#{}) -> tap (472,361)", dev, fixnetv3_count));
             state.rotate_proxy(&format!("fixnetv3 {}", dev));
@@ -574,75 +736,45 @@ fn run_login_until_lobby(
                 adb.start_app(dev);
                 fixnetv3_count = 0;
             }
-            sleep_interruptible(state, 800);
+            sleep_interruptible(state, 700);
             continue;
         } else {
             fixnetv3_count = 0;
         }
 
-        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "checkline.png", 0.80) {
+        // 7) fixface.bmp -> BACK once; fixalerterror1 / fixcak / unkhow / fixbuglogin
+        if find_tmpl(&frame, templates, pos_mem, "fixface.bmp", 0.80).is_some() {
             last_activity = Instant::now();
-            state.log(format!("[{}] [POPUP] checkline.png -> agreement flow", dev));
-            adb.tap(dev, x, y);
-            sleep_interruptible(state, 600);
-            let dl1 = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < dl1 && state.running.load(Ordering::Relaxed) {
-                if let Some(f) = adb.capture_screen(dev) {
-                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l1.png", 0.85) {
-                        adb.tap(dev, cx, cy);
-                        break;
-                    }
-                }
-                sleep_interruptible(state, 400);
-            }
-            sleep_interruptible(state, 500);
-            for (cx, cy) in [(932, 207), (930, 279), (928, 351), (928, 423)] {
-                adb.tap(dev, cx, cy);
-                sleep_interruptible(state, 400);
-            }
-            let dl4 = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < dl4 && state.running.load(Ordering::Relaxed) {
-                if let Some(f) = adb.capture_screen(dev) {
-                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-l4.png", 0.80)
-                        .or_else(|| find_tmpl(&f, templates, pos_mem, "check-lg4.png", 0.80))
-                    {
-                        adb.tap(dev, cx, cy);
-                        break;
-                    }
-                }
-                sleep_interruptible(state, 400);
-            }
-            let dlook = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < dlook && state.running.load(Ordering::Relaxed) {
-                if let Some(f) = adb.capture_screen(dev) {
-                    if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check-ook.png", 0.80) {
-                        adb.tap(dev, cx, cy);
-                        break;
-                    }
-                }
-                sleep_interruptible(state, 400);
-            }
+            idle_loops = 0;
+            state.log(format!("[{}] [POPUP] fixface.bmp -> BACK", dev));
+            adb.keyevent(dev, "4");
+            sleep_interruptible(state, 1000);
             continue;
         }
-
-        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixaccep.png", 0.78) {
+        if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixalerterror1.png", 0.85) {
             last_activity = Instant::now();
+            idle_loops = 0;
+            state.log(format!("[{}] [POPUP] fixalerterror1.png -> tap ({},{})", dev, x, y));
             adb.tap(dev, x, y);
-            sleep_interruptible(state, 700);
+            sleep_interruptible(state, 800);
             continue;
         }
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixcak.png", 0.85) {
             last_activity = Instant::now();
+            idle_loops = 0;
+            state.log(format!("[{}] [POPUP] fixcak.png -> tap ({},{})", dev, x, y));
             adb.tap(dev, x, y);
-            sleep_interruptible(state, 700);
+            sleep_interruptible(state, 800);
             continue;
         }
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "unkhow.png", 0.85) {
+            state.log(format!("[{}] [POPUP] unkhow.png -> tap ({},{}) & requeue", dev, x, y));
             adb.tap(dev, x, y);
             sleep_interruptible(state, 1500);
             return LoginOutcome::Requeue("unkhow.png".to_string());
         }
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixbuglogin.png", 0.85) {
+            state.log(format!("[{}] [POPUP] fixbuglogin.png -> restart app", dev));
             adb.tap(dev, x, y);
             sleep_interruptible(state, 1500);
             adb.force_stop(dev);
@@ -651,10 +783,14 @@ fn run_login_until_lobby(
             continue;
         }
 
-        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.85).is_some() {
+        // 8) fixid.png (Authentication failed) -> fixokk/fixok -> refresh -> check -> post-ok
+        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.88).is_some() {
             last_activity = Instant::now();
+            idle_loops = 0;
+            fixid_seen = true;
+            fixokk_since = None;
             fixid_count += 1;
-            state.log(format!("[{}] fixid.png ({}/15)", dev, fixid_count));
+            state.log(format!("[{}] fixid.png ({}/15) -> fixok -> refresh -> check", dev, fixid_count));
             if matches!(fixid_count, 3 | 6 | 9 | 12) {
                 state.rotate_proxy(&format!("fixid-{} {}", fixid_count, dev));
             }
@@ -667,23 +803,44 @@ fn run_login_until_lobby(
             {
                 adb.tap(dev, ox, oy);
             }
-            sleep_interruptible(state, 700);
+            sleep_interruptible(state, 500);
+            // Step 2: click refresh.png (10s)
             let dl_ref = Instant::now() + Duration::from_secs(10);
             while Instant::now() < dl_ref && state.running.load(Ordering::Relaxed) {
                 if let Some(f) = adb.capture_screen(dev) {
                     if let Some((rx, ry, _)) = find_tmpl(&f, templates, pos_mem, "refresh.png", 0.80) {
+                        state.log(format!("[{}] Clicked refresh.png ({},{})", dev, rx, ry));
                         adb.tap(dev, rx, ry);
+                        sleep_interruptible(state, 500);
                         break;
                     }
                 }
                 sleep_interruptible(state, 400);
             }
+            // Step 3: wait for check.png (or fixokk/fixok) (20s)
+            wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 20);
             continue;
         }
 
+        // 9) Standalone refresh.png (no fixid) -> click refresh -> wait check.png (60s)
+        if let Some((rx, ry, _)) = find_tmpl(&frame, templates, pos_mem, "refresh.png", 0.80) {
+            last_activity = Instant::now();
+            idle_loops = 0;
+            state.log(format!("[{}] Found refresh.png -> click ({},{}) -> wait check.png", dev, rx, ry));
+            adb.tap(dev, rx, ry);
+            sleep_interruptible(state, 500);
+            wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 60);
+            continue;
+        }
+
+        // 10) alert2.png persistence check
         if find_tmpl(&frame, templates, pos_mem, "alert2.png", 0.80).is_some() {
+            idle_loops = 0;
             match alert2_since {
-                None => alert2_since = Some(Instant::now()),
+                None => {
+                    alert2_since = Some(Instant::now());
+                    state.log(format!("[{}] Detected alert2.png... waiting {:.0}s", dev, cfg.alert2_timeout_sec));
+                }
                 Some(t0) if t0.elapsed().as_secs_f64() >= cfg.alert2_timeout_sec => {
                     state.log(format!("[{}] alert2 stuck {:.0}s -> rotate & restart", dev, cfg.alert2_timeout_sec));
                     state.rotate_proxy(&format!("alert2-clear {}", dev));
@@ -700,14 +857,28 @@ fn run_login_until_lobby(
             alert2_since = None;
         }
 
+        // 11) fixokk.png (immediate if fixid_seen, else wait 5s)
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixokk.png", 0.80) {
+            idle_loops = 0;
+            if fixid_seen {
+                last_activity = Instant::now();
+                state.log(format!("[{}] fixokk.png (post-fixid) -> tap ({},{})", dev, x, y));
+                adb.tap(dev, x, y);
+                fixokk_since = None;
+                sleep_interruptible(state, 1500);
+                continue;
+            }
             match fixokk_since {
-                None => fixokk_since = Some(Instant::now()),
+                None => {
+                    fixokk_since = Some(Instant::now());
+                    state.log(format!("[{}] Detected fixokk.png... waiting 5s", dev));
+                }
                 Some(t0) if t0.elapsed() >= Duration::from_secs(5) => {
                     last_activity = Instant::now();
+                    state.log(format!("[{}] fixokk.png 5s -> tap ({},{})", dev, x, y));
                     adb.tap(dev, x, y);
                     fixokk_since = None;
-                    sleep_interruptible(state, 1000);
+                    sleep_interruptible(state, 1500);
                     continue;
                 }
                 _ => {}
@@ -716,19 +887,24 @@ fn run_login_until_lobby(
             fixokk_since = None;
         }
 
+        // 12) fixok.png (before event_passed)
         if !event_passed {
             if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixok.png", 0.80) {
                 last_activity = Instant::now();
+                idle_loops = 0;
+                state.log(format!("[{}] [POPUP] fixok.png -> tap ({},{})", dev, x, y));
                 adb.tap(dev, x, y);
                 sleep_interruptible(state, 700);
                 continue;
             }
         }
 
+        // 13) event.png -> tap + BACK spam until cancel.png or lobby marker
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "event.png", 0.85) {
             last_activity = Instant::now();
+            idle_loops = 0;
             event_passed = true;
-            state.log(format!("[{}] [EVENT] detected -> BACK spam", dev));
+            state.log(format!("[{}] [EVENT] detected ({},{}) -> BACK spam", dev, x, y));
             adb.tap(dev, x, y);
             sleep_interruptible(state, 900);
             let mut backs = 0u32;
@@ -745,11 +921,12 @@ fn run_login_until_lobby(
                         }
                     }
                     if let Some((cx, cy, _)) = find_tmpl(&ef, templates, pos_mem, "cancel.png", 0.85) {
+                        state.log(format!("[{}] [EVENT] cancel.png -> tap ({},{})", dev, cx, cy));
                         adb.tap(dev, cx, cy);
                         sleep_interruptible(state, (cfg.event_after_cancel_wait_sec * 1000.0) as u64);
                         break;
                     }
-                    if find_tmpl(&ef, templates, pos_mem, "stoplogin.png", 0.80).is_some() {
+                    if detect_lobby_marker(&ef, templates, pos_mem).is_some() {
                         return LoginOutcome::Success;
                     }
                 }
@@ -757,10 +934,121 @@ fn run_login_until_lobby(
             continue;
         }
 
+        // 14) Lobby check (stoplogin / gacha / misson / box1 — matches login.py _at_lobby)
+        if let Some(marker) = detect_lobby_marker(&frame, templates, pos_mem) {
+            state.log(format!("[{}] [LOBBY] Found {} -> Login complete!", dev, marker));
+            return LoginOutcome::Success;
+        }
+
+        idle_loops += 1;
+        if idle_loops % 15 == 0 {
+            log_watch_scores(dev, &frame, templates, state, idle_loops);
+        }
+
         sleep_interruptible(state, cfg.loop_delay_ms);
     }
 
     LoginOutcome::Stopped
+}
+
+fn detect_lobby_marker(
+    frame: &ScreenFrame,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+) -> Option<&'static str> {
+    for name in ["stoplogin.png", "gacha.png", "misson.png", "box1.png"] {
+        if find_tmpl(frame, templates, pos_mem, name, 0.80).is_some() {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn wait_and_click_check_after_refresh(
+    dev: &str,
+    adb: &AdbClient,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+    state: &SharedAppState,
+    timeout_secs: u64,
+) {
+    let dl = Instant::now() + Duration::from_secs(timeout_secs);
+    while Instant::now() < dl && state.running.load(Ordering::Relaxed) {
+        if let Some(f) = adb.capture_screen(dev) {
+            if let Some((ox, oy, _)) = find_tmpl(&f, templates, pos_mem, "fixokk.png", 0.80)
+                .or_else(|| find_tmpl(&f, templates, pos_mem, "fixok.png", 0.80))
+            {
+                state.log(format!("[{}] Found fixok/fixokk -> tap ({},{})", dev, ox, oy));
+                adb.tap(dev, ox, oy);
+                sleep_interruptible(state, 300);
+                return;
+            }
+            if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check.png", 0.85) {
+                state.log(format!("[{}] Found check.png -> tap ({},{})", dev, cx, cy));
+                adb.tap(dev, cx, cy);
+                sleep_interruptible(state, 300);
+                for _ in 0..4 {
+                    if let Some(f2) = adb.capture_screen(dev) {
+                        if find_tmpl(&f2, templates, pos_mem, "fixid.png", 0.88).is_some() {
+                            return;
+                        }
+                        if let Some((ox, oy, _)) = find_tmpl(&f2, templates, pos_mem, "fixokk.png", 0.80)
+                            .or_else(|| find_tmpl(&f2, templates, pos_mem, "fixok.png", 0.80))
+                            .or_else(|| find_tmpl(&f2, templates, pos_mem, "fikcheck.png", 0.80))
+                        {
+                            adb.tap(dev, ox, oy);
+                            sleep_interruptible(state, 300);
+                            return;
+                        }
+                    }
+                    sleep_interruptible(state, 250);
+                }
+                return;
+            }
+        }
+        sleep_interruptible(state, 250);
+    }
+}
+
+fn log_watch_scores(
+    dev: &str,
+    frame: &ScreenFrame,
+    templates: &TemplateBank,
+    state: &SharedAppState,
+    idle_n: u32,
+) {
+    let watch = [
+        "checkline.png",
+        "fixnet1.png",
+        "fixnetv3.png",
+        "fixplay.png",
+        "fixaccep.png",
+        "fixid.png",
+        "refresh.png",
+        "check.png",
+        "event.png",
+        "stoplogin.png",
+        "alert2.png",
+        "fixok.png",
+        "fixokk.png",
+    ];
+    let mut scores: Vec<(f32, &str)> = Vec::new();
+    for name in watch {
+        if let Some(t) = templates.get(name) {
+            scores.push((best_score(frame, &t), name));
+        }
+    }
+    scores.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let top: String = scores
+        .iter()
+        .take(5)
+        .map(|(sc, n)| format!("{}={:.2}", n, sc))
+        .collect::<Vec<_>>()
+        .join(" ");
+    state.log(format!(
+        "[{}] [WATCH] idle {} ({}x{}) | {}",
+        dev, idle_n, frame.orig_width, frame.orig_height, top
+    ));
 }
 
 pub fn detect_kaiby(
