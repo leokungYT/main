@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.9"
+BOT_VERSION = "3.2.10"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1628,9 +1628,9 @@ class _WebshareProxyBridge:
             up = None
             phase = "tcp"
             try:
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=4.0)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=8.0)
                 phase = "connect"
-                up.settimeout(8.0)
+                up.settimeout(12.0)
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
@@ -1663,8 +1663,8 @@ class _WebshareProxyBridge:
                             f"proxy-non200:{status_ln.decode('latin-1', 'ignore')[:24]}",
                             cooldown_sec=0.0,
                             expected_raw=proxy_cfg["raw"],
-                            mark_current_bad_ttl=300.0,
-                            drop_active=True,
+                            mark_current_bad_ttl=180.0,
+                            drop_active=False,
                         )
                     continue
                 target_fail_proxies.add(proxy_cfg["raw"])
@@ -1690,8 +1690,8 @@ class _WebshareProxyBridge:
                             f"proxy-err:{type(e).__name__}",
                             cooldown_sec=0.0,
                             expected_raw=proxy_cfg["raw"],
-                            mark_current_bad_ttl=300.0,
-                            drop_active=True,
+                            mark_current_bad_ttl=180.0,
+                            drop_active=False,
                         )
                     continue
                 target_fail_proxies.add(proxy_cfg["raw"])
@@ -1955,25 +1955,30 @@ class _WebshareProxyManager:
         self._watch_thread = _thr.Thread(target=self._watch_triggers, daemon=True, name="WSRotateWatch")
         self._watch_thread.start()
 
-    def rotate_for(self, reason="", cooldown_sec=2.0, mark_bad_ttl=120.0, drop_active=True):
+    def rotate_for(self, reason="", cooldown_sec=12.0, mark_bad_ttl=60.0, drop_active=False):
         reason_s = str(reason or "")
+        low = reason_s.lower()
+        is_hard = any(k in low for k in ("alert2-clear", "reroll", "force-stop", "fixid-15", "login-failed"))
+        cd = 2.0 if is_hard else cooldown_sec
+        bad_ttl = 180.0 if (is_hard and "reroll" not in low) else mark_bad_ttl
+        do_drop = True if is_hard else drop_active
         matched = False
         for dev, br in self.bridges.items():
             if dev in reason_s:
                 br.rotate(
                     reason=reason_s,
-                    cooldown_sec=cooldown_sec,
-                    mark_current_bad_ttl=mark_bad_ttl,
-                    drop_active=drop_active,
+                    cooldown_sec=cd,
+                    mark_current_bad_ttl=bad_ttl,
+                    drop_active=do_drop,
                 )
                 matched = True
         if not matched:
             for br in self.bridges.values():
                 br.rotate(
                     reason=reason_s,
-                    cooldown_sec=cooldown_sec,
-                    mark_current_bad_ttl=mark_bad_ttl,
-                    drop_active=drop_active,
+                    cooldown_sec=cd,
+                    mark_current_bad_ttl=bad_ttl,
+                    drop_active=do_drop,
                 )
 
     def _watch_triggers(self):
@@ -6845,8 +6850,6 @@ class RangerGearBot(threading.Thread):
                 if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
                     self._alert2_start_time = time.time()
                     print(f"[{self.device_id}] Detected alert2.png... waiting 15s to clear app")
-                    if _webshare_mode():
-                        _signal_host_vpn_rotate(f"alert2 {self.device_id}")
                 elif time.time() - self._alert2_start_time >= 15:
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ 15 วินาที! เคลียร์แอพและเข้าใหม่...")
                     if _webshare_mode():
