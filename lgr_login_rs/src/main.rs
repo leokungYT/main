@@ -3,6 +3,8 @@
 mod adb;
 mod config;
 mod proxy;
+mod tasks_core;
+mod tasks_gacha;
 mod vision;
 mod worker;
 
@@ -17,20 +19,25 @@ use std::time::{Duration, Instant};
 use vision::TemplateBank;
 use worker::{DeviceUiState, SharedAppState};
 
+#[derive(PartialEq, Eq)]
+enum ActiveTab {
+    Dashboard,
+    Config,
+}
+
 struct LgrLoginApp {
     state: Arc<SharedAppState>,
     adb: Option<AdbClient>,
     templates: Arc<TemplateBank>,
-    kaibyskip_ui: bool,
-    webshare_ui: bool,
-    proxy_shard_ui: String,
+    cfg_edit: AppConfig,
+    tab: ActiveTab,
     last_proxy_poll: Instant,
     auto_scroll: bool,
+    save_msg: String,
 }
 
 impl LgrLoginApp {
     fn new() -> Self {
-        // Always run in exe's folder (or parent if inside bin/)
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 if dir.join("img").is_dir() {
@@ -43,9 +50,7 @@ impl LgrLoginApp {
             }
         }
         let cfg = AppConfig::load_from_disk();
-        let kaibyskip_ui = cfg.kaibyskip;
-        let webshare_ui = cfg.use_webshare;
-        let proxy_shard_ui = cfg.proxy_shard.clone();
+        let cfg_edit = cfg.clone();
         let img_dir = PathBuf::from(&cfg.img_dir);
         let state = SharedAppState::new(cfg);
         let adb = AdbClient::find();
@@ -58,11 +63,11 @@ impl LgrLoginApp {
             state,
             adb,
             templates: Arc::new(TemplateBank::new(img_dir)),
-            kaibyskip_ui,
-            webshare_ui,
-            proxy_shard_ui,
+            cfg_edit,
+            tab: ActiveTab::Dashboard,
             last_proxy_poll: Instant::now(),
             auto_scroll: true,
+            save_msg: String::new(),
         };
         app.scan_devices();
         app
@@ -70,6 +75,7 @@ impl LgrLoginApp {
 
     fn scan_devices(&mut self) {
         let Some(ref adb) = self.adb else { return };
+        adb.connect_mumu_ports();
         let devs = adb.list_devices();
         let mut g = self.state.devices.lock().unwrap();
         g.clear();
@@ -85,6 +91,10 @@ impl LgrLoginApp {
         }
         drop(g);
         self.state.log(format!("Detected {} emulator(s): {}", devs.len(), devs.join(", ")));
+    }
+
+    fn sync_cfg_to_state(&self) {
+        *self.state.cfg.lock().unwrap() = self.cfg_edit.clone();
     }
 
     fn start_all(&mut self) {
@@ -109,21 +119,13 @@ impl LgrLoginApp {
             return;
         }
 
-        // Sync UI toggles into config
-        {
-            let mut c = self.state.cfg.lock().unwrap();
-            c.kaibyskip = self.kaibyskip_ui;
-            c.use_webshare = self.webshare_ui;
-            c.proxy_shard = self.proxy_shard_ui.trim().to_string();
-        }
-
+        self.sync_cfg_to_state();
         self.state.running.store(true, Ordering::Relaxed);
         let state = Arc::clone(&self.state);
         let templates = Arc::clone(&self.templates);
-        let use_ws = self.webshare_ui;
-        let shard = self.proxy_shard_ui.trim().to_string();
+        let use_ws = self.cfg_edit.use_webshare;
+        let shard = self.cfg_edit.proxy_shard.trim().to_string();
 
-        // Setup proxy + launch workers in background thread so GUI never freezes
         std::thread::spawn(move || {
             if use_ws {
                 let st_log = Arc::clone(&state);
@@ -154,7 +156,7 @@ impl LgrLoginApp {
                         state.refresh_device_proxies();
                     }
                     Err(e) => {
-                        state.log(format!("[WEBSHARE] Failed to start Rust bridge: {} (running direct)", e));
+                        state.log(format!("[WEBSHARE] Rust bridge failed: {} (running direct)", e));
                     }
                 }
             } else {
@@ -168,7 +170,7 @@ impl LgrLoginApp {
                     break;
                 }
                 worker::spawn_worker(d, adb.clone(), Arc::clone(&templates), Arc::clone(&state));
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(Duration::from_millis(350));
             }
         });
     }
@@ -201,7 +203,11 @@ impl eframe::App for LgrLoginApp {
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading(egui::RichText::new("LGR Login Bot (Rust)").strong().color(egui::Color32::from_rgb(100, 210, 255)));
+                ui.heading(
+                    egui::RichText::new("LGR Bot (Rust Full)")
+                        .strong()
+                        .color(egui::Color32::from_rgb(100, 210, 255)),
+                );
                 ui.separator();
 
                 if !is_running {
@@ -229,24 +235,17 @@ impl eframe::App for LgrLoginApp {
                 }
 
                 ui.separator();
-                if ui.checkbox(&mut self.kaibyskip_ui, "⚡ Kaibyskip").changed() {
-                    self.state.cfg.lock().unwrap().kaibyskip = self.kaibyskip_ui;
-                }
-                ui.add_enabled(!is_running, egui::Checkbox::new(&mut self.webshare_ui, "🌐 Webshare Proxy"));
-                ui.label("Shard:");
-                ui.add_enabled(
-                    !is_running,
-                    egui::TextEdit::singleline(&mut self.proxy_shard_ui)
-                        .desired_width(48.0)
-                        .hint_text("1/5"),
-                );
+                ui.selectable_value(&mut self.tab, ActiveTab::Dashboard, "📊 Dashboard");
+                ui.selectable_value(&mut self.tab, ActiveTab::Config, "⚙ Config");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ok = self.state.success_count.load(Ordering::Relaxed);
                     let kb = self.state.kaiby_count.load(Ordering::Relaxed);
+                    let rf = self.state.random_fail_count.load(Ordering::Relaxed);
                     let fl = self.state.fail_count.load(Ordering::Relaxed);
                     let q = self.state.queue_count.load(Ordering::Relaxed);
                     ui.label(egui::RichText::new(format!("✗ Fail: {}", fl)).color(egui::Color32::from_rgb(240, 95, 95)));
+                    ui.label(egui::RichText::new(format!("🎲 RFail: {}", rf)).color(egui::Color32::from_rgb(230, 140, 80)));
                     ui.label(egui::RichText::new(format!("⚠ Kaiby: {}", kb)).color(egui::Color32::from_rgb(245, 190, 65)));
                     ui.label(egui::RichText::new(format!("✓ OK: {}", ok)).color(egui::Color32::from_rgb(80, 220, 120)));
                     ui.label(egui::RichText::new(format!("Queue: {}", q)).color(egui::Color32::LIGHT_GRAY));
@@ -257,7 +256,7 @@ impl eframe::App for LgrLoginApp {
 
         egui::TopBottomPanel::bottom("log_panel")
             .resizable(true)
-            .default_height(210.0)
+            .default_height(190.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Live Logs").strong());
@@ -277,42 +276,129 @@ impl eframe::App for LgrLoginApp {
                     });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Emulators");
-            ui.separator();
-            let devs = self.state.devices.lock().unwrap().clone();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("devices_grid")
-                    .num_columns(6)
-                    .striped(true)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.strong("#");
-                        ui.strong("Device");
-                        ui.strong("Status");
-                        ui.strong("Iter");
-                        ui.strong("Proxy IP");
-                        ui.strong("Current XML");
-                        ui.end_row();
-
-                        for (idx, d) in devs.iter().enumerate() {
-                            let color = match d.badge.as_str() {
-                                "working" => egui::Color32::from_rgb(90, 190, 255),
-                                "success" => egui::Color32::from_rgb(80, 220, 120),
-                                "kaiby" => egui::Color32::from_rgb(245, 190, 65),
-                                "error" => egui::Color32::from_rgb(240, 95, 95),
-                                _ => egui::Color32::GRAY,
-                            };
-                            ui.label(format!("{}", idx + 1));
-                            ui.monospace(&d.device_id);
-                            ui.label(egui::RichText::new(&d.status).color(color).strong());
-                            ui.monospace(format!("{}", d.iter));
-                            ui.monospace(&d.proxy);
-                            ui.label(&d.current_file);
-                            ui.end_row();
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+            ActiveTab::Dashboard => {
+                egui::SidePanel::right("heroes_panel")
+                    .resizable(true)
+                    .default_width(210.0)
+                    .show_inside(ui, |ui| {
+                        ui.heading("🏆 Heroes Found");
+                        ui.separator();
+                        let heroes = self.state.heroes_found.lock().unwrap().clone();
+                        if heroes.is_empty() {
+                            ui.label(egui::RichText::new("No heroes yet...").color(egui::Color32::GRAY));
+                        } else {
+                            let mut items: Vec<(String, usize)> = heroes.into_iter().collect();
+                            items.sort_by(|a, b| b.1.cmp(&a.1));
+                            for (name, cnt) in items {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(&name).color(egui::Color32::from_rgb(255, 220, 100)).strong());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.monospace(format!("x{}", cnt));
+                                    });
+                                });
+                            }
                         }
                     });
-            });
+
+                ui.heading("Emulators");
+                ui.separator();
+                let devs = self.state.devices.lock().unwrap().clone();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("devices_grid")
+                        .num_columns(6)
+                        .striped(true)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.strong("#");
+                            ui.strong("Device");
+                            ui.strong("Status");
+                            ui.strong("Iter");
+                            ui.strong("Proxy IP");
+                            ui.strong("Current XML");
+                            ui.end_row();
+
+                            for (idx, d) in devs.iter().enumerate() {
+                                let color = match d.badge.as_str() {
+                                    "working" => egui::Color32::from_rgb(90, 190, 255),
+                                    "success" => egui::Color32::from_rgb(80, 220, 120),
+                                    "kaiby" => egui::Color32::from_rgb(245, 190, 65),
+                                    "error" => egui::Color32::from_rgb(240, 95, 95),
+                                    _ => egui::Color32::GRAY,
+                                };
+                                ui.label(format!("{}", idx + 1));
+                                ui.monospace(&d.device_id);
+                                ui.label(egui::RichText::new(&d.status).color(color).strong());
+                                ui.monospace(format!("{}", d.iter));
+                                ui.monospace(&d.proxy);
+                                ui.label(&d.current_file);
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+            ActiveTab::Config => {
+                ui.horizontal(|ui| {
+                    ui.heading("⚙ Bot Configuration (configmain.json)");
+                    if ui.button("💾 Save Config").clicked() {
+                        self.sync_cfg_to_state();
+                        match self.cfg_edit.save_to_disk() {
+                            Ok(_) => {
+                                self.save_msg = "Saved configmain.json ✓".to_string();
+                                self.state.log("Saved configmain.json");
+                            }
+                            Err(e) => self.save_msg = format!("Save error: {}", e),
+                        }
+                    }
+                    if !self.save_msg.is_empty() {
+                        ui.label(egui::RichText::new(&self.save_msg).color(egui::Color32::from_rgb(80, 220, 120)));
+                    }
+                });
+                ui.separator();
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        cols[0].strong("Login & Network");
+                        cols[0].checkbox(&mut self.cfg_edit.use_webshare, "🌐 Webshare Proxy (Rust Bridge)");
+                        cols[0].horizontal(|ui| {
+                            ui.label("Proxy Shard (e.g. 1/5):");
+                            ui.add(egui::TextEdit::singleline(&mut self.cfg_edit.proxy_shard).desired_width(60.0));
+                        });
+                        cols[0].checkbox(&mut self.cfg_edit.kaibyskip, "⚡ Kaibyskip (หลบไก่บี้ + fixkaibynew*)");
+                        cols[0].checkbox(&mut self.cfg_edit.kaibycheck, "⏩ Kaibycheck (ข้ามเช็คไก่บี้)");
+                        cols[0].checkbox(&mut self.cfg_edit.pos_cache, "🧠 Position Cache (จำตำแหน่งปุ่ม)");
+                        cols[0].separator();
+
+                        cols[0].strong("Boxes & Daily Tasks");
+                        cols[0].checkbox(&mut self.cfg_edit.seven_day, "📅 7-Day Login (7day)");
+                        cols[0].checkbox(&mut self.cfg_edit.box_first_round, "📦 Gift Box Round 1");
+                        cols[0].checkbox(&mut self.cfg_edit.box_second_round, "📦 Gift Box Round 2");
+                        cols[0].checkbox(&mut self.cfg_edit.misson, "📋 Mission");
+                        cols[0].checkbox(&mut self.cfg_edit.login_kaiby, "🎡 Login-Kaiby (Wheel / Raid-Boss)");
+
+                        cols[1].strong("Gacha & Swap Shop");
+                        cols[1].checkbox(&mut self.cfg_edit.shopgacha, "🏪 Leonard Shop Gacha (shopgacha)");
+                        cols[1].checkbox(&mut self.cfg_edit.swap_shop, "🎲 Swap Shop (swap_shop)");
+                        cols[1].checkbox(&mut self.cfg_edit.swap_shopevent, "🎉 Swap Shop Event (swap_shopevent)");
+                        cols[1].checkbox(&mut self.cfg_edit.all_in, "💎 All-In Mode (สุ่มด้วยเพชร)");
+                        cols[1].checkbox(&mut self.cfg_edit.channels_img, "🖼 Use gachaslot.png (channels_img)");
+                        cols[1].checkbox(&mut self.cfg_edit.auto_trade_enabled, "🔄 Auto Trade");
+                        cols[1].horizontal(|ui| {
+                            ui.label("Max Gacha (0=unlimited):");
+                            ui.add(egui::DragValue::new(&mut self.cfg_edit.max_gacha).range(0..=100));
+                        });
+                        cols[1].separator();
+
+                        cols[1].strong("Stage & Scan Modes");
+                        cols[1].checkbox(&mut self.cfg_edit.play30, "🎮 Play Stage 30");
+                        cols[1].checkbox(&mut self.cfg_edit.play100, "🎮 Play Stage 100");
+                        cols[1].checkbox(&mut self.cfg_edit.play150, "🎮 Play Stage 150");
+                        cols[1].checkbox(&mut self.cfg_edit.auto_cap, "🧩 Auto-Cap Scan");
+                        cols[1].checkbox(&mut self.cfg_edit.find_ranger, "🔍 Find Ranger Scan");
+                        cols[1].checkbox(&mut self.cfg_edit.check_gear, "🛡 Check Gear Scan");
+                    });
+                });
+            }
         });
     }
 }
@@ -320,12 +406,12 @@ impl eframe::App for LgrLoginApp {
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 620.0])
-            .with_title("LGR Login Bot (Rust v0.1.0)"),
+            .with_inner_size([1060.0, 660.0])
+            .with_title("LGR Bot (Rust Full v0.2.0)"),
         ..Default::default()
     };
     eframe::run_native(
-        "LGR Login Bot (Rust)",
+        "LGR Bot (Rust Full)",
         opts,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());

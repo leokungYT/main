@@ -145,7 +145,14 @@ impl Template {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let wants_color = name.starts_with("fixkaibynew") || name.starts_with("kaibyslowlv");
+        let path_low = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let wants_color = name.starts_with("fixkaibynew")
+            || name.starts_with("kaibyslowlv")
+            || path_low.contains("/raid-boss/")
+            || path_low.contains("/ranger-gacha/")
+            || path_low.contains("/hero-event/")
+            || path_low.contains("/ranger/")
+            || path_low.contains("/gear/");
 
         Some(Self {
             w,
@@ -279,6 +286,40 @@ impl PositionCache {
                 self.mem.insert(key.to_string(), (bx, by));
             }
             Some(((bx + tmpl.w / 2) as i32, (by + tmpl.h / 2) as i32, bs))
+        } else {
+            None
+        }
+    }
+    pub fn find_bright(
+        &mut self,
+        screen: &ScreenFrame,
+        tmpl: &Template,
+        key: &str,
+        threshold: f32,
+        min_brightness_ratio: f32,
+    ) -> Option<(i32, i32, f32)> {
+        let (cx, cy, score) = self.find(screen, tmpl, key, threshold)?;
+        let x0 = (cx - (tmpl.w as i32) / 2).max(0) as usize;
+        let y0 = (cy - (tmpl.h as i32) / 2).max(0) as usize;
+        let x1 = (x0 + tmpl.w).min(screen.width);
+        let y1 = (y0 + tmpl.h).min(screen.height);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let mut sum = 0u64;
+        let mut cnt = 0u64;
+        for y in y0..y1 {
+            let row = (y * screen.width + x0) * 3;
+            let len = (x1 - x0) * 3;
+            for &b in &screen.rgb[row..row + len] {
+                sum += b as u64;
+                cnt += 1;
+            }
+        }
+        let roi_mean = if cnt > 0 { sum as f32 / cnt as f32 } else { 0.0 };
+        let t_mean = tmpl.mean_rgb.max(1.0);
+        if (roi_mean / t_mean) >= min_brightness_ratio {
+            Some((cx, cy, score))
         } else {
             None
         }

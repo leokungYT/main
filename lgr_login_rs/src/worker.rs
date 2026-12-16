@@ -1,6 +1,12 @@
 use crate::adb::AdbClient;
 use crate::config::AppConfig;
 use crate::proxy::ProxyBridgeHandle;
+use crate::tasks_core::{
+    check_task_available, clear_bingo_popup, close_lobby_popups, process_7day,
+    process_auto_play_stage, process_box, process_login_kaiby_flow, process_mission,
+    scan_folder_items, TaskResult,
+};
+use crate::tasks_gacha::{process_auto_trade, process_shopgacha, process_swap_shop};
 use crate::vision::{PositionCache, ScreenFrame, TemplateBank};
 use chrono::Local;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -25,9 +31,11 @@ pub struct SharedAppState {
     pub success_count: AtomicUsize,
     pub kaiby_count: AtomicUsize,
     pub fail_count: AtomicUsize,
+    pub random_fail_count: AtomicUsize,
     pub queue_count: AtomicUsize,
     pub devices: Mutex<Vec<DeviceUiState>>,
     pub logs: Mutex<VecDeque<String>>,
+    pub heroes_found: Mutex<HashMap<String, usize>>,
     pub claimed_files: Mutex<HashSet<PathBuf>>,
     pub cfg: Mutex<AppConfig>,
     pub proxy_bridge: Mutex<Option<Arc<ProxyBridgeHandle>>>,
@@ -40,9 +48,11 @@ impl SharedAppState {
             success_count: AtomicUsize::new(0),
             kaiby_count: AtomicUsize::new(0),
             fail_count: AtomicUsize::new(0),
+            random_fail_count: AtomicUsize::new(0),
             queue_count: AtomicUsize::new(0),
             devices: Mutex::new(Vec::new()),
             logs: Mutex::new(VecDeque::with_capacity(600)),
+            heroes_found: Mutex::new(HashMap::new()),
             claimed_files: Mutex::new(HashSet::new()),
             cfg: Mutex::new(cfg),
             proxy_bridge: Mutex::new(None),
@@ -57,6 +67,12 @@ impl SharedAppState {
                 g.pop_front();
             }
             g.push_back(line);
+        }
+    }
+
+    pub fn record_hero(&self, hero: &str) {
+        if let Ok(mut g) = self.heroes_found.lock() {
+            *g.entry(hero.to_string()).or_insert(0) += 1;
         }
     }
 
@@ -144,7 +160,10 @@ impl SharedAppState {
 
 enum LoginOutcome {
     Success,
+    BackupHero(String),
     Kaiby(String),
+    NoKaiby,
+    RandomFail,
     Failed(String),
     Requeue(String),
     Stopped,
@@ -204,10 +223,27 @@ pub fn spawn_worker(
                 continue;
             }
 
-            let outcome = run_login_for_id(&dev, &adb, &templates, &mut pos_mem, &state);
+            let outcome = run_full_id_flow(&dev, &adb, &templates, &mut pos_mem, &state);
             let cfg = state.cfg.lock().unwrap().clone();
 
             match outcome {
+                LoginOutcome::BackupHero(prefix) => {
+                    let _ = fs::create_dir_all(&cfg.backup_id_dir);
+                    let out_name = format!("{}{}", prefix, fname);
+                    let dst = PathBuf::from(&cfg.backup_id_dir).join(&out_name);
+                    let pulled = adb.pull_xml(&dev, &dst);
+                    if pulled {
+                        let _ = fs::remove_file(&xml_path);
+                    } else {
+                        let _ = move_file(&xml_path, &dst);
+                    }
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    state.record_hero(&prefix);
+                    state.success_count.fetch_add(1, Ordering::Relaxed);
+                    state.update_device(&dev, &format!("🏆 {}", prefix), "success", None, None);
+                    state.log(format!("[{}] 🏆 Backup -> {}/{}", dev, cfg.backup_id_dir, out_name));
+                }
                 LoginOutcome::Success => {
                     state.update_device(&dev, "Backing up...", "success", None, None);
                     let _ = fs::create_dir_all(&cfg.success_dir);
@@ -232,7 +268,26 @@ pub fn spawn_worker(
                     let _ = move_file(&xml_path, &dst);
                     state.kaiby_count.fetch_add(1, Ordering::Relaxed);
                     state.update_device(&dev, &format!("Kaiby ({})", hit), "kaiby", None, None);
-                    state.log(format!("[{}] ⚠️ Kaiby ({}) -> ปิดแอพ ส่งไป {}/{}", dev, hit, cfg.kaiby_dir, fname));
+                    state.log(format!("[{}] ⚠️ Kaiby ({}) -> {}/{}", dev, hit, cfg.kaiby_dir, fname));
+                }
+                LoginOutcome::NoKaiby => {
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    let _ = fs::create_dir_all(&cfg.no_kaiby_dir);
+                    let dst = PathBuf::from(&cfg.no_kaiby_dir).join(&fname);
+                    let _ = move_file(&xml_path, &dst);
+                    state.update_device(&dev, "No Kaiby", "idle", None, None);
+                    state.log(format!("[{}] No Kaiby -> {}/{}", dev, cfg.no_kaiby_dir, fname));
+                }
+                LoginOutcome::RandomFail => {
+                    adb.clear_shared_prefs(&dev);
+                    adb.force_stop(&dev);
+                    let _ = fs::create_dir_all(&cfg.random_fail_dir);
+                    let dst = PathBuf::from(&cfg.random_fail_dir).join(&fname);
+                    let _ = move_file(&xml_path, &dst);
+                    state.random_fail_count.fetch_add(1, Ordering::Relaxed);
+                    state.update_device(&dev, "Random Fail", "error", None, None);
+                    state.log(format!("[{}] Random Fail -> {}/{}", dev, cfg.random_fail_dir, fname));
                 }
                 LoginOutcome::Failed(why) => {
                     adb.clear_shared_prefs(&dev);
@@ -262,7 +317,130 @@ pub fn spawn_worker(
     });
 }
 
-fn run_login_for_id(
+fn run_full_id_flow(
+    dev: &str,
+    adb: &AdbClient,
+    templates: &TemplateBank,
+    pos_mem: &mut PositionCache,
+    state: &SharedAppState,
+) -> LoginOutcome {
+    match run_login_until_lobby(dev, adb, templates, pos_mem, state) {
+        LoginOutcome::Success => {}
+        other => return other,
+    }
+
+    // Lobby reached! Clear bingo + lobby popups, then run all enabled post-login tasks
+    clear_bingo_popup(dev, adb, templates, pos_mem, state);
+    close_lobby_popups(dev, adb, templates, pos_mem, state);
+
+    let cfg = state.cfg.lock().unwrap().clone();
+
+    // Wait up to 15s for lobby icons (box1 / gacha / 7day)
+    let lobby_dl = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < lobby_dl && state.running.load(Ordering::Relaxed) {
+        if let Some(f) = adb.capture_screen(dev) {
+            if find_tmpl(&f, templates, pos_mem, "box1.png", 0.82).is_some()
+                || find_tmpl(&f, templates, pos_mem, "gacha.png", 0.82).is_some()
+                || find_tmpl(&f, templates, pos_mem, "7day.png", 0.82).is_some()
+            {
+                break;
+            }
+        }
+        sleep_interruptible(state, 700);
+    }
+
+    // 1. 7-Day Login
+    if cfg.seven_day && check_task_available(dev, adb, templates, pos_mem, state, "7day.png", 6.0) {
+        let _ = process_7day(dev, adb, templates, pos_mem, state);
+    }
+
+    // 2. Box Round 1
+    if cfg.box_first_round && check_task_available(dev, adb, templates, pos_mem, state, "box1.png", 6.0) {
+        match process_box(dev, adb, templates, pos_mem, state) {
+            TaskResult::Kaiby(h) => return LoginOutcome::Kaiby(h),
+            TaskResult::Stopped => return LoginOutcome::Stopped,
+            _ => {}
+        }
+    }
+
+    // 3. Login-Kaiby flow (wheel / raid-boss)
+    if cfg.login_kaiby {
+        let _ = process_login_kaiby_flow(dev, adb, templates, pos_mem, state);
+    }
+
+    // 4. Auto Play Stage (play30 / play100 / play150)
+    if cfg.play30 || cfg.play100 || cfg.play150 {
+        match process_auto_play_stage(dev, adb, templates, pos_mem, state) {
+            TaskResult::NoKaiby => return LoginOutcome::NoKaiby,
+            TaskResult::Stopped => return LoginOutcome::Stopped,
+            _ => {}
+        }
+    }
+
+    // 5. Mission
+    if cfg.misson && check_task_available(dev, adb, templates, pos_mem, state, "misson.png", 6.0) {
+        let _ = process_mission(dev, adb, templates, pos_mem, state);
+    }
+
+    // 6. Shop Gacha
+    if cfg.shopgacha && check_task_available(dev, adb, templates, pos_mem, state, "gacha.png", 8.0) {
+        match process_shopgacha(dev, adb, templates, pos_mem, state) {
+            TaskResult::Kaiby(h) => return LoginOutcome::Kaiby(h),
+            TaskResult::RandomFail => return LoginOutcome::RandomFail,
+            TaskResult::Stopped => return LoginOutcome::Stopped,
+            _ => {}
+        }
+    }
+
+    // 7. Swap Shop / Swap Shop Event
+    if cfg.swap_shop || cfg.swap_shopevent {
+        if check_task_available(dev, adb, templates, pos_mem, state, "gacha.png", 12.0) {
+            let mut event_heroes = HashMap::new();
+            match process_swap_shop(dev, adb, templates, pos_mem, state, false, &mut event_heroes) {
+                TaskResult::BackupComplete(prefix) => return LoginOutcome::BackupHero(prefix),
+                TaskResult::Kaiby(h) => return LoginOutcome::Kaiby(h),
+                TaskResult::RandomFail => return LoginOutcome::RandomFail,
+                TaskResult::Stopped => return LoginOutcome::Stopped,
+                _ => {}
+            }
+            if cfg.auto_trade_enabled {
+                process_auto_trade(dev, adb, templates, pos_mem, state);
+            }
+        }
+    }
+
+    // 8. Box Round 2
+    if cfg.box_second_round && check_task_available(dev, adb, templates, pos_mem, state, "box1.png", 6.0) {
+        match process_box(dev, adb, templates, pos_mem, state) {
+            TaskResult::Kaiby(h) => return LoginOutcome::Kaiby(h),
+            TaskResult::Stopped => return LoginOutcome::Stopped,
+            _ => {}
+        }
+    }
+
+    // 9. Auto-Cap / Find Ranger / Check Gear folder scans
+    let mut scan_tags: Vec<String> = Vec::new();
+    if cfg.auto_cap {
+        let found = scan_folder_items(dev, adb, templates, pos_mem, state, "auto-cap", cfg.auto_cap_scroll_rounds, 0.85);
+        scan_tags.extend(found);
+    }
+    if cfg.find_ranger {
+        let found = scan_folder_items(dev, adb, templates, pos_mem, state, "ranger", 10, 0.88);
+        scan_tags.extend(found);
+    }
+    if cfg.check_gear {
+        let found = scan_folder_items(dev, adb, templates, pos_mem, state, "gear", 10, 0.88);
+        scan_tags.extend(found);
+    }
+    if !scan_tags.is_empty() {
+        let prefix = scan_tags.iter().map(|s| format!("{}+", s)).collect::<String>();
+        return LoginOutcome::BackupHero(prefix);
+    }
+
+    LoginOutcome::Success
+}
+
+fn run_login_until_lobby(
     dev: &str,
     adb: &AdbClient,
     templates: &TemplateBank,
@@ -283,7 +461,6 @@ fn run_login_for_id(
     }
     sleep_interruptible(state, 1500);
 
-    // Black screen check
     let black_deadline = Instant::now() + Duration::from_secs_f64(cfg.black_screen_timeout_sec);
     while Instant::now() < black_deadline && state.running.load(Ordering::Relaxed) {
         if let Some(frame) = adb.capture_screen(dev) {
@@ -328,7 +505,6 @@ fn run_login_for_id(
             }
         };
 
-        // Check app alive every 5 loops
         if loop_count % 5 == 0 && !adb.app_running(dev) {
             state.log(format!("[{}] App crashed - relaunching", dev));
             adb.start_app(dev);
@@ -338,19 +514,16 @@ fn run_login_for_id(
 
         let kaibyskip_on = state.cfg.lock().unwrap().kaibyskip;
 
-        // 1) Kaibyskip (High priority!)
         if kaibyskip_on {
             if let Some(hit) = detect_kaiby(&frame, templates, pos_mem) {
                 return LoginOutcome::Kaiby(hit);
             }
         }
 
-        // 2) Lobby / Success check (stoplogin.png)
         if find_tmpl(&frame, templates, pos_mem, "stoplogin.png", 0.80).is_some() {
             return LoginOutcome::Success;
         }
 
-        // 3) Login failed
         if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.90).is_some() {
             return LoginOutcome::Failed("login-failed.png".to_string());
         }
@@ -358,7 +531,6 @@ fn run_login_for_id(
             return LoginOutcome::Failed("fixid1.png".to_string());
         }
 
-        // 4) Network popups (fixnet1, fixnet, fixplay, fixnetv2, fixnetv3)
         let mut handled_net = false;
         for net_img in ["fixnet-tiket.png", "fixnet1.png", "fixnet.png", "fixplay.png"] {
             if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, net_img, 0.82) {
@@ -408,13 +580,11 @@ fn run_login_for_id(
             fixnetv3_count = 0;
         }
 
-        // 5) checkline.png (LINE terms & login flow)
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "checkline.png", 0.80) {
             last_activity = Instant::now();
-            state.log(format!("[{}] [POPUP] checkline.png -> running agreement flow", dev));
+            state.log(format!("[{}] [POPUP] checkline.png -> agreement flow", dev));
             adb.tap(dev, x, y);
             sleep_interruptible(state, 600);
-            // Wait check-l1.png
             let dl1 = Instant::now() + Duration::from_secs(30);
             while Instant::now() < dl1 && state.running.load(Ordering::Relaxed) {
                 if let Some(f) = adb.capture_screen(dev) {
@@ -455,7 +625,6 @@ fn run_login_for_id(
             continue;
         }
 
-        // 6) fixaccep / fixcak / unkhow / fixbuglogin
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixaccep.png", 0.78) {
             last_activity = Instant::now();
             adb.tap(dev, x, y);
@@ -482,7 +651,6 @@ fn run_login_for_id(
             continue;
         }
 
-        // 7) fixid.png -> tap OK -> tap refresh (up to 15 tries)
         if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.85).is_some() {
             last_activity = Instant::now();
             fixid_count += 1;
@@ -513,12 +681,9 @@ fn run_login_for_id(
             continue;
         }
 
-        // 8) alert2 persistence (15s stuck -> rotate & restart)
         if find_tmpl(&frame, templates, pos_mem, "alert2.png", 0.80).is_some() {
             match alert2_since {
-                None => {
-                    alert2_since = Some(Instant::now());
-                }
+                None => alert2_since = Some(Instant::now()),
                 Some(t0) if t0.elapsed().as_secs_f64() >= cfg.alert2_timeout_sec => {
                     state.log(format!("[{}] alert2 stuck {:.0}s -> rotate & restart", dev, cfg.alert2_timeout_sec));
                     state.rotate_proxy(&format!("alert2-clear {}", dev));
@@ -535,7 +700,6 @@ fn run_login_for_id(
             alert2_since = None;
         }
 
-        // 9) fixokk (wait 5s) / fixok (before event)
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "fixokk.png", 0.80) {
             match fixokk_since {
                 None => fixokk_since = Some(Instant::now()),
@@ -561,7 +725,6 @@ fn run_login_for_id(
             }
         }
 
-        // 10) event.png -> tap + BACK spam until cancel.png or stoplogin.png (or kaiby!)
         if let Some((x, y, _)) = find_tmpl(&frame, templates, pos_mem, "event.png", 0.85) {
             last_activity = Instant::now();
             event_passed = true;
@@ -600,7 +763,7 @@ fn run_login_for_id(
     LoginOutcome::Stopped
 }
 
-fn detect_kaiby(
+pub fn detect_kaiby(
     frame: &ScreenFrame,
     templates: &TemplateBank,
     pos_mem: &mut PositionCache,
@@ -618,7 +781,7 @@ fn detect_kaiby(
     None
 }
 
-fn find_tmpl(
+pub fn find_tmpl(
     frame: &ScreenFrame,
     templates: &TemplateBank,
     pos_mem: &mut PositionCache,
@@ -639,7 +802,7 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn sleep_interruptible(state: &SharedAppState, total_ms: u64) {
+pub fn sleep_interruptible(state: &SharedAppState, total_ms: u64) {
     let mut left = total_ms;
     while left > 0 && state.running.load(Ordering::Relaxed) {
         let step = left.min(200);

@@ -1680,7 +1680,6 @@ dependencies = [
  "chrono",
  "eframe",
  "image",
- "serde",
  "serde_json",
 ]
 

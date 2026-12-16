@@ -125,6 +125,30 @@ impl AdbClient {
             .output();
     }
 
+    pub fn swipe(&self, dev: &str, x1: i32, y1: i32, x2: i32, y2: i32, duration_ms: u32) {
+        let s1 = x1.to_string();
+        let s2 = y1.to_string();
+        let s3 = x2.to_string();
+        let s4 = y2.to_string();
+        let sd = duration_ms.to_string();
+        let _ = Command::new(&self.adb_path)
+            .args(["-s", dev, "shell", "input", "swipe", &s1, &s2, &s3, &s4, &sd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
+    pub fn connect_mumu_ports(&self) {
+        for port in (16384..=16512).step_by(32) {
+            let addr = format!("127.0.0.1:{}", port);
+            let _ = Command::new(&self.adb_path)
+                .args(["connect", &addr])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
     pub fn keyevent(&self, dev: &str, code: &str) {
         let _ = Command::new(&self.adb_path)
             .args(["-s", dev, "shell", "input", "keyevent", code])
