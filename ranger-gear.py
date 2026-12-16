@@ -1823,7 +1823,8 @@ def _webshare_apply_proxy(adb_cmd, device_id):
         _emu_set_proxy(adb_cmd, device_id, port)
 
 
-_ensure_swap_bot_running()
+# หมายเหตุ: _ensure_swap_bot_running() ย้ายไปเรียกใน __main__ หลังเลือกโหมด
+# (mode 1 = ExpressVPN -> เปิด / mode 2 = Proxy Webshare -> ข้าม + ฆ่าที่ค้างอยู่)
 
 
 def _ip_meter_load():
@@ -7170,6 +7171,28 @@ if __name__ == "__main__":
             _net_mode = "1"
     os.environ["LGR_NET_MODE"] = _net_mode
     print(f"[NET-MODE] เลือกโหมด {_net_mode} ({'ExpressVPN/WG' if _net_mode == '1' else 'Proxy Webshare' if _net_mode == '2' else 'ไม่ใช้ VPN/Proxy'})")
+    if _net_mode == "1":
+        print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
+        _ensure_swap_bot_running()
+    elif _net_mode == "2":
+        print("[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py - ใช้ proxy.txt ล้วน)")
+        # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
+        if os.name == "nt":
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(["taskkill", "/F", "/IM", "swap_bot.exe"],
+                               capture_output=True, timeout=4, check=False, **_kw)
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
+                     "Where-Object { $_.CommandLine -like '*swap_bot.py*' } | "
+                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                    capture_output=True, timeout=6, check=False, **_kw
+                )
+            except Exception:
+                pass
+    else:
+        print("[NET-MODE] โหมด 3 = ไม่ใช้ VPN/Proxy (ข้าม swap_bot.py - ใช้ IP เครื่องตรง ๆ)")
 
     if args.minimized:
         try:
