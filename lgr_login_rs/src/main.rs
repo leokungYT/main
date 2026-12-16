@@ -27,7 +27,7 @@ enum ActiveTab {
 
 struct LgrLoginApp {
     state: Arc<SharedAppState>,
-    adb: Option<AdbClient>,
+    adb: Arc<std::sync::Mutex<Option<AdbClient>>>,
     templates: Arc<TemplateBank>,
     cfg_edit: AppConfig,
     tab: ActiveTab,
@@ -53,44 +53,72 @@ impl LgrLoginApp {
         let cfg_edit = cfg.clone();
         let img_dir = PathBuf::from(&cfg.img_dir);
         let state = SharedAppState::new(cfg);
-        let adb = AdbClient::find();
-        if let Some(ref a) = adb {
-            state.log(format!("ADB ready: {}", a.adb_path));
-        } else {
-            state.log("ERROR: adb.exe not found! Make sure MuMu Player or ADB is installed.");
-        }
-        let mut app = Self {
+        let state_init = Arc::clone(&state);
+        // Move ADB discovery off the UI thread so the window opens instantly (<0.2s)
+        let adb_slot = Arc::new(std::sync::Mutex::new(None));
+        let adb_init = Arc::clone(&adb_slot);
+        std::thread::spawn(move || {
+            if let Some(a) = AdbClient::find() {
+                state_init.log(format!("ADB ready: {}", a.adb_path));
+                let devs = a.list_devices();
+                {
+                    let mut g = state_init.devices.lock().unwrap();
+                    g.clear();
+                    for d in &devs {
+                        g.push(DeviceUiState {
+                            device_id: d.clone(),
+                            status: "Ready".to_string(),
+                            badge: "idle".to_string(),
+                            current_file: "-".to_string(),
+                            proxy: "-".to_string(),
+                            iter: 0,
+                        });
+                    }
+                }
+                state_init.log(format!("Detected {} emulator(s): {}", devs.len(), devs.join(", ")));
+                *adb_init.lock().unwrap() = Some(a);
+            } else {
+                state_init.log("ERROR: adb.exe not found! Make sure MuMu Player or ADB is installed.");
+            }
+        });
+        Self {
             state,
-            adb,
+            adb: adb_slot,
             templates: Arc::new(TemplateBank::new(img_dir)),
             cfg_edit,
             tab: ActiveTab::Dashboard,
             last_proxy_poll: Instant::now(),
             auto_scroll: true,
             save_msg: String::new(),
-        };
-        app.scan_devices();
-        app
+        }
     }
 
     fn scan_devices(&mut self) {
-        let Some(ref adb) = self.adb else { return };
-        adb.connect_mumu_ports();
-        let devs = adb.list_devices();
-        let mut g = self.state.devices.lock().unwrap();
-        g.clear();
-        for d in &devs {
-            g.push(DeviceUiState {
-                device_id: d.clone(),
-                status: "Ready".to_string(),
-                badge: "idle".to_string(),
-                current_file: "-".to_string(),
-                proxy: "-".to_string(),
-                iter: 0,
-            });
-        }
-        drop(g);
-        self.state.log(format!("Detected {} emulator(s): {}", devs.len(), devs.join(", ")));
+        let adb_opt = self.adb.lock().unwrap().clone();
+        let Some(adb) = adb_opt else {
+            self.state.log("ADB not ready yet...");
+            return;
+        };
+        let st = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            adb.connect_mumu_ports();
+            let devs = adb.list_devices();
+            {
+                let mut g = st.devices.lock().unwrap();
+                g.clear();
+                for d in &devs {
+                    g.push(DeviceUiState {
+                        device_id: d.clone(),
+                        status: "Ready".to_string(),
+                        badge: "idle".to_string(),
+                        current_file: "-".to_string(),
+                        proxy: "-".to_string(),
+                        iter: 0,
+                    });
+                }
+            }
+            st.log(format!("Detected {} emulator(s): {}", devs.len(), devs.join(", ")));
+        });
     }
 
     fn sync_cfg_to_state(&self) {
@@ -101,19 +129,25 @@ impl LgrLoginApp {
         if self.state.running.load(Ordering::Relaxed) {
             return;
         }
-        let Some(adb) = self.adb.clone() else {
+        let Some(adb) = self.adb.lock().unwrap().clone() else {
             self.state.log("Cannot start: ADB not found");
             return;
         };
-        self.scan_devices();
-        let devs: Vec<String> = self
-            .state
-            .devices
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|d| d.device_id.clone())
-            .collect();
+        let devs: Vec<String> = {
+            let cur: Vec<String> = self
+                .state
+                .devices
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|d| d.device_id.clone())
+                .collect();
+            if cur.is_empty() {
+                adb.list_devices()
+            } else {
+                cur
+            }
+        };
         if devs.is_empty() {
             self.state.log("No emulators connected!");
             return;
@@ -403,19 +437,25 @@ impl eframe::App for LgrLoginApp {
     }
 }
 
-fn main() -> eframe::Result<()> {
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let _ = std::fs::write("lgr_login_crash.log", format!("PANIC: {}\n", info));
+    }));
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.0)"),
+            .with_title("LGR Bot (Rust Full v0.2.1)"),
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    eframe::run_native(
+    if let Err(e) = eframe::run_native(
         "LGR Bot (Rust Full)",
         opts,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             Ok(Box::new(LgrLoginApp::new()))
         }),
-    )
+    ) {
+        let _ = std::fs::write("lgr_login_crash.log", format!("EFRAME ERROR: {:?}\n", e));
+    }
 }
