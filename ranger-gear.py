@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.4"
+BOT_VERSION = "3.2.5"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1128,6 +1128,8 @@ KILL_VPN_HARDCODED = True
 
 
 def _no_proxy_mode():
+    if os.environ.get("LGR_NET_MODE", "").strip() == "3":
+        return False
     if KILL_VPN_HARDCODED:
         return True
     try:
@@ -1136,14 +1138,24 @@ def _no_proxy_mode():
         return False
 
 
+def _webshare_mode():
+    """LGR_NET_MODE=2 -> ใช้ Proxy Webshare แทน VPN"""
+    return os.environ.get("LGR_NET_MODE", "").strip() == "2"
+
+
 def _signal_host_vpn_rotate(reason=""):
-    """เขียนไฟล์ trigger เพื่อให้ swap_bot.exe (host_wg_rotator) สลับ IP ทันที
-    - ใช้ตอน IP โดน cap / login fail / fixnet detect
-    - swap_bot เช็คทุก 5 วิ เจอไฟล์ -> rotate + ลบไฟล์ (มี cool-off 30s กันสลับรัว)
-    - เขียนเสมอ ไม่ต้องสน VPN mode ถ้าไม่มี rotator ก็เขียนทิ้งไม่มีผล"""
+    """สลับ IP: ส่ง trigger ให้ rotator ทันที
+    - โหมด Proxy Webshare (LGR_NET_MODE=2) -> เขียน .webshare_rotate_trigger
+    - โหมดอื่น -> เขียน .host_wg_trigger (ExpressVPN/host_wg_rotator.py)
+    - rotator เช็คทุก 5 วิ เจอไฟล์ -> rotate + ลบไฟล์ (มี cool-off กันสลับรัว)"""
     try:
         import os as _os
         _script_dir = _os.path.dirname(_os.path.abspath(__file__))
+        if _webshare_mode():
+            _ws_trig = _os.path.join(_script_dir, ".webshare_rotate_trigger")
+            with open(_ws_trig, "a", encoding="utf-8") as f:
+                f.write(str(reason)[:200] + "\n")
+            return
         _trigger = _os.path.join(_script_dir, ".host_wg_trigger")
         with open(_trigger, "w", encoding="utf-8") as f:
             f.write(str(reason)[:200])
@@ -1277,6 +1289,538 @@ def _ensure_swap_bot_running():
                     pass
     except Exception as e:
         print(f"[SWAP_BOT] launch ล้มเหลว (ไม่กระทบบอท): {e}")
+
+
+# ============================================================
+# WEBSHARE PROXY POOL + LOCAL AUTH-FORWARDER BRIDGE (ported from login.py)
+#   โหลด proxy.txt (ip:port:user:pass) -> local proxy forwarder ต่อ 1 จอ
+#   อีมู Android ไม่รองรับ user:pass -> ต้องมี bridge เติม Proxy-Authorization ให้
+#   สลับ Proxy อัตโนมัติผ่าน .webshare_rotate_trigger (เขียนโดย _signal_host_vpn_rotate)
+# ============================================================
+_json = globals().get("_json_ipm") or json
+_random = globals().get("_random_ipm")
+if _random is None:
+    import random as _random
+
+
+def _adb_prefix(adb_cmd, device_id=None):
+    """[adb_exe, '-s', device_id] ไม่ว่า adb_cmd จะเป็น str หรือ list"""
+    if isinstance(adb_cmd, (list, tuple)):
+        cmd = [str(x) for x in adb_cmd]
+    else:
+        cmd = [str(adb_cmd)]
+    if device_id and "-s" not in cmd:
+        cmd.extend(["-s", str(device_id)])
+    return cmd
+
+
+def _emu_set_proxy(adb_cmd, device_id, port):
+    """ชี้อีมูไป bridge บน host - 10.0.2.2 = host-loopback จาก emulator"""
+    host = "10.0.2.2"
+    prefix = _adb_prefix(adb_cmd, device_id)
+    cmds = [
+        ["shell", "settings", "put", "global", "http_proxy", f"{host}:{port}"],
+        ["shell", "settings", "put", "global", "https_proxy", f"{host}:{port}"],
+    ]
+    for c in cmds:
+        try:
+            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False)
+        except Exception:
+            pass
+
+
+def _emu_clear_proxy(adb_cmd, device_id):
+    prefix = _adb_prefix(adb_cmd, device_id)
+    for c in (["shell", "settings", "put", "global", "http_proxy", ":0"],
+              ["shell", "settings", "delete", "global", "http_proxy"],
+              ["shell", "settings", "delete", "global", "https_proxy"]):
+        try:
+            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False)
+        except Exception:
+            pass
+
+
+def load_proxy_pool(path=None):
+    """อ่าน proxy.txt (ip:port:user:pass, user:pass@ip:port, http://..., ip:port)"""
+    import urllib.parse as _up
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [path] if path else [
+        os.path.join(_script_dir, "proxy.txt"),
+        os.path.join(_script_dir, "bin", "proxy.txt"),
+    ]
+    chosen = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if not chosen:
+        return []
+    try:
+        with open(chosen, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh]
+    except OSError:
+        return []
+    seen = set()
+    pool = []
+    for ln in lines:
+        if not ln or ln.startswith(("#", ";")):
+            continue
+        if ln in seen:
+            continue
+        seen.add(ln)
+        host = port = user = pwd = ""
+        if "://" in ln:
+            u = _up.urlparse(ln)
+            host = u.hostname or ""
+            port = int(u.port or 80)
+            user = _up.unquote(u.username or "")
+            pwd = _up.unquote(u.password or "")
+        else:
+            parts = ln.split(":")
+            if "@" not in ln and len(parts) == 4 and parts[1].isdigit():
+                host, port, user, pwd = parts[0], int(parts[1]), parts[2], parts[3]
+            elif "@" in ln:
+                auth_part, addr_part = ln.rsplit("@", 1)
+                if ":" in auth_part:
+                    user, pwd = auth_part.split(":", 1)
+                if ":" in addr_part:
+                    h, p = addr_part.rsplit(":", 1)
+                    if p.isdigit():
+                        host, port = h, int(p)
+            elif len(parts) == 2 and parts[1].isdigit():
+                host, port = parts[0], int(parts[1])
+        if host and port:
+            pool.append({"host": host, "port": int(port), "user": user, "password": pwd,
+                         "raw": f"{host}:{port}"})
+    return pool
+
+
+class _WebshareProxyBridge:
+    """Local HTTP/CONNECT proxy forwarder สำหรับ 1 จอ -> ยิงออก Webshare พร้อม Basic Auth"""
+
+    def __init__(self, device_id, pool, cursor_ref, cursor_lock, bad_proxies=None, bad_lock=None):
+        import socket as _sock
+        import threading as _thr
+        self.device_id = device_id
+        self._pool = pool
+        self._cursor_ref = cursor_ref
+        self._cursor_lock = cursor_lock
+        self._lock = _thr.Lock()
+        self._bad_proxies = bad_proxies if bad_proxies is not None else {}
+        self._bad_lock = bad_lock if bad_lock is not None else _thr.Lock()
+        self._current = self._pick_next()
+        self._last_rotate_ts = 0.0
+        self._stop_evt = _thr.Event()
+        self._srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        self._srv.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+        self._srv.bind(("0.0.0.0", 0))
+        self._srv.listen(128)
+        self._srv.settimeout(1.0)
+        self.local_port = self._srv.getsockname()[1]
+        self._accept_thread = _thr.Thread(target=self._serve_loop, daemon=True, name=f"WSBridge-{device_id}")
+        self._accept_thread.start()
+
+    def _pick_next(self):
+        import time as _t
+        with self._cursor_lock:
+            n = len(self._pool)
+            now = _t.time()
+            for _ in range(n):
+                if self._cursor_ref[0] > 0 and self._cursor_ref[0] % n == 0:
+                    try:
+                        _random.SystemRandom().shuffle(self._pool)
+                    except Exception:
+                        _random.shuffle(self._pool)
+                idx = self._cursor_ref[0] % n
+                self._cursor_ref[0] += 1
+                cand = self._pool[idx]
+                with self._bad_lock:
+                    exp = self._bad_proxies.get(cand["raw"], 0.0)
+                if exp <= now:
+                    return cand
+            return self._pool[self._cursor_ref[0] % n]
+
+    def mark_bad(self, raw, ttl_sec=300.0):
+        import time as _t
+        with self._bad_lock:
+            self._bad_proxies[raw] = _t.time() + ttl_sec
+
+    def current_label(self):
+        with self._lock:
+            return self._current["raw"]
+
+    def rotate(self, reason="", cooldown_sec=5.0):
+        import time as _t
+        now = _t.time()
+        with self._lock:
+            if now - self._last_rotate_ts < cooldown_sec:
+                return None
+            self._last_rotate_ts = now
+            self._current = self._pick_next()
+            lbl = self._current["raw"]
+        print(f"[WEBSHARE] [{self.device_id}] สลับ Proxy -> {lbl}" + (f" ({reason})" if reason else ""))
+        return lbl
+
+    def stop(self):
+        self._stop_evt.set()
+        try:
+            self._srv.close()
+        except Exception:
+            pass
+
+    def _serve_loop(self):
+        import socket as _sock
+        import threading as _thr
+        while not self._stop_evt.is_set():
+            try:
+                cli, _ = self._srv.accept()
+            except _sock.timeout:
+                continue
+            except OSError:
+                break
+            _thr.Thread(target=self._handle_client, args=(cli,), daemon=True).start()
+
+    @staticmethod
+    def _parse_tls_sni(data):
+        try:
+            if len(data) < 43 or data[0] != 0x16:
+                return ""
+            p = 5 + 4 + 2 + 32
+            sid_len = data[p]
+            p += 1 + sid_len
+            if p + 2 > len(data):
+                return ""
+            cs_len = int.from_bytes(data[p:p + 2], "big")
+            p += 2 + cs_len
+            if p >= len(data):
+                return ""
+            comp_len = data[p]
+            p += 1 + comp_len
+            if p + 2 > len(data):
+                return ""
+            ext_total = int.from_bytes(data[p:p + 2], "big")
+            p += 2
+            end = min(len(data), p + ext_total)
+            while p + 4 <= end:
+                et = int.from_bytes(data[p:p + 2], "big")
+                el = int.from_bytes(data[p + 2:p + 4], "big")
+                body = data[p + 4:p + 4 + el]
+                if et == 0 and len(body) >= 5:
+                    name_len = int.from_bytes(body[3:5], "big")
+                    return body[5:5 + name_len].decode("latin-1", "ignore").strip()
+                p += 4 + el
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _tune_sock(s):
+        import socket as _sock
+        try:
+            s.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        try:
+            s.setsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
+
+    def _open_upstream_connect(self, host, port):
+        import socket as _sock
+        last_err = None
+        for attempt in range(4):
+            with self._lock:
+                proxy_cfg = dict(self._current)
+            auth_hdr = ""
+            if proxy_cfg.get("user") or proxy_cfg.get("password"):
+                token = base64.b64encode(
+                    f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
+                ).decode("ascii")
+                auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
+            up = None
+            try:
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=4.0)
+                up.settimeout(12.0)
+                connect_req = (
+                    f"CONNECT {host}:{port} HTTP/1.1\r\n"
+                    f"Host: {host}:{port}\r\n"
+                    f"{auth_hdr}"
+                    f"Proxy-Connection: keep-alive\r\n\r\n"
+                ).encode("latin-1")
+                up.sendall(connect_req)
+                resp = b""
+                while b"\r\n\r\n" not in resp and len(resp) < 16384:
+                    chunk = up.recv(4096)
+                    if not chunk:
+                        break
+                    resp += chunk
+                if b" 200 " in resp.split(b"\r\n", 1)[0]:
+                    return up, resp
+                try:
+                    up.close()
+                except Exception:
+                    pass
+                status_ln = resp.split(b"\r\n", 1)[0]
+                last_err = OSError(f"upstream CONNECT {status_ln!r}")
+                if attempt < 3:
+                    self.rotate("connect-non200", cooldown_sec=0.0)
+            except Exception as e:
+                last_err = e
+                if up is not None:
+                    try:
+                        up.close()
+                    except Exception:
+                        pass
+                if attempt < 3:
+                    self.mark_bad(proxy_cfg["raw"], ttl_sec=300.0)
+                    self.rotate(f"connect-err:{type(e).__name__}", cooldown_sec=0.0)
+        raise last_err or OSError("upstream proxy connect failed")
+
+    @staticmethod
+    def _relay(sock_a, sock_b):
+        import select as _sel
+        import time as _t
+        socks = [sock_a, sock_b]
+        for s in socks:
+            try:
+                s.setblocking(False)
+            except OSError:
+                pass
+        last_io = _t.monotonic()
+        try:
+            while True:
+                r, _, err = _sel.select(socks, [], socks, 5.0)
+                if err:
+                    break
+                if not r:
+                    if _t.monotonic() - last_io > 90.0:
+                        break
+                    continue
+                last_io = _t.monotonic()
+                for s in r:
+                    dst = sock_b if s is sock_a else sock_a
+                    try:
+                        data = s.recv(32768)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        return
+                    view = memoryview(data)
+                    sent = 0
+                    while sent < len(view):
+                        try:
+                            n = dst.send(view[sent:])
+                            if n <= 0:
+                                return
+                            sent += n
+                        except BlockingIOError:
+                            _, w, _ = _sel.select([], [dst], [], 5.0)
+                            if not w:
+                                return
+        except Exception:
+            pass
+
+    def _handle_client(self, cli):
+        import socket as _sock
+        up = None
+        try:
+            self._tune_sock(cli)
+            cli.settimeout(20.0)
+            peek = cli.recv(8192, _sock.MSG_PEEK)
+            if not peek:
+                return
+            if peek[0:1] == b"\x16":
+                sni = self._parse_tls_sni(peek)
+                if not sni:
+                    return
+                up, _ = self._open_upstream_connect(sni, 443)
+                self._tune_sock(up)
+                self._relay(cli, up)
+                return
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 65536:
+                chunk = cli.recv(8192)
+                if not chunk:
+                    return
+                buf += chunk
+            sep = buf.find(b"\r\n\r\n")
+            if sep < 0:
+                return
+            head_bytes = buf[:sep]
+            rest = buf[sep + 4:]
+            lines = head_bytes.split(b"\r\n")
+            if not lines:
+                return
+            req_line = lines[0].decode("latin-1", errors="replace")
+            parts = req_line.split(" ", 2)
+            if len(parts) < 2:
+                return
+            method, target = parts[0].upper(), parts[1]
+            if method == "CONNECT":
+                if ":" in target:
+                    h, p_s = target.rsplit(":", 1)
+                    port = int(p_s) if p_s.isdigit() else 443
+                else:
+                    h, port = target, 443
+                up, _ = self._open_upstream_connect(h.strip("[]"), port)
+                self._tune_sock(up)
+                cli.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                if rest:
+                    up.sendall(rest)
+                self._relay(cli, up)
+                return
+            import urllib.parse as _up
+            if target.lower().startswith(("http://", "https://")):
+                sp = _up.urlsplit(target)
+                host = sp.hostname or ""
+                port = sp.port or (443 if sp.scheme == "https" else 80)
+                rel = (sp.path or "/") + (f"?{sp.query}" if sp.query else "")
+                first_out = f"{method} {rel} HTTP/1.1".encode("latin-1")
+            else:
+                host_hdr = ""
+                for ln in lines[1:]:
+                    if ln.lower().startswith(b"host:"):
+                        host_hdr = ln.split(b":", 1)[1].decode("latin-1", "ignore").strip()
+                        break
+                if ":" in host_hdr:
+                    h, p_s = host_hdr.rsplit(":", 1)
+                    host = h.strip("[]")
+                    port = int(p_s) if p_s.isdigit() else 80
+                else:
+                    host, port = host_hdr.strip("[]"), 80
+                first_out = lines[0]
+            if not host:
+                return
+            up, _ = self._open_upstream_connect(host, port)
+            self._tune_sock(up)
+            filtered_headers = [
+                ln for ln in lines[1:]
+                if not ln.lower().startswith((b"proxy-authorization:", b"proxy-connection:", b"connection:"))
+            ]
+            filtered_headers.append(b"Connection: close")
+            rebuilt = first_out + b"\r\n" + b"\r\n".join(filtered_headers) + b"\r\n\r\n" + rest
+            up.sendall(rebuilt)
+            self._relay(cli, up)
+        except Exception:
+            try:
+                cli.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            except Exception:
+                pass
+        finally:
+            try:
+                cli.close()
+            except Exception:
+                pass
+            if up is not None:
+                try:
+                    up.close()
+                except Exception:
+                    pass
+
+
+class _WebshareProxyManager:
+    """จัดการ proxy.txt + bridge ของทุกจอ + เฝ้า .webshare_rotate_trigger เพื่อสลับ IP"""
+
+    def __init__(self, devices, pool):
+        import threading as _thr
+        self.pool = list(pool)
+        try:
+            _random.SystemRandom().shuffle(self.pool)
+        except Exception:
+            _random.shuffle(self.pool)
+        self.cursor = [0]
+        self.cursor_lock = _thr.Lock()
+        self.bad_proxies = {}
+        self.bad_lock = _thr.Lock()
+        self.bridges = {}
+        self._last_rotate_ts = 0.0
+        self._stop_evt = _thr.Event()
+        self._script_dir = os.path.dirname(os.path.abspath(__file__))
+        self._trigger_path = os.path.join(self._script_dir, ".webshare_rotate_trigger")
+        self._ports_path = os.path.join(self._script_dir, ".webshare_ports.json")
+        try:
+            if os.path.exists(self._trigger_path):
+                os.remove(self._trigger_path)
+        except OSError:
+            pass
+        if os.name == "nt":
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(
+                    ["netsh", "advfirewall", "firewall", "add", "rule",
+                     "name=LGR_Python_Webshare", "dir=in", "action=allow",
+                     f"program={sys.executable}", "enable=yes"],
+                    capture_output=True, timeout=4, check=False, **_kw
+                )
+            except Exception:
+                pass
+        ports_map = {}
+        for dev in devices:
+            br = _WebshareProxyBridge(dev, self.pool, self.cursor, self.cursor_lock, self.bad_proxies, self.bad_lock)
+            self.bridges[dev] = br
+            ports_map[dev] = br.local_port
+            print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()}")
+        os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ports_map)
+        try:
+            with open(self._ports_path, "w", encoding="utf-8") as f:
+                _json.dump(ports_map, f)
+        except Exception:
+            pass
+        self._watch_thread = _thr.Thread(target=self._watch_triggers, daemon=True, name="WSRotateWatch")
+        self._watch_thread.start()
+
+    def _watch_triggers(self):
+        import time as _t
+        while not self._stop_evt.is_set():
+            try:
+                if os.path.exists(self._trigger_path):
+                    with open(self._trigger_path, "r", encoding="utf-8", errors="replace") as f:
+                        lines = [ln.strip() for ln in f if ln.strip()]
+                    try:
+                        os.remove(self._trigger_path)
+                    except OSError:
+                        pass
+                    for reason in lines:
+                        matched = False
+                        for dev, br in self.bridges.items():
+                            if dev in reason:
+                                br.rotate(reason=reason)
+                                matched = True
+                        if not matched:
+                            for br in self.bridges.values():
+                                br.rotate(reason=reason)
+            except Exception:
+                pass
+            _t.sleep(0.5)
+
+    def stop(self):
+        self._stop_evt.set()
+        for br in self.bridges.values():
+            br.stop()
+
+
+def _webshare_port_for_device(device_id):
+    raw = os.environ.get("LGR_WEBSHARE_PORTS", "")
+    if raw:
+        try:
+            port = _json.loads(raw).get(device_id)
+            if port:
+                return int(port)
+        except Exception:
+            pass
+    try:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".webshare_ports.json")
+        with open(p, "r", encoding="utf-8") as f:
+            port = _json.load(f).get(device_id)
+            if port:
+                return int(port)
+    except Exception:
+        pass
+    return 0
+
+
+def _webshare_apply_proxy(adb_cmd, device_id):
+    if not _webshare_mode():
+        return
+    port = _webshare_port_for_device(device_id)
+    if port:
+        _emu_set_proxy(adb_cmd, device_id, port)
 
 
 _ensure_swap_bot_running()
@@ -3358,6 +3902,10 @@ class RangerGearBot(threading.Thread):
     def open_app(self):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         self.last_activity_time = time.time()
+        # โหมด Proxy Webshare -> ชี้อีมูไป bridge ทุกครั้งก่อนเปิดเกม (idempotent) + ส่ง trigger สลับ Proxy
+        if _webshare_mode():
+            _webshare_apply_proxy(self.adb_cmd, self.device_id)
+            _signal_host_vpn_rotate(f"reroll {self.device_id}")
         # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
         # (บางจอ WG app เปิดค้าง popup ทับเกม + tunnel 'lgr' ยัง config ค้าง)
         if _no_proxy_mode():
@@ -6603,7 +7151,25 @@ if __name__ == "__main__":
     parser.add_argument("--no-reset-adb", action="store_true", help="Don't kill/start ADB server")
     parser.add_argument("--cli", action="store_true", help="Launch in Command Line mode (no GUI)")
     parser.add_argument("--minimized", action="store_true", help="Minimize window")
+    parser.add_argument("--net-mode", type=str, help="โหมดเน็ต: 1=ExpressVPN/WG, 2=Proxy Webshare, 3=ไม่ใช้ VPN/Proxy")
     args = parser.parse_args()
+
+    # เลือกโหมดเน็ต (เหมือน login.py): 1=ExpressVPN/WG, 2=Proxy Webshare, 3=ไม่ใช้เลย
+    _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
+    if _net_mode not in ("1", "2", "3"):
+        _auto_pool = load_proxy_pool()
+        print(f"\n{Fore.CYAN}=== เลือกโหมดเน็ต ==={Style.RESET_ALL}")
+        print("  1) ExpressVPN / WireGuard (host_wg_rotator)")
+        print(f"  2) Proxy Webshare (proxy.txt - โหลดได้ {len(_auto_pool)} entries)")
+        print("  3) ไม่ใช้ VPN/Proxy (IP เครื่องตรง ๆ)")
+        try:
+            _net_mode = input("เลือกโหมด [1/2/3] (default 1): ").strip() or "1"
+        except EOFError:
+            _net_mode = "1"
+        if _net_mode not in ("1", "2", "3"):
+            _net_mode = "1"
+    os.environ["LGR_NET_MODE"] = _net_mode
+    print(f"[NET-MODE] เลือกโหมด {_net_mode} ({'ExpressVPN/WG' if _net_mode == '1' else 'Proxy Webshare' if _net_mode == '2' else 'ไม่ใช้ VPN/Proxy'})")
 
     if args.minimized:
         try:
@@ -6691,7 +7257,20 @@ if __name__ == "__main__":
         sys.exit(1)
 
     print(f"[INFO] Connected Devices ({len(devices)}): {', '.join(devices)}")
-    
+
+    # === Proxy Webshare mode (LGR_NET_MODE=2): เปิด bridge per-device + ชี้อีมูไปที่ bridge ===
+    _ws_manager = None
+    if _webshare_mode():
+        _ws_pool = load_proxy_pool()
+        if not _ws_pool:
+            print(f"{Fore.YELLOW}[WEBSHARE] proxy.txt ว่างหรือไม่มี - ปิดโหมด Webshare รอบนี้{Style.RESET_ALL}")
+            os.environ["LGR_NET_MODE"] = "3"
+        else:
+            print(f"[WEBSHARE] โหลด {len(_ws_pool)} proxy จาก proxy.txt - เปิด bridge per-device...")
+            _ws_manager = _WebshareProxyManager(devices, _ws_pool)
+            for _d in devices:
+                _webshare_apply_proxy(adb_path, _d)
+
     # === ล้างเน็ตทุกจอก่อนเริ่ม: ปิด VPN (WireGuard) ที่ค้าง + ล้าง proxy ค้าง แล้วเช็คว่าออกเน็ตได้ ===
     reset_network_all(devices)
 
