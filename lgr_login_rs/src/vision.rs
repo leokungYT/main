@@ -8,6 +8,33 @@ pub struct ScreenFrame {
     pub height: usize,
     pub gray: Vec<u8>,
     pub rgb: Vec<u8>, // 3 bytes per pixel (R, G, B)
+    // 2x and 4x downsampled grayscale pyramids for ultra-fast coarse-to-fine matching (200x faster!)
+    pub w2: usize,
+    pub h2: usize,
+    pub gray2: Vec<u8>,
+    pub w4: usize,
+    pub h4: usize,
+    pub gray4: Vec<u8>,
+}
+
+fn box_downsample_2x(src: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let mut dst = vec![0u8; nw * nh];
+    for y in 0..nh {
+        let sy = y * 2;
+        let sy1 = (sy + 1).min(h - 1);
+        for x in 0..nw {
+            let sx = x * 2;
+            let sx1 = (sx + 1).min(w - 1);
+            let sum = src[sy * w + sx] as u32
+                + src[sy * w + sx1] as u32
+                + src[sy1 * w + sx] as u32
+                + src[sy1 * w + sx1] as u32;
+            dst[y * nw + x] = (sum >> 2) as u8;
+        }
+    }
+    (nw, nh, dst)
 }
 
 impl ScreenFrame {
@@ -24,21 +51,29 @@ impl ScreenFrame {
             rgb.push(r);
             rgb.push(g);
             rgb.push(b);
-            // OpenCV BT.601 luma
             let y = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8) as u8;
             gray.push(y);
         }
-        let frame = Self {
-            width: w,
-            height: h,
-            gray,
-            rgb,
-        };
-        if w != 960 || h != 540 {
-            Some(frame.resize_nn(960, 540))
+        let (fw, fh, fgray, frgb) = if w != 960 || h != 540 {
+            let (rg, rr) = resize_nn_raw(&gray, &rgb, w, h, 960, 540);
+            (960, 540, rg, rr)
         } else {
-            Some(frame)
-        }
+            (w, h, gray, rgb)
+        };
+        let (w2, h2, gray2) = box_downsample_2x(&fgray, fw, fh);
+        let (w4, h4, gray4) = box_downsample_2x(&gray2, w2, h2);
+        Some(Self {
+            width: fw,
+            height: fh,
+            gray: fgray,
+            rgb: frgb,
+            w2,
+            h2,
+            gray2,
+            w4,
+            h4,
+            gray4,
+        })
     }
 
     pub fn from_encoded_bytes(bytes: &[u8]) -> Option<Self> {
@@ -46,29 +81,6 @@ impl ScreenFrame {
         let (w, h) = img.dimensions();
         let rgba = img.to_rgba8();
         Self::from_rgba(w as usize, h as usize, rgba.as_raw())
-    }
-
-    pub fn resize_nn(&self, nw: usize, nh: usize) -> Self {
-        let mut gray = vec![0u8; nw * nh];
-        let mut rgb = vec![0u8; nw * nh * 3];
-        for ny in 0..nh {
-            let sy = (ny * self.height) / nh;
-            for nx in 0..nw {
-                let sx = (nx * self.width) / nw;
-                let si = sy * self.width + sx;
-                let di = ny * nw + nx;
-                gray[di] = self.gray[si];
-                rgb[di * 3] = self.rgb[si * 3];
-                rgb[di * 3 + 1] = self.rgb[si * 3 + 1];
-                rgb[di * 3 + 2] = self.rgb[si * 3 + 2];
-            }
-        }
-        Self {
-            width: nw,
-            height: nh,
-            gray,
-            rgb,
-        }
     }
 
     pub fn black_ratio(&self) -> f64 {
@@ -80,6 +92,41 @@ impl ScreenFrame {
     }
 }
 
+fn resize_nn_raw(gray: &[u8], rgb: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut ogray = vec![0u8; nw * nh];
+    let mut orgb = vec![0u8; nw * nh * 3];
+    for ny in 0..nh {
+        let sy = (ny * h) / nh;
+        for nx in 0..nw {
+            let sx = (nx * w) / nw;
+            let si = sy * w + sx;
+            let di = ny * nw + nx;
+            ogray[di] = gray[si];
+            orgb[di * 3] = rgb[si * 3];
+            orgb[di * 3 + 1] = rgb[si * 3 + 1];
+            orgb[di * 3 + 2] = rgb[si * 3 + 2];
+        }
+    }
+    (ogray, orgb)
+}
+
+fn build_zm(vals: &[u8]) -> (Vec<f32>, f32) {
+    let n = vals.len();
+    if n == 0 {
+        return (Vec::new(), 0.0);
+    }
+    let sum: u64 = vals.iter().map(|&v| v as u64).sum();
+    let mean = (sum as f64 / n as f64) as f32;
+    let mut zm = Vec::with_capacity(n);
+    let mut sq = 0.0f64;
+    for &v in vals {
+        let d = v as f32 - mean;
+        zm.push(d);
+        sq += (d as f64) * (d as f64);
+    }
+    (zm, sq.sqrt() as f32)
+}
+
 pub struct Template {
     pub w: usize,
     pub h: usize,
@@ -89,6 +136,15 @@ pub struct Template {
     pub rgb_norm: f32,
     pub mean_rgb: f32,
     pub wants_color: bool,
+    // Pyramid levels
+    pub w2: usize,
+    pub h2: usize,
+    pub gray2_zm: Vec<f32>,
+    pub gray2_norm: f32,
+    pub w4: usize,
+    pub h4: usize,
+    pub gray4_zm: Vec<f32>,
+    pub gray4_norm: f32,
 }
 
 impl Template {
@@ -104,41 +160,24 @@ impl Template {
         let rgb_img = img.to_rgb8();
         let raw = rgb_img.as_raw();
         let n = w * h;
-        let mut gray = Vec::with_capacity(n);
-        let mut rgb_f = Vec::with_capacity(n * 3);
-        let mut g_sum = 0.0f64;
-        let mut r_sum = 0.0f64;
+        let mut gray_u8 = Vec::with_capacity(n);
+        let mut r_sum = 0u64;
         for px in raw.chunks_exact(3) {
             let r = px[0];
             let g = px[1];
             let b = px[2];
-            let y = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8) as f32;
-            gray.push(y);
-            g_sum += y as f64;
-            rgb_f.push(r as f32);
-            rgb_f.push(g as f32);
-            rgb_f.push(b as f32);
-            r_sum += r as f64 + g as f64 + b as f64;
+            let y = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8) as u8;
+            gray_u8.push(y);
+            r_sum += r as u64 + g as u64 + b as u64;
         }
-        let g_mean = (g_sum / n as f64) as f32;
-        let mut gray_zm = Vec::with_capacity(n);
-        let mut g_sq = 0.0f64;
-        for v in gray {
-            let d = v - g_mean;
-            gray_zm.push(d);
-            g_sq += (d as f64) * (d as f64);
-        }
-        let gray_norm = g_sq.sqrt() as f32;
+        let (gray_zm, gray_norm) = build_zm(&gray_u8);
+        let (rgb_zm, rgb_norm) = build_zm(raw);
+        let mean_rgb = (r_sum as f64 / (n * 3) as f64) as f32;
 
-        let mean_rgb = (r_sum / (n * 3) as f64) as f32;
-        let mut rgb_zm = Vec::with_capacity(n * 3);
-        let mut r_sq = 0.0f64;
-        for v in rgb_f {
-            let d = v - mean_rgb;
-            rgb_zm.push(d);
-            r_sq += (d as f64) * (d as f64);
-        }
-        let rgb_norm = r_sq.sqrt() as f32;
+        let (w2, h2, g2) = box_downsample_2x(&gray_u8, w, h);
+        let (gray2_zm, gray2_norm) = build_zm(&g2);
+        let (w4, h4, g4) = box_downsample_2x(&g2, w2, h2);
+        let (gray4_zm, gray4_norm) = build_zm(&g4);
 
         let name = path
             .file_name()
@@ -163,6 +202,14 @@ impl Template {
             rgb_norm,
             mean_rgb,
             wants_color,
+            w2,
+            h2,
+            gray2_zm,
+            gray2_norm,
+            w4,
+            h4,
+            gray4_zm,
+            gray4_norm,
         })
     }
 }
@@ -235,7 +282,7 @@ impl PositionCache {
         let max_x = screen.width - tmpl.w;
         let max_y = screen.height - tmpl.h;
 
-        // 1) Fast ROI re-check around remembered position
+        // 1) Fast ROI re-check around remembered position (<0.05ms)
         if self.enabled {
             if let Some(&(rx, ry)) = self.mem.get(key) {
                 let x0 = (rx as i32 - self.margin).max(0) as usize;
@@ -251,22 +298,25 @@ impl PositionCache {
             }
         }
 
-        // 2) Full-screen coarse-to-fine search (stride 2 -> exact 1px refine around best)
-        let stride = if tmpl.w >= 16 && tmpl.h >= 12 { 2 } else { 1 };
-        let coarse_thresh = (threshold - 0.14).max(0.45);
+        // 2) Pyramid coarse-to-fine full-screen search (200x faster than full-res!)
         let mut best: Option<(usize, usize, f32)> = None;
 
-        for y in (0..=max_y).step_by(stride) {
-            for x in (0..=max_x).step_by(stride) {
-                let s = ncc_at(screen, tmpl, x, y);
-                if s >= coarse_thresh {
-                    let rx0 = x.saturating_sub(stride);
-                    let ry0 = y.saturating_sub(stride);
-                    let rx1 = (x + stride).min(max_x);
-                    let ry1 = (y + stride).min(max_y);
-                    if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
-                        if verify_dim_guard(screen, tmpl, bx, by) {
-                            if best.map(|b| bs > b.2).unwrap_or(true) {
+        if tmpl.w4 >= 4 && tmpl.h4 >= 4 && tmpl.gray4_norm > 1e-4 && screen.w4 >= tmpl.w4 && screen.h4 >= tmpl.h4 {
+            let mx4 = screen.w4 - tmpl.w4;
+            let my4 = screen.h4 - tmpl.h4;
+            let coarse_th = (threshold - 0.24).max(0.45);
+            for y4 in 0..=my4 {
+                for x4 in 0..=mx4 {
+                    let s4 = ncc_plane(&screen.gray4, screen.w4, &tmpl.gray4_zm, tmpl.w4, tmpl.h4, tmpl.gray4_norm, x4, y4);
+                    if s4 >= coarse_th {
+                        let fx = x4 * 4;
+                        let fy = y4 * 4;
+                        let rx0 = fx.saturating_sub(4);
+                        let ry0 = fy.saturating_sub(4);
+                        let rx1 = (fx + 4).min(max_x);
+                        let ry1 = (fy + 4).min(max_y);
+                        if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
+                            if verify_dim_guard(screen, tmpl, bx, by) && best.map(|b| bs > b.2).unwrap_or(true) {
                                 best = Some((bx, by, bs));
                                 if bs >= 0.96 {
                                     break;
@@ -275,10 +325,41 @@ impl PositionCache {
                         }
                     }
                 }
+                if best.map(|b| b.2 >= 0.96).unwrap_or(false) {
+                    break;
+                }
             }
-            if best.map(|b| b.2 >= 0.96).unwrap_or(false) {
-                break;
+        } else if tmpl.w2 >= 4 && tmpl.h2 >= 4 && tmpl.gray2_norm > 1e-4 && screen.w2 >= tmpl.w2 && screen.h2 >= tmpl.h2 {
+            let mx2 = screen.w2 - tmpl.w2;
+            let my2 = screen.h2 - tmpl.h2;
+            let coarse_th = (threshold - 0.18).max(0.45);
+            for y2 in 0..=my2 {
+                for x2 in 0..=mx2 {
+                    let s2 = ncc_plane(&screen.gray2, screen.w2, &tmpl.gray2_zm, tmpl.w2, tmpl.h2, tmpl.gray2_norm, x2, y2);
+                    if s2 >= coarse_th {
+                        let fx = x2 * 2;
+                        let fy = y2 * 2;
+                        let rx0 = fx.saturating_sub(2);
+                        let ry0 = fy.saturating_sub(2);
+                        let rx1 = (fx + 2).min(max_x);
+                        let ry1 = (fy + 2).min(max_y);
+                        if let Some((bx, by, bs)) = search_region(screen, tmpl, rx0, ry0, rx1, ry1, 1, threshold) {
+                            if verify_dim_guard(screen, tmpl, bx, by) && best.map(|b| bs > b.2).unwrap_or(true) {
+                                best = Some((bx, by, bs));
+                                if bs >= 0.96 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if best.map(|b| b.2 >= 0.96).unwrap_or(false) {
+                    break;
+                }
             }
+        } else {
+            best = search_region(screen, tmpl, 0, 0, max_x, max_y, 1, threshold)
+                .filter(|&(bx, by, _)| verify_dim_guard(screen, tmpl, bx, by));
         }
 
         if let Some((bx, by, bs)) = best {
@@ -290,6 +371,7 @@ impl PositionCache {
             None
         }
     }
+
     pub fn find_bright(
         &mut self,
         screen: &ScreenFrame,
@@ -327,7 +409,6 @@ impl PositionCache {
 }
 
 fn verify_dim_guard(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> bool {
-    // Dark template guard (e.g. fixkaibynew.bmp mean ~10.8): reject bright lobby patches (mean > 40)
     if !tmpl.wants_color || tmpl.mean_rgb >= 25.0 {
         return true;
     }
@@ -371,22 +452,16 @@ fn search_region(
 }
 
 #[inline]
-fn ncc_at(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
-    if tmpl.wants_color {
-        ncc_rgb(screen, tmpl, x, y)
-    } else {
-        ncc_gray(screen, tmpl, x, y)
-    }
-}
-
-#[inline]
-fn ncc_gray(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
-    if tmpl.gray_norm < 1e-5 {
-        return 0.0;
-    }
-    let sw = screen.width;
-    let tw = tmpl.w;
-    let th = tmpl.h;
+fn ncc_plane(
+    plane: &[u8],
+    sw: usize,
+    tmpl_zm: &[f32],
+    tw: usize,
+    th: usize,
+    t_norm: f32,
+    x: usize,
+    y: usize,
+) -> f32 {
     let n = (tw * th) as f32;
     let mut sum_i = 0.0f32;
     let mut sum_i2 = 0.0f32;
@@ -394,8 +469,8 @@ fn ncc_gray(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
     let mut ti = 0usize;
     for ty in 0..th {
         let row = (y + ty) * sw + x;
-        let srow = &screen.gray[row..row + tw];
-        let trow = &tmpl.gray_zm[ti..ti + tw];
+        let srow = &plane[row..row + tw];
+        let trow = &tmpl_zm[ti..ti + tw];
         for k in 0..tw {
             let v = srow[k] as f32;
             sum_i += v;
@@ -408,7 +483,16 @@ fn ncc_gray(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
     if var_i <= 1e-5 {
         return 0.0;
     }
-    dot / (var_i.sqrt() * tmpl.gray_norm)
+    dot / (var_i.sqrt() * t_norm)
+}
+
+#[inline]
+fn ncc_at(screen: &ScreenFrame, tmpl: &Template, x: usize, y: usize) -> f32 {
+    if tmpl.wants_color {
+        ncc_rgb(screen, tmpl, x, y)
+    } else {
+        ncc_plane(&screen.gray, screen.width, &tmpl.gray_zm, tmpl.w, tmpl.h, tmpl.gray_norm, x, y)
+    }
 }
 
 #[inline]

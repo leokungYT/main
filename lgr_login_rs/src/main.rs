@@ -436,6 +436,32 @@ impl eframe::App for LgrLoginApp {
     }
 }
 
+fn install_thai_font(ctx: &egui::Context) {
+    let candidates = [
+        r"C:\Windows\Fonts\tahoma.ttf",
+        r"C:\Windows\Fonts\leelawui.ttf",
+        r"C:\Windows\Fonts\LeelawUI.ttf",
+    ];
+    for p in candidates {
+        if let Ok(bytes) = std::fs::read(p) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert("thai".to_owned(), egui::FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("thai".to_owned());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("thai".to_owned());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::write("lgr_login_crash.log", format!("PANIC: {}\n", info));
@@ -443,7 +469,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.2)"),
+            .with_title("LGR Bot (Rust Full v0.2.3)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -452,6 +478,7 @@ fn main() {
         opts,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            install_thai_font(&cc.egui_ctx);
             Ok(Box::new(LgrLoginApp::new()))
         }),
     ) {
