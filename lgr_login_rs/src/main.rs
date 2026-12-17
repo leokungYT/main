@@ -156,7 +156,7 @@ impl LgrLoginApp {
         self.state.running.store(true, Ordering::Relaxed);
         let state = Arc::clone(&self.state);
         let templates = Arc::clone(&self.templates);
-        let use_ws = self.cfg_edit.use_webshare;
+        let use_ws = self.cfg_edit.use_webshare && std::path::Path::new("proxy.txt").is_file();
         let shard = self.cfg_edit.proxy_shard.trim().to_string();
 
         std::thread::spawn(move || {
@@ -189,13 +189,16 @@ impl LgrLoginApp {
                         state.refresh_device_proxies();
                     }
                     Err(e) => {
-                        state.log(format!("[WEBSHARE] Rust bridge failed: {} (running direct)", e));
+                        state.log(format!("[WEBSHARE] Rust bridge failed: {} -> fallback ExpressVPN/swap_bot", e));
+                        ensure_swap_bot_running(&state);
                     }
                 }
             } else {
+                state.log("[NET-MODE] No proxy.txt -> ExpressVPN / swap_bot mode (clearing emulator TProxy)");
                 for d in &devs {
                     adb.clear_webshare_tproxy(d);
                 }
+                ensure_swap_bot_running(&state);
             }
 
             for d in devs {
@@ -462,6 +465,80 @@ fn install_thai_font(ctx: &egui::Context) {
     }
 }
 
+fn ensure_swap_bot_running(state: &SharedAppState) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    // 1) Check if swap_bot.py or swap_bot.exe is already running
+    let ps_cmd = "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe' OR Name='swap_bot.exe'\" | ForEach-Object { \"$($_.CommandLine)\" }";
+    if let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-Command", ps_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if txt.contains("swap_bot.py") || txt.contains("swap_bot.exe") {
+            state.log("[SWAP_BOT] already running -> using .host_wg_trigger");
+            return;
+        }
+    }
+
+    // 2) Try launching swap_bot/swap_bot.py via pythonw/python, or fallback swap_bot/dist/swap_bot.exe
+    let py_candidates = [
+        PathBuf::from("swap_bot").join("swap_bot.py"),
+        PathBuf::from("swap_bot.py"),
+    ];
+    if let Some(py_path) = py_candidates.into_iter().find(|p| p.is_file()) {
+        let abs = std::fs::canonicalize(&py_path).unwrap_or(py_path);
+        let work_dir = abs
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        for interp in ["pythonw.exe", "python.exe", "py.exe"] {
+            if let Ok(child) = Command::new(interp)
+                .arg(&abs)
+                .current_dir(&work_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+            {
+                state.log(format!(
+                    "[SWAP_BOT] Auto-launched {} (PID {})",
+                    abs.display(),
+                    child.id()
+                ));
+                return;
+            }
+        }
+    }
+
+    let exe_candidates = [
+        PathBuf::from("swap_bot").join("dist").join("swap_bot.exe"),
+        PathBuf::from("swap_bot").join("swap_bot.exe"),
+        PathBuf::from("swap_bot.exe"),
+    ];
+    if let Some(exe_path) = exe_candidates.into_iter().find(|p| p.is_file()) {
+        let abs = std::fs::canonicalize(&exe_path).unwrap_or(exe_path);
+        let work_dir = abs
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        if let Ok(child) = Command::new(&abs).current_dir(&work_dir).spawn() {
+            state.log(format!(
+                "[SWAP_BOT] Auto-launched {} (PID {})",
+                abs.display(),
+                child.id()
+            ));
+            return;
+        }
+    }
+
+    state.log("[SWAP_BOT] swap_bot not found (writing .host_wg_trigger anyway)");
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::write("lgr_login_crash.log", format!("PANIC: {}\n", info));
@@ -469,7 +546,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.9)"),
+            .with_title("LGR Bot (Rust Full v0.2.10)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

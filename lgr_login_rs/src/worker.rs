@@ -137,8 +137,13 @@ impl SharedAppState {
         if let Ok(g) = self.proxy_bridge.lock() {
             if let Some(b) = g.as_ref() {
                 b.rotate(reason);
+                return;
             }
         }
+        // ExpressVPN / swap_bot mode (no proxy.txt / no Webshare bridge):
+        // Write .host_wg_trigger so swap_bot.py rotates host VPN immediately (matches login.py _signal_host_vpn_rotate)
+        let msg: String = reason.chars().take(200).collect();
+        let _ = fs::write(".host_wg_trigger", &msg);
     }
 
     fn claim_next_xml(&self) -> Option<PathBuf> {
