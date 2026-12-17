@@ -97,8 +97,36 @@ impl ScreenFrame {
         if self.gray.is_empty() {
             return 1.0;
         }
-        let dark = self.gray.iter().filter(|&&v| v <= 50).count();
+        let dark = self.gray.iter().filter(|&&v| v <= 70).count();
         dark as f64 / self.gray.len() as f64
+    }
+
+    /// True if the screen is black, MuMu solid dark-gray (~50..65), or completely uniform/frozen.
+    pub fn is_dark_or_blank(&self) -> bool {
+        if self.gray.is_empty() {
+            return true;
+        }
+        if self.black_ratio() >= 0.85 {
+            return true;
+        }
+        // Sample every 16th pixel to detect a flat solid-color frozen splash (e.g. uniform gray/white)
+        let mut sum = 0.0f64;
+        let mut sum2 = 0.0f64;
+        let mut cnt = 0.0f64;
+        let mut i = 0usize;
+        while i < self.gray.len() {
+            let v = self.gray[i] as f64;
+            sum += v;
+            sum2 += v * v;
+            cnt += 1.0;
+            i += 16;
+        }
+        if cnt <= 0.0 {
+            return true;
+        }
+        let mean = sum / cnt;
+        let var = (sum2 / cnt - mean * mean).max(0.0);
+        var.sqrt() < 6.0 && mean < 100.0
     }
 }
 

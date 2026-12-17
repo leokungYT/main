@@ -488,18 +488,41 @@ fn run_login_until_lobby(
     }
     sleep_interruptible(state, 1500);
 
-    let black_deadline = Instant::now() + Duration::from_secs_f64(cfg.black_screen_timeout_sec);
-    while Instant::now() < black_deadline && state.running.load(Ordering::Relaxed) {
-        if let Some(frame) = adb.capture_screen(dev) {
-            if frame.black_ratio() < 0.75 {
-                break;
-            }
+    // === Black / Dark-Gray Screen Check หลังเปิดแอพ (ลองได้ 3 ครั้งเหมือน login.py L14756) ===
+    // ถ้าจอดำ/เทาเกิน black_screen_timeout_sec (8 วิ) -> force-stop + เปิดแอพใหม่ทันที!
+    for black_attempt in 1..=3u32 {
+        if !state.running.load(Ordering::Relaxed) {
+            return LoginOutcome::Stopped;
         }
-        sleep_interruptible(state, 600);
+        let black_deadline = Instant::now() + Duration::from_secs_f64(cfg.black_screen_timeout_sec.max(6.0));
+        let mut is_stuck = true;
+        while Instant::now() < black_deadline && state.running.load(Ordering::Relaxed) {
+            if let Some(frame) = adb.capture_screen(dev) {
+                if !frame.is_dark_or_blank() {
+                    is_stuck = false;
+                    break;
+                }
+            }
+            sleep_interruptible(state, 500);
+        }
+        if !is_stuck {
+            break;
+        }
+        state.log(format!(
+            "[{}] [BLACK] Dark/gray screen {:.0}s after launch (attempt {}/3) -> force-stop & relaunch",
+            dev, cfg.black_screen_timeout_sec, black_attempt
+        ));
+        adb.force_stop(dev);
+        sleep_interruptible(state, 1500);
+        if !adb.start_app(dev) {
+            adb.start_app(dev);
+        }
+        sleep_interruptible(state, 2500);
     }
 
     let mut loop_count: u32 = 0;
     let mut idle_loops: u32 = 0;
+    let mut dark_streak: u32 = 0;
     let mut cap_fails: u32 = 0;
     let mut fixid_count: u32 = 0;
     let mut fixid_seen = false;
@@ -562,6 +585,26 @@ fn run_login_until_lobby(
             adb.start_app(dev);
             sleep_interruptible(state, 3000);
             continue;
+        }
+
+        // Ongoing dark/gray screen guard: if stuck dark/blank for 10 consecutive iterations (~10s),
+        // force-stop & relaunch immediately instead of waiting until Iter 100!
+        if frame.is_dark_or_blank() {
+            dark_streak += 1;
+            if dark_streak >= 10 {
+                state.log(format!(
+                    "[{}] [BLACK] Stuck dark/gray screen ({} iters) -> force-stop & relaunch",
+                    dev, dark_streak
+                ));
+                dark_streak = 0;
+                adb.force_stop(dev);
+                sleep_interruptible(state, 1500);
+                adb.start_app(dev);
+                sleep_interruptible(state, 2500);
+                continue;
+            }
+        } else {
+            dark_streak = 0;
         }
 
         let kaibyskip_on = state.cfg.lock().unwrap().kaibyskip;
