@@ -293,6 +293,7 @@ class VPNRotatorApp:
     def disable_network_lock(self):
         """ปิด Network Lock / Kill Switch ของ ExpressVPN - สาเหตุหลักที่ RDP หลุดตอนสลับ"""
         candidates = [
+            ["set", "networklock", "false"],
             ["preferences", "set", "network_lock", "off"],
             ["preferences", "set", "network-lock", "off"],
             ["preferences", "set", "network_lock", "none"],
@@ -563,14 +564,13 @@ class VPNRotatorApp:
 
     def get_connection_status(self):
         """เช็คสถานะ ExpressVPN จริง -> คืน (is_ok: bool, is_limit: bool, raw_text: str)
-        แก้บั๊กเดิมที่ 'connected' in 'disconnected' คืน True ผิดพลาด"""
-        rc, out = self.run_cli(["status"], timeout=20)
+        ใช้ `get connectionstate` ก่อน (คืนคำเดียวตรงๆ เช่น Connected/Connecting/Disconnected บน v14)
+        แล้วค่อย fallback `status` สำหรับเวอร์ชั่นเก่า"""
+        rc, out = self.run_cli(["get", "connectionstate"], timeout=20)
         text = (out or "").strip()
-        if not text:
-            rc2, out2 = self.run_cli(["get", "connectionstate"], timeout=20)
-            text = (out2 or "").strip()
-            if rc != 0:
-                rc = rc2
+        if rc != 0 or not text or "unknown" in text.lower() or "usage:" in text.lower():
+            rc, out = self.run_cli(["status"], timeout=20)
+            text = (out or "").strip()
         low = text.lower()
         first_line = text.splitlines()[0].strip().lower() if text else ""
         is_limit = any(k in low for k in (
@@ -579,9 +579,7 @@ class VPNRotatorApp:
         ))
         if rc != 0 or is_limit or any(bad in first_line for bad in self._BAD_STATUS_WORDS):
             return False, is_limit, text
-        if any(bad in low for bad in self._BAD_STATUS_WORDS):
-            return False, is_limit, text
-        ok = bool(re.search(r"\bconnected\b", first_line or low))
+        ok = bool(re.search(r"\bconnected\b", first_line))
         return ok, False, text
 
     def is_connected(self):
@@ -673,26 +671,28 @@ class VPNRotatorApp:
                 return None
             tried.add(current)
             self.log(f"กำลังเชื่อมต่อ -> {current} (ครั้งที่ {attempt}/{retries})")
+            # ExpressVPN v14: เปิด background mode + set region แล้ว connect ให้ชัวร์ว่า daemon รับคำสั่งจริง
+            if attempt == 1 and not getattr(self, "_bg_enabled", False):
+                self.run_cli(["background", "enable"], timeout=15)
+                self._bg_enabled = True
+            self.run_cli(["set", "region", current], timeout=20)
             rc, out = self.run_cli(["connect", current], timeout=120)
             st_ok, st_limit, st_text = self.get_connection_status()
-            # ExpressVPN CLI รุ่นใหม่มักคืน rc=0 ทันทีขณะที่ตัวแอปยัง Connecting... อยู่เบื้องหลัง
-            # จึงต้องรอ poll สถานะสูงสุด 20 วิ (ไม่รีบ disconnect ทิ้งหลัง 2 วิ)
+            # ExpressVPN v14 CLI คืน rc=0 ทันทีขณะที่ daemon กำลัง Connecting... อยู่เบื้องหลัง
+            # รอ poll สถานะสูงสุด 30 วิ (ถ้า 4 วิแรกยัง Disconnected ยิง `connect` ซ้ำ 1 ครั้งเพื่อกระตุ้น daemon)
             if rc == 0 and not st_ok and not st_limit:
-                wait_dl = time.time() + 20.0
-                disconn_streak = 0
+                wait_dl = time.time() + 30.0
+                nudged = False
+                t0 = time.time()
                 while time.time() < wait_dl and self.is_running:
                     time.sleep(1.5)
                     st_ok, st_limit, st_text = self.get_connection_status()
                     if st_ok or st_limit:
                         break
                     first_ln = (st_text.splitlines()[0].strip().lower() if st_text else "")
-                    if "connecting" in first_ln or "reconnecting" in first_ln:
-                        disconn_streak = 0
-                    elif "disconnected" in first_ln:
-                        disconn_streak += 1
-                        # ถ้าค้าง Disconnected ติดกัน 5 รอบ (~7.5 วิ) = เชื่อมไม่ติดจริง ค่อยเปลี่ยนประเทศ
-                        if disconn_streak >= 5:
-                            break
+                    if not nudged and (time.time() - t0) >= 4.0 and "disconnected" in first_ln:
+                        nudged = True
+                        self.run_cli(["connect"], timeout=60)
             if rc == 0 and st_ok:
                 self.log(f"เชื่อมต่อสำเร็จ: {current}")
                 time.sleep(2)
