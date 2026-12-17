@@ -39,6 +39,7 @@ pub struct SharedAppState {
     pub claimed_files: Mutex<HashSet<PathBuf>>,
     pub cfg: Mutex<AppConfig>,
     pub proxy_bridge: Mutex<Option<Arc<ProxyBridgeHandle>>>,
+    pub auth_in_flight: Mutex<usize>,
 }
 
 impl SharedAppState {
@@ -56,7 +57,28 @@ impl SharedAppState {
             claimed_files: Mutex::new(HashSet::new()),
             cfg: Mutex::new(cfg),
             proxy_bridge: Mutex::new(None),
+            auth_in_flight: Mutex::new(0),
         })
+    }
+
+    /// Global Auth Queue (matches login.py _auth_take_turn): allow at most 2 emulators
+    /// to run fixid/refresh/check simultaneously so LINE doesn't rate-limit all 15 at once.
+    pub fn try_acquire_auth_slot(&self) -> bool {
+        if let Ok(mut g) = self.auth_in_flight.lock() {
+            if *g < 2 {
+                *g += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn release_auth_slot(&self) {
+        if let Ok(mut g) = self.auth_in_flight.lock() {
+            if *g > 0 {
+                *g -= 1;
+            }
+        }
     }
 
     pub fn log(&self, msg: impl Into<String>) {
@@ -290,15 +312,20 @@ pub fn spawn_worker(
                     state.log(format!("[{}] Random Fail -> {}/{}", dev, cfg.random_fail_dir, fname));
                 }
                 LoginOutcome::Failed(why) => {
-                    adb.clear_shared_prefs(&dev);
-                    adb.force_stop(&dev);
-                    state.rotate_proxy(&format!("login-failed {}", dev));
-                    let _ = fs::create_dir_all(&cfg.failed_dir);
-                    let dst = PathBuf::from(&cfg.failed_dir).join(&fname);
-                    let _ = move_file(&xml_path, &dst);
-                    state.fail_count.fetch_add(1, Ordering::Relaxed);
-                    state.update_device(&dev, &format!("Failed ({})", why), "error", None, None);
-                    state.log(format!("[{}] ✗ Failed ({}) -> {}/{}", dev, why, cfg.failed_dir, fname));
+                    if !adb.is_online(&dev) {
+                        state.log(format!("[{}] ADB offline during {} -> requeue (not login-failed)", dev, why));
+                        state.update_device(&dev, "ADB offline (requeue)", "idle", None, None);
+                    } else {
+                        adb.clear_shared_prefs(&dev);
+                        adb.force_stop(&dev);
+                        state.rotate_proxy(&format!("login-failed {}", dev));
+                        let _ = fs::create_dir_all(&cfg.failed_dir);
+                        let dst = PathBuf::from(&cfg.failed_dir).join(&fname);
+                        let _ = move_file(&xml_path, &dst);
+                        state.fail_count.fetch_add(1, Ordering::Relaxed);
+                        state.update_device(&dev, &format!("Failed ({})", why), "error", None, None);
+                        state.log(format!("[{}] ✗ Failed ({}) -> {}/{}", dev, why, cfg.failed_dir, fname));
+                    }
                 }
                 LoginOutcome::Requeue(why) => {
                     adb.force_stop(&dev);
@@ -556,12 +583,15 @@ fn run_login_until_lobby(
             continue;
         }
 
-        // 2) fixid1.png / login-failed.png -> failed ทันที
-        if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.90).is_some() {
-            return LoginOutcome::Failed("login-failed.png".to_string());
-        }
+        // 2) fixid1.png -> failed ทันที (sim 0.95 เหมือน login.py)
+        //    login-failed.png -> requeue กลับคิว ไม่ส่ง login-failed/ (เหมือน login.py L10953 _requeue_not_fixid!)
         if find_tmpl(&frame, templates, pos_mem, "fixid1.png", 0.95).is_some() {
+            state.log(format!("[{}] Found fixid1.png -> login-failed", dev));
             return LoginOutcome::Failed("fixid1.png".to_string());
+        }
+        if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.95).is_some() {
+            state.log(format!("[{}] Found login-failed.png -> requeue (not fixid1/fixid x15)", dev));
+            return LoginOutcome::Requeue("login-failed.png".to_string());
         }
 
         // 3) checkline.png: Full original login.py flow
@@ -783,27 +813,54 @@ fn run_login_until_lobby(
             continue;
         }
 
-        // 8) fixid.png (Authentication failed) -> fixokk/fixok -> refresh -> check -> post-ok
-        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.88).is_some() {
+        // 8) fixid.png (Authentication failed, sim 0.90) -> กด OK (fixokk/fikcheck/fixok retry 3s)
+        //    -> ขอคิว Auth Queue (max 2 จอพร้อมกัน กัน LINE บล็อกตอน 15 จอรุมยิง) -> refresh -> check -> post-ok
+        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.90).is_some() {
             last_activity = Instant::now();
             idle_loops = 0;
             fixid_seen = true;
             fixokk_since = None;
+
+            // Step 1: Click OK on fixid popup immediately (retry up to 3s like login.py _click_fixid_ok)
+            let ok_dl = Instant::now() + Duration::from_secs(3);
+            let mut ok_first = true;
+            while Instant::now() < ok_dl && state.running.load(Ordering::Relaxed) {
+                let ok_frame_opt = if ok_first {
+                    ok_first = false;
+                    None
+                } else {
+                    adb.capture_screen(dev)
+                };
+                let fref = ok_frame_opt.as_ref().unwrap_or(&frame);
+                if let Some((ox, oy, _)) = find_tmpl(fref, templates, pos_mem, "fixokk.png", 0.80)
+                    .or_else(|| find_tmpl(fref, templates, pos_mem, "fikcheck.png", 0.80))
+                    .or_else(|| find_tmpl(fref, templates, pos_mem, "fixok.png", 0.80))
+                {
+                    state.log(format!("[{}] [FIXID] Clicked OK ({},{}) -> waiting Auth Queue", dev, ox, oy));
+                    adb.tap(dev, ox, oy);
+                    sleep_interruptible(state, 800);
+                    break;
+                }
+                sleep_interruptible(state, 250);
+            }
+
+            // Wait for Auth Queue slot (max 2 concurrent emulators doing auth/refresh)
+            if !state.try_acquire_auth_slot() {
+                sleep_interruptible(state, 1500);
+                continue;
+            }
+
             fixid_count += 1;
-            state.log(format!("[{}] fixid.png ({}/15) -> fixok -> refresh -> check", dev, fixid_count));
+            state.log(format!("[{}] [AUTH-Q] fixid.png ({}/15) -> refresh -> check", dev, fixid_count));
             if matches!(fixid_count, 3 | 6 | 9 | 12) {
                 state.rotate_proxy(&format!("fixid-{} {}", fixid_count, dev));
             }
             if fixid_count >= 15 {
+                state.release_auth_slot();
                 state.rotate_proxy(&format!("fixid-15 {}", dev));
                 return LoginOutcome::Failed("fixid x15".to_string());
             }
-            if let Some((ox, oy, _)) = find_tmpl(&frame, templates, pos_mem, "fixokk.png", 0.80)
-                .or_else(|| find_tmpl(&frame, templates, pos_mem, "fixok.png", 0.80))
-            {
-                adb.tap(dev, ox, oy);
-            }
-            sleep_interruptible(state, 500);
+
             // Step 2: click refresh.png (10s)
             let dl_ref = Instant::now() + Duration::from_secs(10);
             while Instant::now() < dl_ref && state.running.load(Ordering::Relaxed) {
@@ -819,17 +876,23 @@ fn run_login_until_lobby(
             }
             // Step 3: wait for check.png (or fixokk/fixok) (20s)
             wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 20);
+            state.release_auth_slot();
             continue;
         }
 
-        // 9) Standalone refresh.png (no fixid) -> click refresh -> wait check.png (60s)
+        // 9) Standalone refresh.png (no fixid) -> Auth Queue -> click refresh -> wait check.png (60s)
         if let Some((rx, ry, _)) = find_tmpl(&frame, templates, pos_mem, "refresh.png", 0.80) {
+            if !state.try_acquire_auth_slot() {
+                sleep_interruptible(state, 1000);
+                continue;
+            }
             last_activity = Instant::now();
             idle_loops = 0;
-            state.log(format!("[{}] Found refresh.png -> click ({},{}) -> wait check.png", dev, rx, ry));
+            state.log(format!("[{}] [AUTH-Q] Found refresh.png -> click ({},{}) -> wait check.png", dev, rx, ry));
             adb.tap(dev, rx, ry);
             sleep_interruptible(state, 500);
             wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 60);
+            state.release_auth_slot();
             continue;
         }
 
