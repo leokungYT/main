@@ -551,7 +551,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.11)"),
+            .with_title("LGR Bot (Rust Full v0.2.12)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

@@ -631,15 +631,12 @@ fn run_login_until_lobby(
             continue;
         }
 
-        // 2) fixid1.png -> failed ทันที (sim 0.95 เหมือน login.py)
-        //    login-failed.png -> requeue กลับคิว ไม่ส่ง login-failed/ (เหมือน login.py L10953 _requeue_not_fixid!)
+        // 2) fixid1.png -> failed ทันที (sim 0.95 เหมือน login.py L14920)
+        //    (ห้ามเช็ค login-failed.png ตรงนี้! ต้องเช็ค fixid.png ก่อนเหมือน login.py L14831 vs L15543
+        //     ไม่งั้นหน้า Authentication failed จะโดน login-failed.png จับก่อนแล้วรีแอพ แทนที่จะกด fixokk -> refresh -> check!)
         if find_tmpl(&frame, templates, pos_mem, "fixid1.png", 0.95).is_some() {
             state.log(format!("[{}] Found fixid1.png -> login-failed", dev));
             return LoginOutcome::Failed("fixid1.png".to_string());
-        }
-        if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.95).is_some() {
-            state.log(format!("[{}] Found login-failed.png -> requeue (not fixid1/fixid x15)", dev));
-            return LoginOutcome::Requeue("login-failed.png".to_string());
         }
 
         // 3) checkline.png: Full original login.py flow
@@ -1008,6 +1005,12 @@ fn run_login_until_lobby(
                 sleep_interruptible(state, 700);
                 continue;
             }
+        }
+
+        // 12b) login-failed.png — เช็คหลัง fixid.png / refresh.png / fixokk.png แล้วเท่านั้น (เหมือน login.py L15543)
+        if find_tmpl(&frame, templates, pos_mem, "login-failed.png", 0.95).is_some() {
+            state.log(format!("[{}] Found login-failed.png -> requeue", dev));
+            return LoginOutcome::Requeue("login-failed.png".to_string());
         }
 
         // 13) event.png -> กด event แล้วรัว BACK จนเจอ cancel.png (กด) หรือ stoplogin.png (sim 0.90)
