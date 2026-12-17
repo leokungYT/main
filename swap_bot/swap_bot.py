@@ -572,13 +572,16 @@ class VPNRotatorApp:
             if rc != 0:
                 rc = rc2
         low = text.lower()
+        first_line = text.splitlines()[0].strip().lower() if text else ""
         is_limit = any(k in low for k in (
             "connection limit", "limit reached", "disconnect another device",
             "too many", "max connections", "connection_limit",
         ))
-        if rc != 0 or is_limit or any(bad in low for bad in self._BAD_STATUS_WORDS):
+        if rc != 0 or is_limit or any(bad in first_line for bad in self._BAD_STATUS_WORDS):
             return False, is_limit, text
-        ok = bool(re.search(r"\bconnected\b", low))
+        if any(bad in low for bad in self._BAD_STATUS_WORDS):
+            return False, is_limit, text
+        ok = bool(re.search(r"\bconnected\b", first_line or low))
         return ok, False, text
 
     def is_connected(self):
@@ -672,9 +675,24 @@ class VPNRotatorApp:
             self.log(f"กำลังเชื่อมต่อ -> {current} (ครั้งที่ {attempt}/{retries})")
             rc, out = self.run_cli(["connect", current], timeout=120)
             st_ok, st_limit, st_text = self.get_connection_status()
+            # ExpressVPN CLI รุ่นใหม่มักคืน rc=0 ทันทีขณะที่ตัวแอปยัง Connecting... อยู่เบื้องหลัง
+            # จึงต้องรอ poll สถานะสูงสุด 20 วิ (ไม่รีบ disconnect ทิ้งหลัง 2 วิ)
             if rc == 0 and not st_ok and not st_limit:
-                time.sleep(2)
-                st_ok, st_limit, st_text = self.get_connection_status()
+                wait_dl = time.time() + 20.0
+                disconn_streak = 0
+                while time.time() < wait_dl and self.is_running:
+                    time.sleep(1.5)
+                    st_ok, st_limit, st_text = self.get_connection_status()
+                    if st_ok or st_limit:
+                        break
+                    first_ln = (st_text.splitlines()[0].strip().lower() if st_text else "")
+                    if "connecting" in first_ln or "reconnecting" in first_ln:
+                        disconn_streak = 0
+                    elif "disconnected" in first_ln:
+                        disconn_streak += 1
+                        # ถ้าค้าง Disconnected ติดกัน 5 รอบ (~7.5 วิ) = เชื่อมไม่ติดจริง ค่อยเปลี่ยนประเทศ
+                        if disconn_streak >= 5:
+                            break
             if rc == 0 and st_ok:
                 self.log(f"เชื่อมต่อสำเร็จ: {current}")
                 time.sleep(2)
