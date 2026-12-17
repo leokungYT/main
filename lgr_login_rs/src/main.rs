@@ -194,11 +194,16 @@ impl LgrLoginApp {
                     }
                 }
             } else {
-                state.log("[NET-MODE] No proxy.txt -> ExpressVPN / swap_bot mode (clearing emulator TProxy)");
+                state.log("[NET-MODE] No proxy.txt -> ExpressVPN / swap_bot mode");
+                // Launch swap_bot immediately in background (never blocks workers!)
+                let st_sb = Arc::clone(&state);
+                std::thread::spawn(move || ensure_swap_bot_running(&st_sb));
+                // Clear stale TProxy in parallel (non-blocking, so 1 slow emulator never freezes startup)
                 for d in &devs {
-                    adb.clear_webshare_tproxy(d);
+                    let adb_c = adb.clone();
+                    let d_c = d.clone();
+                    std::thread::spawn(move || adb_c.clear_webshare_tproxy(&d_c));
                 }
-                ensure_swap_bot_running(&state);
             }
 
             for d in devs {
@@ -546,7 +551,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.10)"),
+            .with_title("LGR Bot (Rust Full v0.2.11)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
