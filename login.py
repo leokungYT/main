@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.79"
+BOT_VERSION = "5.9.80"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10641,17 +10641,28 @@ class RangerGearBot(threading.Thread):
             try:
                 pm_res = self.adb_run([
                     self.adb_cmd, "-s", self.device_id, "shell",
-                    "pm", "list", "packages", "com.linecorp.LGRGS"
-                ], timeout=15)
+                    "pm", "path", "com.linecorp.LGRGS"
+                ], timeout=12)
                 out = (pm_res.stdout or b"").decode("utf-8", "ignore")
-                if "com.linecorp.LGRGS" in out:
+                err = (pm_res.stderr or b"").decode("utf-8", "ignore").lower()
+                if "package:" in out or "com.linecorp.lgrgs" in out.lower():
                     return True
-                if pm_res.returncode == 0:
+                if pm_res.returncode == 0 and not err:
                     answered = True      # pm ตอบจริง แต่ไม่มีแพ็กเกจนี้
+                elif ":" in str(self.device_id) and ("not found" in err or "offline" in err or pm_res.returncode != 0):
+                    try:
+                        self.adb_run([self.adb_cmd, "connect", str(self.device_id)], timeout=6)
+                    except Exception:
+                        pass
             except Exception as e:
                 print(f"[{self.device_id}] [WARN] เช็ค package ไม่ได้ (ครั้งที่ {attempt + 1}/{tries}): {e}")
+                if ":" in str(self.device_id):
+                    try:
+                        self.adb_run([self.adb_cmd, "connect", str(self.device_id)], timeout=6)
+                    except Exception:
+                        pass
             if attempt < tries - 1:
-                sleep(3)
+                sleep(2)
         try:
             data_res = self.adb_shell(
                 "su -c 'test -d /data/data/com.linecorp.LGRGS && echo YES'", timeout=10)
@@ -10772,12 +10783,19 @@ class RangerGearBot(threading.Thread):
                     installed = self._is_app_installed()
                     if installed is True:
                         self.app_missing = False
+                        self._app_check_none_streak = 0
                         print(f"[{self.device_id}] [APP-CHECK] ยืนยันว่าเกมยังติดตั้งอยู่ - ล้างธง app_missing แล้วทำ ID ต่อ", flush=True)
                     elif installed is None:
-                        print(f"[{self.device_id}] [APP-CHECK] ADB ยังยืนยันสถานะแอปไม่ได้ - รอแล้วตรวจใหม่ ไม่หยุดเครื่อง", flush=True)
-                        self.update_gui_status("Checking app / ADB", "waiting")
-                        sleep(10)
-                        continue
+                        self._app_check_none_streak = getattr(self, "_app_check_none_streak", 0) + 1
+                        if self._app_check_none_streak >= 3:
+                            self.app_missing = False
+                            self._app_check_none_streak = 0
+                            print(f"[{self.device_id}] [APP-CHECK] ADB ช้ายืนยันไม่ได้ครบ 3 รอบ -> ล้างธง app_missing และเดินหน้าต่อ", flush=True)
+                        else:
+                            print(f"[{self.device_id}] [APP-CHECK] ADB ยังยืนยันสถานะแอปไม่ได้ ({self._app_check_none_streak}/3) - รอแล้วตรวจใหม่ ไม่หยุดเครื่อง", flush=True)
+                            self.update_gui_status("Checking app / ADB", "waiting")
+                            sleep(5)
+                            continue
                     else:
                         print(f"[{self.device_id}] ⛔ ยืนยันแล้วว่าไม่มีแอป com.linecorp.LGRGS — หยุดเครื่องนี้", flush=True)
                         self.update_gui_status("No app - stopped", "error")
