@@ -23,6 +23,8 @@ taskkill /f /im HD-Adb.exe >nul 2>&1
 taskkill /f /im nox_adb.exe >nul 2>&1
 taskkill /f /im ld_adb.exe >nul 2>&1
 taskkill /f /im adb_server.exe >nul 2>&1
+taskkill /f /im lgr_login.exe >nul 2>&1
+taskkill /f /im ws_proxy_bridge.exe >nul 2>&1
 taskkill /f /im python.exe >nul 2>&1
 taskkill /f /im pythonw.exe >nul 2>&1
 timeout /t 3 /nobreak >nul
@@ -193,8 +195,14 @@ for %%D in ("%USERPROFILE%\Desktop\pes" "%USERPROFILE%\Desktop\main") do (
             /XD backup backup-id input-id logs login-success login-failed wg api .git __pycache__ old Tesseract-OCR ^
             /XF evpn_creds.txt creds.json ranger-gear_config.json ^
             /NJH /NJS /NP /R:2 /W:1 >nul
-        :: configmain.json sync แยก (robocopy แรก filter *.py *.bat เลยไม่ shipped โดยตัวเอง)
+        :: configmain.json + proxy.txt + Rust exe sync แยก (robocopy แรก filter *.py *.bat เลยไม่ shipped โดยตัวเอง)
         if exist "%TARGET_FOLDER%\configmain.json" copy /Y "%TARGET_FOLDER%\configmain.json" "%%~D\configmain.json" >nul
+        if exist "%TARGET_FOLDER%\proxy.txt" copy /Y "%TARGET_FOLDER%\proxy.txt" "%%~D\proxy.txt" >nul
+        if exist "%TARGET_FOLDER%\lgr_login.exe" copy /Y "%TARGET_FOLDER%\lgr_login.exe" "%%~D\lgr_login.exe" >nul
+        if exist "%TARGET_FOLDER%\bin\ws_proxy_bridge.exe" (
+            if not exist "%%~D\bin" mkdir "%%~D\bin"
+            copy /Y "%TARGET_FOLDER%\bin\ws_proxy_bridge.exe" "%%~D\bin\ws_proxy_bridge.exe" >nul
+        )
         if exist "%TARGET_FOLDER%\swap_bot" (
             if not exist "%%~D\swap_bot" mkdir "%%~D\swap_bot"
             robocopy "%TARGET_FOLDER%\swap_bot" "%%~D\swap_bot" *.py /NJH /NJS /NP /R:2 /W:1 >nul

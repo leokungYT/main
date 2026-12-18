@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.14"
+BOT_VERSION = "3.2.15"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1392,8 +1392,21 @@ def load_proxy_pool(path=None):
             elif len(parts) == 2 and parts[1].isdigit():
                 host, port = parts[0], int(parts[1])
         if host and port:
+            orig_host = host
+            if host.lower().endswith(".sslip.io"):
+                _hparts = host[:-9].split(".")
+                if _hparts:
+                    _octs = _hparts[-1].split("-")
+                    if len(_octs) == 4 and all(o.isdigit() and 0 <= int(o) <= 255 for o in _octs):
+                        host = ".".join(str(int(o)) for o in _octs)
             pool.append({"host": host, "port": int(port), "user": user, "password": pwd,
-                         "raw": f"{host}:{port}"})
+                         "raw": f"{orig_host}:{int(port)}"})
+    _raw_counts = {}
+    for _e in pool:
+        _raw_counts[_e["raw"]] = _raw_counts.get(_e["raw"], 0) + 1
+    for _e in pool:
+        if _raw_counts.get(_e["raw"], 0) > 1 and _e.get("user"):
+            _e["raw"] = f"{_e['user']}@{_e['raw']}"
     return pool
 
 

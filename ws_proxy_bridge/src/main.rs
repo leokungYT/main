@@ -129,13 +129,27 @@ fn load_proxy_pool(path: &PathBuf) -> Vec<ProxyEntry> {
         }
 
         if !host.is_empty() && port > 0 {
+            let orig_host = host.clone();
+            if orig_host.to_ascii_lowercase().ends_with(".sslip.io") {
+                let stem = &orig_host[..orig_host.len() - 9];
+                if let Some(ip_dash) = stem.rsplit('.').next() {
+                    let octs: Vec<&str> = ip_dash.split('-').collect();
+                    if octs.len() == 4 && octs.iter().all(|o| o.parse::<u8>().is_ok()) {
+                        host = octs.join(".");
+                    }
+                }
+            }
             let auth_header = if !user.is_empty() || !pass.is_empty() {
                 let tok = b64.encode(format!("{}:{}", user, pass).as_bytes());
                 format!("Proxy-Authorization: Basic {}\r\n", tok)
             } else {
                 String::new()
             };
-            let raw = format!("{}:{}", host, port);
+            let raw = if !user.is_empty() && orig_host == host && orig_host.eq_ignore_ascii_case("p.webshare.io") {
+                format!("{}@{}:{}", user, orig_host, port)
+            } else {
+                format!("{}:{}", orig_host, port)
+            };
             pool.push(ProxyEntry {
                 host,
                 port,
