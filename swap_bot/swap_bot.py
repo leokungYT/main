@@ -539,7 +539,41 @@ class VPNRotatorApp:
     def is_connected(self):
         rc, out = self.run_cli(["status"], timeout=30)
         low = out.lower()
-        return rc == 0 and "connected" in low and "not connected" not in low
+        if rc != 0:
+            return False
+        if any(bad in low for bad in ("not connected", "disconnected", "disconnecting", "connecting", "reconnecting", "unable", "failed", "error")):
+            return False
+        return "connected" in low
+
+    def _restart_expressvpn(self):
+        """ฆ่า ExpressVPN แล้วเปิดใหม่เวลาค้าง Unable to connect / Connecting"""
+        self.log("[RESTART-VPN] กำลัง kill โปรแกรม ExpressVPN แล้วเปิดใหม่...")
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        for proc in ("ExpressVPN.exe", "ExpressVPNApp.exe", "ExpressVPN.UI.exe", "expressvpnd.exe"):
+            try:
+                subprocess.run(["taskkill", "/F", "/IM", proc], capture_output=True, timeout=5, check=False, **kw)
+            except Exception:
+                pass
+        try:
+            subprocess.run(["net", "stop", "ExpressVPNService"], capture_output=True, timeout=10, check=False, **kw)
+            time.sleep(1.5)
+            subprocess.run(["net", "start", "ExpressVPNService"], capture_output=True, timeout=15, check=False, **kw)
+        except Exception:
+            pass
+        ui_candidates = [
+            r"C:\Program Files (x86)\ExpressVPN\expressvpn-ui\ExpressVPN.exe",
+            r"C:\Program Files\ExpressVPN\expressvpn-ui\ExpressVPN.exe",
+            r"C:\Program Files (x86)\ExpressVPN\ExpressVPN.exe",
+            r"C:\Program Files\ExpressVPN\ExpressVPN.exe",
+        ]
+        ui_exe = next((p for p in ui_candidates if os.path.isfile(p)), None)
+        if ui_exe:
+            try:
+                subprocess.Popen([ui_exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+                self.log(f"[RESTART-VPN] เปิด {ui_exe} ใหม่แล้ว รอ 6 วินาที...")
+            except Exception as e:
+                self.log(f"[RESTART-VPN] เปิด ExpressVPN ใหม่ไม่สำเร็จ: {e}")
+        time.sleep(6)
 
     def measure_latency(self, host="1.1.1.1", count=3):
         """วัด ping ผ่าน VPN เพื่อประมาณโหลดของเซิร์ฟเวอร์"""
@@ -629,6 +663,8 @@ class VPNRotatorApp:
             low = msg.lower()
             # ตรวจว่าเป็น "connect limit" / "server full" ไหม - ถ้าใช่สลับ server ใหม่ทันที
             is_limit = any(h in low for h in self._CONNECT_LIMIT_HINTS)
+            if attempt == 2:
+                self._restart_expressvpn()
             if is_limit and attempt < retries:
                 # เก็บ server นี้ไว้ว่ามีปัญหา -> pick_next_location จะหลีกเลี่ยง
                 self.server_stats[current] = 99999
@@ -638,7 +674,11 @@ class VPNRotatorApp:
                 time.sleep(1)   # หน่วงสั้นๆ แทน 3s ปกติ
                 continue
             self.log(f"เชื่อมต่อล้มเหลว: {msg[:100]}...")
+            if attempt < retries:
+                new_loc = self.pick_next_location(current) or current
+                current = new_loc
             time.sleep(3)
+        self._restart_expressvpn()
         return False
 
     def _verify_critical_routes(self):
