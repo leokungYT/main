@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.16"
+BOT_VERSION = "3.2.17"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -6386,12 +6386,14 @@ class RangerGearBot(threading.Thread):
                     f"chown $(stat -c %u:%g {pkg_dir} 2>/dev/null || echo 1000:1000) {final_dir} && "
                     f"chmod 771 {final_dir}'", timeout=20)
 
-                # 3) copy เข้าที่จริง + ตั้งสิทธิ์/เจ้าของให้เหมือนไฟล์ที่แอปสร้างเอง
+                # 3) ลบไฟล์ .bak ที่อาจค้าง + copy เข้าที่จริง + ตั้งสิทธิ์/เจ้าของ + restorecon SELinux MCS label ให้แอปอ่านได้ 100%
                 shell_cmd = (
                     f"su -c '"
-                    f"cp {tmp} {final} && "
-                    f"chmod 666 {final} && "
-                    f"chown $(stat -c %u:%g {final_dir} 2>/dev/null || stat -c %u:%g {pkg_dir} 2>/dev/null || echo 1000:1000) {final}"
+                    f"rm -f {final}.bak {final_dir}/*.bak && "
+                    f"cp -f {tmp} {final} && "
+                    f"chmod 660 {final} && "
+                    f"chown $(stat -c %u:%g {pkg_dir} 2>/dev/null || stat -c %u:%g {final_dir} 2>/dev/null || echo 1000:1000) {final_dir} {final} && "
+                    f"(restorecon -RF {final_dir} 2>/dev/null || chcon --reference={pkg_dir} {final_dir} {final} 2>/dev/null || true)"
                     f"'"
                 )
                 res = self.adb_shell(shell_cmd, timeout=20)

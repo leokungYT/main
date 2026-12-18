@@ -432,6 +432,7 @@ impl eframe::App for LgrLoginApp {
                         cols[1].checkbox(&mut self.cfg_edit.shopgacha, "🏪 Leonard Shop Gacha (shopgacha)");
                         cols[1].checkbox(&mut self.cfg_edit.swap_shop, "🎲 Swap Shop (swap_shop)");
                         cols[1].checkbox(&mut self.cfg_edit.swap_shopevent, "🎉 Swap Shop Event (swap_shopevent)");
+                        cols[1].checkbox(&mut self.cfg_edit.swap_slot, "🔀 สลับตู้หลัก/รอง 3 รอบ (swap_slot)");
                         cols[1].checkbox(&mut self.cfg_edit.all_in, "💎 All-In Mode (สุ่มด้วยเพชร)");
                         cols[1].checkbox(&mut self.cfg_edit.channels_img, "🖼 Use gachaslot.png (channels_img)");
                         cols[1].checkbox(&mut self.cfg_edit.auto_trade_enabled, "🔄 Auto Trade");
@@ -562,7 +563,7 @@ fn main() {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 660.0])
-            .with_title("LGR Bot (Rust Full v0.2.12)"),
+            .with_title("LGR Bot (Rust Full v0.2.13)"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

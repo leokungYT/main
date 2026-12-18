@@ -505,18 +505,18 @@ fn scan_main_heroes(
     templates: &TemplateBank,
     pos_mem: &mut PositionCache,
     state: &SharedAppState,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let cfg = state.cfg.lock().unwrap().clone();
     for entry in &cfg.hero_mapping {
         if !entry.enabled {
             continue;
         }
-        for ext in [".png", ".bmp"] {
+        for ext in [".png", ".bmp", ".jpg", ".jpeg"] {
             let rel = format!("ranger-gacha/{}{}", entry.stem, ext);
             if let Some(tmpl) = templates.get(&rel) {
                 let key = format!("main_hero:{}", rel);
                 if pos_mem.find_bright(frame, &tmpl, &key, 0.90, 0.65).is_some() {
-                    return Some(entry.name.clone());
+                    return Some((entry.stem.clone(), entry.name.clone()));
                 }
                 break;
             }
@@ -655,6 +655,9 @@ pub fn process_swap_shop(
     let mut second_seq_pos: usize = 0;
     let mut gacha_count: u32 = 0;
     let mut found_low: Vec<String> = Vec::new();
+    let mut slot_found_names: Vec<String> = Vec::new();
+    let mut slot_round: u32 = 1;
+    let slot_max_rounds: u32 = 3;
     let mut stopgacha4_clicked = false;
     let mut stopgacha4_streak: u32 = 0;
     let mut stopgacha4_prev = false;
@@ -663,7 +666,7 @@ pub fn process_swap_shop(
     let mut gems_clears = 0u32;
     let deadline = Instant::now() + Duration::from_secs(1200);
 
-    let build_prefix = |ev_map: &HashMap<String, u32>, lows: &[String], main_name: Option<&str>| -> Option<String> {
+    let build_prefix = |ev_map: &HashMap<String, u32>, lows: &[String], slots: &[String], main_name: Option<&str>| -> Option<String> {
         let mut s = String::new();
         let mut ev_keys: Vec<&String> = ev_map.keys().collect();
         ev_keys.sort();
@@ -676,14 +679,17 @@ pub fn process_swap_shop(
         for l in lows {
             s.push_str(l);
         }
+        for sl in slots {
+            s.push_str(sl);
+        }
         if let Some(m) = main_name {
             s.push_str(m);
         }
         if s.is_empty() { None } else { Some(s) }
     };
 
-    let finish_no_main = |ev_map: &HashMap<String, u32>, lows: &[String]| -> TaskResult {
-        if let Some(prefix) = build_prefix(ev_map, lows, None) {
+    let finish_no_main = |ev_map: &HashMap<String, u32>, lows: &[String], slots: &[String]| -> TaskResult {
+        if let Some(prefix) = build_prefix(ev_map, lows, slots, None) {
             TaskResult::BackupComplete(prefix)
         } else {
             TaskResult::RandomFail
@@ -752,17 +758,89 @@ pub fn process_swap_shop(
                 found_low.push(nl);
             }
             if !cfg.hero_low_enabled {
-                let main_h = scan_main_heroes(&f, templates, pos_mem, state);
-                if let Some(prefix) = build_prefix(event_heroes, &found_low, main_h.as_deref()) {
+                let main_h = scan_main_heroes(&f, templates, pos_mem, state).map(|(_, n)| n);
+                if let Some(prefix) = build_prefix(event_heroes, &found_low, &slot_found_names, main_h.as_deref()) {
                     return TaskResult::BackupComplete(prefix);
                 }
             }
         }
 
-        // 3) Main hero scan (every loop)
-        if let Some(main_name) = scan_main_heroes(&f, templates, pos_mem, state) {
-            state.log(format!("[{}] 🏆 [HERO] Found {}", dev, main_name));
-            if let Some(prefix) = build_prefix(event_heroes, &found_low, Some(&main_name)) {
+        // 3) Main hero scan (every loop) + swap_slot (up to 3 rounds across primary/secondary banners)
+        if let Some((hero_stem, main_name)) = scan_main_heroes(&f, templates, pos_mem, state) {
+            state.log(format!("[{}] 🏆 [HERO] Found {} ({})", dev, main_name, hero_stem));
+            slot_found_names.push(main_name.clone());
+            if cfg.swap_slot
+                && slot_round < slot_max_rounds
+                && matches!(hero_stem.as_str(), "gachahero1" | "gachahero2" | "gachahero5" | "gachahero6")
+            {
+                let target_slot = if matches!(hero_stem.as_str(), "gachahero1" | "gachahero2") {
+                    "gachaslotnew2.png"
+                } else {
+                    "gachaslotnew3.png"
+                };
+                slot_round += 1;
+                state.log(format!(
+                    "[{}] [SWAP-SLOT] รอบ {}/{}: เจอ {} ({}) -> สลับไป {}",
+                    dev, slot_round, slot_max_rounds, hero_stem, main_name, target_slot
+                ));
+
+                // 1) Wait up to 10s for fixokk1 (skip if not found)
+                let dl_ok1 = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < dl_ok1 && state.running.load(Ordering::Relaxed) {
+                    if let Some(sf) = adb.capture_screen(dev) {
+                        if let Some((ox, oy, _)) = find_tmpl(&sf, templates, pos_mem, "fixokk1.png", 0.80)
+                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixokk1.bmp", 0.80))
+                        {
+                            adb.tap(dev, ox, oy);
+                            sleep_interruptible(state, 600);
+                            break;
+                        }
+                    }
+                    sleep_interruptible(state, 400);
+                }
+
+                // 2) Tap backgachanew1 -> backgachanew2
+                for bk_img in ["backgachanew1.png", "backgachanew2.png"] {
+                    let dl_bk = Instant::now() + Duration::from_secs(10);
+                    while Instant::now() < dl_bk && state.running.load(Ordering::Relaxed) {
+                        if let Some(sf) = adb.capture_screen(dev) {
+                            if let Some((bx, by, _)) = find_tmpl(&sf, templates, pos_mem, bk_img, 0.80) {
+                                adb.tap(dev, bx, by);
+                                sleep_interruptible(state, 1000);
+                                break;
+                            }
+                        }
+                        sleep_interruptible(state, 400);
+                    }
+                }
+
+                // 3) Scroll/search target_slot and tap to continue rolling
+                let mut slot_xy = search_gachaslot_image(dev, adb, templates, pos_mem, state, target_slot, false);
+                if slot_xy.is_none() {
+                    for _ in 0..5 {
+                        adb.swipe(dev, 808, 109, 824, 240, 1200);
+                        sleep_interruptible(state, 800);
+                        if let Some(sf) = adb.capture_screen(dev) {
+                            if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80) {
+                                slot_xy = Some((sx, sy));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some((sx, sy)) = slot_xy {
+                    state.log(format!("[{}] [SWAP-SLOT] กดเข้า {} ({},{})", dev, target_slot, sx, sy));
+                    adb.tap(dev, sx, sy);
+                    sleep_interruptible(state, 1500);
+                    first_seq_pos = 0;
+                    second_seq_pos = 0;
+                    stopgacha4_streak = 0;
+                    current_img_start = Instant::now();
+                    continue;
+                }
+                state.log(format!("[{}] [SWAP-SLOT] ไม่พบ {} -> จบและบันทึก backup-id", dev, target_slot));
+            }
+            if let Some(prefix) = build_prefix(event_heroes, &found_low, &slot_found_names, None) {
                 return TaskResult::BackupComplete(prefix);
             }
         }
@@ -788,7 +866,7 @@ pub fn process_swap_shop(
         // 6) Exit conditions: clear-ruby / gachaout / gachaout1
         if find_tmpl(&f, templates, pos_mem, "clear-ruby.bmp", 0.93).is_some() {
             state.log(format!("[{}] [SWAP] clear-ruby.bmp -> exit", dev));
-            return finish_no_main(event_heroes, &found_low);
+            return finish_no_main(event_heroes, &found_low, &slot_found_names);
         }
         let gachaout_hit = if cfg.all_in {
             find_tmpl(&f, templates, pos_mem, "gachaout1.png", 0.93).is_some()
@@ -798,7 +876,7 @@ pub fn process_swap_shop(
         };
         if gachaout_hit {
             state.log(format!("[{}] [SWAP] gachaout detected -> exit", dev));
-            return finish_no_main(event_heroes, &found_low);
+            return finish_no_main(event_heroes, &found_low, &slot_found_names);
         }
 
         // 7) fixunkown.png -> tap (477, 349) & fixbuggacha.png
@@ -819,8 +897,8 @@ pub fn process_swap_shop(
         let mut spent_ruby = false;
         for stop_img in ["stopgacha5.png", "stopgacha7.png", "stopgacha8.png"] {
             if find_tmpl(&f, templates, pos_mem, stop_img, 0.93).is_some() {
-                if let Some(main_name) = scan_main_heroes(&f, templates, pos_mem, state) {
-                    if let Some(prefix) = build_prefix(event_heroes, &found_low, Some(&main_name)) {
+                if let Some((_, main_name)) = scan_main_heroes(&f, templates, pos_mem, state) {
+                    if let Some(prefix) = build_prefix(event_heroes, &found_low, &slot_found_names, Some(&main_name)) {
                         return TaskResult::BackupComplete(prefix);
                     }
                 }
@@ -837,7 +915,7 @@ pub fn process_swap_shop(
                     break;
                 }
                 state.log(format!("[{}] [SWAP] {} -> exit", dev, stop_img));
-                return finish_no_main(event_heroes, &found_low);
+                return finish_no_main(event_heroes, &found_low, &slot_found_names);
             }
         }
         if spent_ruby {
@@ -850,7 +928,7 @@ pub fn process_swap_shop(
             adb.tap(dev, 480, 353);
             sleep_interruptible(state, 2000);
             if check_gachaout_quick(3000, adb, templates, pos_mem, state) {
-                return finish_no_main(event_heroes, &found_low);
+                return finish_no_main(event_heroes, &found_low, &slot_found_names);
             }
             continue;
         }
@@ -894,7 +972,7 @@ pub fn process_swap_shop(
             sleep_interruptible(state, 150);
             adb.tap(dev, x, y);
             if check_gachaout_quick(300, adb, templates, pos_mem, state) {
-                return finish_no_main(event_heroes, &found_low);
+                return finish_no_main(event_heroes, &found_low, &slot_found_names);
             }
             continue;
         }
@@ -902,7 +980,7 @@ pub fn process_swap_shop(
         // 12) gachafix.png -> stopgacha6.png (double-tap + count max_gacha)
         if find_tmpl(&f, templates, pos_mem, "gachafix.png", 0.82).is_some() {
             if stopgacha4_clicked && check_gachaout_quick(150, adb, templates, pos_mem, state) {
-                return finish_no_main(event_heroes, &found_low);
+                return finish_no_main(event_heroes, &found_low, &slot_found_names);
             }
             if let Some((x, y, _)) = find_tmpl(&f, templates, pos_mem, "stopgacha6.png", 0.82) {
                 if cfg.max_gacha > 0 && gacha_count >= cfg.max_gacha {
@@ -910,7 +988,7 @@ pub fn process_swap_shop(
                         "[{}] [SWAP] Reached max_gacha ({}/{}) -> exit",
                         dev, gacha_count, cfg.max_gacha
                     ));
-                    return finish_no_main(event_heroes, &found_low);
+                    return finish_no_main(event_heroes, &found_low, &slot_found_names);
                 }
                 state.log(format!(
                     "[{}] [SWAP] gachafix -> stopgacha6 double tap ({},{})",
@@ -922,7 +1000,7 @@ pub fn process_swap_shop(
                 gacha_count += 1;
                 stopgacha4_streak = 0;
                 if check_gachaout_quick(300, adb, templates, pos_mem, state) {
-                    return finish_no_main(event_heroes, &found_low);
+                    return finish_no_main(event_heroes, &found_low, &slot_found_names);
                 }
                 continue;
             }
@@ -975,7 +1053,7 @@ pub fn process_swap_shop(
                         sleep_interruptible(state, 1000);
                         let ev_res = run_swap_shopevent(dev, adb, templates, pos_mem, state, event_heroes);
                         if !cfg.swap_shop {
-                            if let Some(prefix) = build_prefix(event_heroes, &found_low, None) {
+                            if let Some(prefix) = build_prefix(event_heroes, &found_low, &slot_found_names, None) {
                                 return TaskResult::BackupComplete(prefix);
                             }
                             return ev_res;
@@ -1025,7 +1103,7 @@ pub fn process_swap_shop(
                     first_seq_pos = 3;
                 }
                 if check_gachaout_quick(300, adb, templates, pos_mem, state) {
-                    return finish_no_main(event_heroes, &found_low);
+                    return finish_no_main(event_heroes, &found_low, &slot_found_names);
                 }
                 continue;
             }
@@ -1039,7 +1117,7 @@ pub fn process_swap_shop(
                     adb.tap(dev, x, y);
                     first_seq_pos = idx + 1;
                     if check_gachaout_quick(300, adb, templates, pos_mem, state) {
-                        return finish_no_main(event_heroes, &found_low);
+                        return finish_no_main(event_heroes, &found_low, &slot_found_names);
                     }
                     break;
                 }
@@ -1061,7 +1139,7 @@ pub fn process_swap_shop(
                     gacha_count += 1;
                 }
                 if check_gachaout_quick(300, adb, templates, pos_mem, state) {
-                    return finish_no_main(event_heroes, &found_low);
+                    return finish_no_main(event_heroes, &found_low, &slot_found_names);
                 }
                 continue;
             }
@@ -1070,7 +1148,7 @@ pub fn process_swap_shop(
         sleep_interruptible(state, 350);
     }
 
-    finish_no_main(event_heroes, &found_low)
+    finish_no_main(event_heroes, &found_low, &slot_found_names)
 }
 
 fn run_swap_shopevent(

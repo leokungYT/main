@@ -42,6 +42,7 @@ pub struct AppConfig {
     pub shopgacha: bool,
     pub swap_shop: bool,
     pub swap_shopevent: bool,
+    pub swap_slot: bool,
     pub all_in: bool,
     pub max_gacha: u32,
     pub channels_img: bool,
@@ -104,6 +105,7 @@ impl Default for AppConfig {
             shopgacha: true,
             swap_shop: true,
             swap_shopevent: false,
+            swap_slot: false,
             all_in: false,
             max_gacha: 0,
             channels_img: true,
@@ -195,6 +197,7 @@ impl AppConfig {
         cfg.shopgacha = as_bool(&v, "shopgacha", cfg.shopgacha);
         cfg.swap_shop = as_bool(&v, "swap_shop", cfg.swap_shop);
         cfg.swap_shopevent = as_bool(&v, "swap_shopevent", cfg.swap_shopevent);
+        cfg.swap_slot = as_bool(&v, "swap_slot", cfg.swap_slot);
         cfg.all_in = as_bool(&v, "all-in", cfg.all_in);
         if let Some(x) = v.get("max-gacha").and_then(|x| x.as_u64()) {
             cfg.max_gacha = x as u32;
@@ -296,6 +299,7 @@ impl AppConfig {
         root.insert("shopgacha".into(), b(self.shopgacha));
         root.insert("swap_shop".into(), b(self.swap_shop));
         root.insert("swap_shopevent".into(), b(self.swap_shopevent));
+        root.insert("swap_slot".into(), b(self.swap_slot));
         root.insert("all-in".into(), b(self.all_in));
         root.insert("max-gacha".into(), Value::from(self.max_gacha));
         root.insert("channels_img".into(), b(self.channels_img));

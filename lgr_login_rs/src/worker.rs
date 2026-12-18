@@ -250,7 +250,7 @@ pub fn spawn_worker(
                 continue;
             }
 
-            let outcome = run_full_id_flow(&dev, &adb, &templates, &mut pos_mem, &state);
+            let outcome = run_full_id_flow(&dev, &adb, &templates, &mut pos_mem, &state, &xml_path);
             let cfg = state.cfg.lock().unwrap().clone();
 
             match outcome {
@@ -355,8 +355,9 @@ fn run_full_id_flow(
     templates: &TemplateBank,
     pos_mem: &mut PositionCache,
     state: &SharedAppState,
+    xml_path: &Path,
 ) -> LoginOutcome {
-    match run_login_until_lobby(dev, adb, templates, pos_mem, state) {
+    match run_login_until_lobby(dev, adb, templates, pos_mem, state, xml_path) {
         LoginOutcome::Success => {}
         other => return other,
     }
@@ -478,6 +479,7 @@ fn run_login_until_lobby(
     templates: &TemplateBank,
     pos_mem: &mut PositionCache,
     state: &SharedAppState,
+    xml_path: &Path,
 ) -> LoginOutcome {
     let cfg = state.cfg.lock().unwrap().clone();
     state.rotate_proxy(&format!("reroll {}", dev));
@@ -858,9 +860,9 @@ fn run_login_until_lobby(
             continue;
         }
 
-        // 8) fixid.png (Authentication failed, sim 0.90) -> กด OK (fixokk/fikcheck/fixok retry 3s)
-        //    -> ขอคิว Auth Queue (max 2 จอพร้อมกัน กัน LINE บล็อกตอน 15 จอรุมยิง) -> refresh -> check -> post-ok
-        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.90).is_some() {
+        // 8) fixid.png (Authentication failed, sim 0.80 เหมือน login.py default similarity=0.80)
+        //    -> กด OK -> ขอคิว Auth Queue -> สลับ Proxy / re-inject XML ถ้ารอบสูง -> refresh -> check
+        if find_tmpl(&frame, templates, pos_mem, "fixid.png", 0.80).is_some() {
             last_activity = Instant::now();
             idle_loops = 0;
             fixid_seen = true;
@@ -897,8 +899,17 @@ fn run_login_until_lobby(
 
             fixid_count += 1;
             state.log(format!("[{}] [AUTH-Q] fixid.png ({}/15) -> refresh -> check", dev, fixid_count));
-            if matches!(fixid_count, 3 | 6 | 9 | 12) {
+            if matches!(fixid_count, 2 | 4 | 6 | 8 | 10 | 12) {
                 state.rotate_proxy(&format!("fixid-{} {}", fixid_count, dev));
+            }
+            // ถ้ารีเฟรชแล้วยังติด fixid ถึงรอบ 5 หรือ 10 -> ยัดไฟล์ XML ซ้ำ + เปิดเกมใหม่ (กันเคสเกมล้าง pref ตอนเน็ตหลุด)
+            if matches!(fixid_count, 5 | 10) {
+                state.release_auth_slot();
+                state.log(format!("[{}] [FIXID] รอบที่ {} -> re-inject XML + relaunch app", dev, fixid_count));
+                let _ = adb.inject_xml(dev, xml_path);
+                adb.start_app(dev);
+                sleep_interruptible(state, 2500);
+                continue;
             }
             if fixid_count >= 15 {
                 state.release_auth_slot();
@@ -925,7 +936,8 @@ fn run_login_until_lobby(
             continue;
         }
 
-        // 9) Standalone refresh.png (no fixid) -> Auth Queue -> click refresh -> wait check.png (60s)
+        // 9) Standalone refresh.png (หน้าล็อกอินที่มีปุ่ม refresh มุมขวาล่าง)
+        //    นับรวมใน fixid_count ด้วย กันวนลูปไม่รู้จบถึง Iter 140+ เวลา fixid ถูกกดปิดไปก่อน
         if let Some((rx, ry, _)) = find_tmpl(&frame, templates, pos_mem, "refresh.png", 0.80) {
             if !state.try_acquire_auth_slot() {
                 sleep_interruptible(state, 1000);
@@ -933,10 +945,27 @@ fn run_login_until_lobby(
             }
             last_activity = Instant::now();
             idle_loops = 0;
-            state.log(format!("[{}] [AUTH-Q] Found refresh.png -> click ({},{}) -> wait check.png", dev, rx, ry));
+            fixid_count += 1;
+            if matches!(fixid_count, 3 | 6 | 9 | 12) {
+                state.rotate_proxy(&format!("fixid-{} {}", fixid_count, dev));
+            }
+            if matches!(fixid_count, 5 | 10) {
+                state.release_auth_slot();
+                state.log(format!("[{}] [REFRESH] วนหน้า Title ครบ {} รอบ -> re-inject XML + relaunch app", dev, fixid_count));
+                let _ = adb.inject_xml(dev, xml_path);
+                adb.start_app(dev);
+                sleep_interruptible(state, 2500);
+                continue;
+            }
+            if fixid_count >= 15 {
+                state.release_auth_slot();
+                state.rotate_proxy(&format!("fixid-15 {}", dev));
+                return LoginOutcome::Failed("refresh/auth x15".to_string());
+            }
+            state.log(format!("[{}] [AUTH-Q] Found refresh.png ({}/15) -> click ({},{}) -> wait check.png", dev, fixid_count, rx, ry));
             adb.tap(dev, rx, ry);
             sleep_interruptible(state, 500);
-            wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 60);
+            wait_and_click_check_after_refresh(dev, adb, templates, pos_mem, state, 30);
             state.release_auth_slot();
             continue;
         }
@@ -1148,6 +1177,10 @@ fn wait_and_click_check_after_refresh(
     let dl = Instant::now() + Duration::from_secs(timeout_secs);
     while Instant::now() < dl && state.running.load(Ordering::Relaxed) {
         if let Some(f) = adb.capture_screen(dev) {
+            // ถ้ามี fixid.png อยู่ด้วย ห้ามแอบกด fixokk ตรงนี้ ให้กลับไปลูปหลักเพื่อนับ fixid_count + หมุน Proxy!
+            if find_tmpl(&f, templates, pos_mem, "fixid.png", 0.80).is_some() {
+                return;
+            }
             if let Some((ox, oy, _)) = find_tmpl(&f, templates, pos_mem, "fixokk.png", 0.80)
                 .or_else(|| find_tmpl(&f, templates, pos_mem, "fixok.png", 0.80))
             {
@@ -1159,10 +1192,10 @@ fn wait_and_click_check_after_refresh(
             if let Some((cx, cy, _)) = find_tmpl(&f, templates, pos_mem, "check.png", 0.85) {
                 state.log(format!("[{}] Found check.png -> tap ({},{})", dev, cx, cy));
                 adb.tap(dev, cx, cy);
-                sleep_interruptible(state, 300);
+                sleep_interruptible(state, 400);
                 for _ in 0..4 {
                     if let Some(f2) = adb.capture_screen(dev) {
-                        if find_tmpl(&f2, templates, pos_mem, "fixid.png", 0.88).is_some() {
+                        if find_tmpl(&f2, templates, pos_mem, "fixid.png", 0.80).is_some() {
                             return;
                         }
                         if let Some((ox, oy, _)) = find_tmpl(&f2, templates, pos_mem, "fixokk.png", 0.80)

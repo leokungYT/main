@@ -239,36 +239,116 @@ impl AdbClient {
     }
 
     pub fn clear_shared_prefs(&self, dev: &str) {
+        // Match login.py clear_specific_shared_prefs: NEVER `rm -f _LINE_COCOS_PREF_KEY.xml`!
+        // Deleting the file destroys its app UID/GID and SELinux MCS inode context, causing
+        // subsequent `cp` without restorecon/chown to be unreadable by Android SharedPreferences.
+        // Instead, stop the app first and only remove stale `.bak` temp files.
+        self.force_stop(dev);
         let _ = self.shell(
             dev,
-            &format!("su -c 'rm -f {} 2>/dev/null || true'", REMOTE_PREF_PATH),
+            &format!(
+                "su -c 'killall -9 {pkg} 2>/dev/null || true; rm -f /data/data/{pkg}/shared_prefs/*.bak 2>/dev/null || true'",
+                pkg = GAME_PKG
+            ),
         );
     }
 
     pub fn inject_xml(&self, dev: &str, local_path: &Path) -> bool {
-        self.force_stop(dev);
-        let _ = self.shell(dev, &format!("su -c 'killall -9 {} 2>/dev/null || true'", GAME_PKG));
-        std::thread::sleep(std::time::Duration::from_millis(800));
+        let data = match std::fs::read(local_path) {
+            Ok(b) if !b.is_empty() => b,
+            _ => return false,
+        };
+        let want_len = data.len();
+        let b64 = b64_encode(&data);
+        let safe_dev: String = dev
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let tmp_remote = format!("/data/local/tmp/_lgr_inject_{}.xml", safe_dev);
+        let tmp_b64 = format!("{}.b64", tmp_remote);
 
-        let tmp_remote = "/data/local/tmp/_lgr_inject.xml";
-        let local_s = local_path.to_string_lossy().to_string();
-        let push_ok = Command::new(&self.adb_path)
-            .args(["-s", dev, "push", &local_s, tmp_remote])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !push_ok {
-            return false;
-        }
-        let cmd = format!(
-            "su -c 'mkdir -p /data/data/{pkg}/shared_prefs && cp -f {tmp} {dst} && chmod 666 {dst} && rm -f {tmp} && echo INJECT_OK'",
-            pkg = GAME_PKG,
-            tmp = tmp_remote,
-            dst = REMOTE_PREF_PATH
+        self.force_stop(dev);
+        let _ = self.shell(
+            dev,
+            &format!("su -c 'killall -9 {} 2>/dev/null || true'", GAME_PKG),
         );
-        let out = self.shell(dev, &cmd);
-        out.contains("INJECT_OK")
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+
+        for _attempt in 1..=3 {
+            // 1) Transfer via adb shell base64 (avoids concurrent `adb push` sync-service stalls across 15+ emulators)
+            let _ = self.shell(dev, &format!("rm -f {} {}", tmp_b64, tmp_remote));
+            let mut wrote_tmp = false;
+            let chunk_sz = 1200;
+            let mut b64_ok = true;
+            for chunk in b64.as_bytes().chunks(chunk_sz) {
+                let part = std::str::from_utf8(chunk).unwrap_or("");
+                let w = self.shell(dev, &format!("printf '%s' '{}' >> {} && echo B64_OK", part, tmp_b64));
+                if !w.contains("B64_OK") {
+                    b64_ok = false;
+                    break;
+                }
+            }
+            if b64_ok {
+                let dec = self.shell(
+                    dev,
+                    &format!(
+                        "(base64 -d {0} > {1} 2>/dev/null || toybox base64 -d {0} > {1} 2>/dev/null || busybox base64 -d {0} > {1} 2>/dev/null) && rm -f {0} && echo DEC_OK",
+                        tmp_b64, tmp_remote
+                    ),
+                );
+                if dec.contains("DEC_OK") {
+                    wrote_tmp = true;
+                }
+            }
+
+            // Fallback to adb push if shell base64 decode wasn't available
+            if !wrote_tmp {
+                let local_s = local_path.to_string_lossy().to_string();
+                wrote_tmp = Command::new(&self.adb_path)
+                    .args(["-s", dev, "push", &local_s, &tmp_remote])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            }
+            if !wrote_tmp {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                continue;
+            }
+
+            // 2) Copy into shared_prefs, wipe `.bak` (Android SharedPreferencesImpl overwrites XML if `.bak` exists!),
+            //    restore exact app UID:GID + chmod 771/660 + restorecon/chcon SELinux MCS label, and verify byte count!
+            let cmd = format!(
+                "su -c '\
+                PKG_DIR=/data/data/{pkg}; \
+                PREF_DIR=$PKG_DIR/shared_prefs; \
+                DST={dst}; \
+                OWN=$(stat -c %u:%g $PKG_DIR 2>/dev/null); \
+                if [ -z \"$OWN\" ]; then OWN=$(ls -ldn $PKG_DIR 2>/dev/null | toybox awk \"{{print \\$3\\\":\\\"\\$4}}\" 2>/dev/null); fi; \
+                if [ -z \"$OWN\" ]; then OWN=1000:1000; fi; \
+                mkdir -p \"$PREF_DIR\" && \
+                rm -f \"$DST.bak\" \"$PREF_DIR\"/*.bak && \
+                cp -f {tmp} \"$DST\" && \
+                chown $OWN \"$PREF_DIR\" \"$DST\" && \
+                chmod 771 \"$PREF_DIR\" && \
+                chmod 660 \"$DST\" && \
+                (restorecon -RF \"$PREF_DIR\" 2>/dev/null || chcon --reference=\"$PKG_DIR\" \"$PREF_DIR\" \"$DST\" 2>/dev/null || true) && \
+                rm -f {tmp} {tmp_b64} && \
+                SZ=$(stat -c %s \"$DST\" 2>/dev/null || wc -c < \"$DST\" 2>/dev/null) && \
+                echo \"INJECT_SIZE=$SZ\"'",
+                pkg = GAME_PKG,
+                dst = REMOTE_PREF_PATH,
+                tmp = tmp_remote,
+                tmp_b64 = tmp_b64
+            );
+            let out = self.shell(dev, &cmd);
+            let expected_tag = format!("INJECT_SIZE={}", want_len);
+            if out.lines().any(|l| l.trim() == expected_tag) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+        false
     }
 
     pub fn pull_xml(&self, dev: &str, dest_local: &PathBuf) -> bool {
@@ -406,4 +486,28 @@ impl AdbClient {
         let _ = self.shell(dev, "settings delete global http_proxy");
         let _ = self.shell(dev, "settings delete global https_proxy");
     }
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(LUT[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(LUT[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(LUT[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(LUT[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
