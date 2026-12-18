@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.84"
+BOT_VERSION = "5.9.85"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1717,6 +1717,8 @@ def _ip_meter_mark(ip):
 
 def _ip_meter_gate():
     """เรียกก่อน login ทุกครั้ง (เฉพาะเมื่อเปิด ip_meter_enabled/ip_meter_force): ถ้าชน cap -> ยิง trigger ให้ swap_bot สลับ IP แล้วรอสั้นๆ"""
+    if _webshare_mode():
+        return
     cfg = globals().get("config", {})
     if not (int(cfg.get("ip_meter_enabled", 0) or 0) or int(cfg.get("ip_meter_force", 0) or 0)):
         return
@@ -1966,7 +1968,7 @@ def _airplane_bounce(adb_cmd, device_id, hold=4.0):
 _LAST_LOGIN_T = [0.0]
 def _login_pace():
     """เว้นช่วงระหว่าง login ของบอตเดียวกัน (ปรับได้ด้วย login_min_gap_sec; 0 = ไม่หน่วง)"""
-    if not _no_proxy_mode():
+    if _webshare_mode() or not _no_proxy_mode():
         return
     try:
         gap = float(globals().get("config", {}).get("login_min_gap_sec", 0) or 0)
@@ -4338,7 +4340,7 @@ _AUTH_DIR = os.path.join(tempfile.gettempdir(), "ranger-locks")
 
 def _auth_cfg():
     """(เปิดใช้ไหม, จำนวนสล็อต, วินาทีที่ถือคิวได้ก่อนโดนยึด, backoff min/max)"""
-    enabled = bool(config.get("auth_queue", 0))
+    enabled = False if _webshare_mode() else bool(config.get("auth_queue", 0))
     slots = max(1, min(3, int(config.get("auth_slots", 1) or 1)))
     hold = float(config.get("auth_max_hold", 45))
     backoff_min = max(0.0, float(config.get("auth_backoff_min", 30)))

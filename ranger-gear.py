@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.17"
+BOT_VERSION = "3.2.18"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -2420,6 +2420,8 @@ def _ip_meter_mark(ip):
 
 def _ip_meter_gate():
     """เรียกก่อน login ทุกครั้ง: ถ้าชน cap -> ยิง trigger ให้ swap_bot สลับ IP แล้วรอหลุด"""
+    if _webshare_mode():
+        return
     if not _no_proxy_mode() and not int(globals().get("config", {}).get("ip_meter_force", 0) or 0):
         return
     ip = _current_public_ip()
@@ -2438,7 +2440,7 @@ def _ip_meter_gate():
 _LAST_LOGIN_T = [0.0]
 def _login_pace():
     """เว้นช่วงระหว่าง login ของบอตเดียวกัน - IP เดียวยิงถี่ = เซิร์ฟมองเป็น bot แน่นอน"""
-    if not _no_proxy_mode():
+    if _webshare_mode() or not _no_proxy_mode():
         return
     try:
         gap = float(globals().get("config", {}).get("login_min_gap_sec", 45) or 0)
