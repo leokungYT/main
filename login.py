@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.80"
+BOT_VERSION = "5.9.81"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -2890,6 +2890,7 @@ if GUI_AVAILABLE:
             self.add_switch(scroll_frame, "แลกแต้มเขียว Leonard", "shopgacha")
             self.add_switch(scroll_frame, "สุ่มตัว (Swap Shop)", "swap_shop")
             self.add_switch(scroll_frame, "สุ่มตัว Event", "swap_shopevent")
+            self.add_switch(scroll_frame, "สลับตู้หลัก/รอง (swap_slot)", "swap_slot")
             self.add_switch(scroll_frame, "🧩 Auto-Cap (จัดทีมหลัง login)", "auto_cap")
             _ac_frame = ctk.CTkFrame(scroll_frame, fg_color="transparent")
             _ac_frame.pack(fill="x", padx=40, pady=(0, 4))
@@ -9950,9 +9951,14 @@ class RangerGearBot(threading.Thread):
                   f"({', '.join(n for _, n in hero_low_entries)}) | "
                   f"เจอแล้ว: {'สุ่มต่อ' if hero_low_continue else 'จบเลย'}")
 
+        swap_slot_enabled = bool(int(config.get("swap_slot", 0) or 0))
+        slot_round = 1
+        slot_max_rounds = 3
+        slot_found_names = []
+
         def build_prefix(main_name=None):
-            """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ (ตามลำดับ) + ตัวหลัก เช่น AllMightx2+kikoru+Kafka+"""
-            parts = list(event_prefix_parts) + list(found_low_names)
+            """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ + ตัวหลักจากทุกรอบ เช่น DekuU+bakugo+"""
+            parts = list(event_prefix_parts) + list(found_low_names) + list(slot_found_names)
             if main_name:
                 parts.append(main_name)
             return "".join(parts) if parts else None
@@ -9960,15 +9966,14 @@ class RangerGearBot(threading.Thread):
         def keep_low_if_any(reason):
             """เงื่อนไขออกแบบไม่เจอตัวหลัก
 
-            ถ้าระหว่างทางเจอ hero-event หรือตัวรองไว้ ก็ยังเก็บไฟล์เข้า backup-id พร้อมชื่อที่รวมไว้
-            แทนที่จะทิ้งไป not-found คืน "backup_complete" ถ้าเก็บแล้ว
-            คืน None ถ้าไม่มีทั้ง hero-event และตัวรอง (ให้ผู้เรียกทำ flow เดิมต่อ)
+            ถ้าระหว่างทางเจอ hero-event หรือตัวรอง หรือตัวหลักจากรอบ swap_slot ก่อนหน้า
+            ให้เก็บไฟล์เข้า backup-id พร้อมชื่อที่รวมไว้แทนที่จะทิ้งไป random-Fail
             """
-            if not found_low_names and not event_prefix_parts:
+            if not found_low_names and not event_prefix_parts and not slot_found_names:
                 return None
             low_prefix = build_prefix()
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] "
-                  f"{reason} - ไม่เจอตัวหลัก แต่ได้ตัว Event/ตัวรอง {low_prefix} เก็บเข้า backup-id")
+                  f"{reason} - ได้ตัวสะสม {low_prefix} เก็บเข้า backup-id")
             device.backup_game_data(low_prefix)
             ui_stats.update_hero(low_prefix)
             device._swap_shop_backed_up = True
@@ -10152,25 +10157,106 @@ class RangerGearBot(threading.Thread):
                 return False
         
         def check_hero_images(adb_img):
-            # ค้นหาจาก img/ranger-gacha/ ก่อน (ข้ามตัวที่ปิด enabled=0 ใน HERO_MAPPING)
-            gacha_hero_images = ['gachahero1.png', 'gachahero2.png', 'gachahero3.png', 'gachahero4.png']
-            for hero_img in gacha_hero_images:
-                if not _is_hero_enabled(hero_img):
+            # ค้นหาจาก img/ranger-gacha/ ก่อน (gachahero1..6 รองรับ .png/.jpg/.bmp)
+            for idx in range(1, 7):
+                key = f"gachahero{idx}"
+                if not _is_hero_enabled(key):
                     continue
-                hero_pos = ImgSearchADB(adb_img, f'img/ranger-gacha/{hero_img}')
-                if hero_pos:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {hero_img} (ranger-gacha)")
-                    return hero_img
-            # Fallback: ค้นหาจาก img/ranger/ (heroo1-4.png)
-            hero_images = ['heroo1.png', 'heroo2.png', 'heroo3.png', 'heroo4.png']
-            for hero_img in hero_images:
-                if not _is_hero_enabled(hero_img):
+                for ext in (".png", ".jpg", ".bmp"):
+                    fname = f"{key}{ext}"
+                    fpath = f"img/ranger-gacha/{fname}"
+                    if not os.path.exists(fpath):
+                        continue
+                    hero_pos = ImgSearchADB(adb_img, fpath)
+                    if hero_pos:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha)")
+                        return fname
+            # Fallback: ค้นหาจาก img/ranger/ (heroo1-6.png)
+            for idx in range(1, 7):
+                fname = f"heroo{idx}.png"
+                if not _is_hero_enabled(fname):
                     continue
-                hero_pos = ImgSearchADB(adb_img, f'img/ranger/{hero_img}')
+                fpath = f"img/ranger/{fname}"
+                if not os.path.exists(fpath):
+                    continue
+                hero_pos = ImgSearchADB(adb_img, fpath)
                 if hero_pos:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {hero_img} (ranger)")
-                    return hero_img
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger)")
+                    return fname
             return None
+
+        def handle_slot_hero_found(found_hero):
+            nonlocal slot_round, stopgacha4_streak, gacha3_start_time, last_click_position
+            hero_key = os.path.splitext(found_hero)[0].replace("heroo", "gachahero")
+            display_name = _hero_display_name(found_hero)
+            slot_found_names.append(display_name)
+            ui_stats.update_hero(display_name)
+
+            if swap_slot_enabled and slot_round < slot_max_rounds and hero_key in ("gachahero1", "gachahero2", "gachahero5", "gachahero6"):
+                target_slot = "img/gachaslotnew2.png" if hero_key in ("gachahero1", "gachahero2") else "img/gachaslotnew3.png"
+                slot_round += 1
+                print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] รอบ {slot_round}/{slot_max_rounds}: เจอ {hero_key} ({display_name}) -> จดชื่อไว้แล้วสลับไป {os.path.basename(target_slot)}")
+
+                # 1) หา fixokk1 ภายใน 10 วินาที (ไม่เจอข้ามไป)
+                t_ok = time.time()
+                while time.time() - t_ok < 10:
+                    device.capture_screen()
+                    _ok_hit = None
+                    for p in ("img/fixokk1.png", "img/fixokk1.bmp"):
+                        if os.path.exists(p):
+                            _ok_hit = ImgSearchADB(device._screen_color, p, threshold=0.8)
+                            if _ok_hit:
+                                break
+                    if _ok_hit:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด fixokk1 ที่ {_ok_hit[0]}")
+                        device.tap(_ok_hit[0][0], _ok_hit[0][1])
+                        sleep(0.6)
+                        break
+                    sleep(0.4)
+
+                # 2) กด backgachanew1 -> backgachanew2
+                for bk_img in ("img/backgachanew1.png", "img/backgachanew2.png"):
+                    t_bk = time.time()
+                    while time.time() - t_bk < 10:
+                        device.capture_screen()
+                        bk_pos = ImgSearchADB(device._screen_color, bk_img, threshold=0.8)
+                        if bk_pos:
+                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {os.path.basename(bk_img)} ที่ {bk_pos[0]}")
+                            device.tap(bk_pos[0][0], bk_pos[0][1])
+                            sleep(1.0)
+                            break
+                        sleep(0.4)
+
+                # 3) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 แล้วกดเข้าสุ่มต่อ
+                slot_pos = search_gachaslot_image(device, target_slot, until_found=False)
+                if not slot_pos:
+                    # เผื่อตู้เป้าหมายอยู่ด้านบน -> เลื่อนขึ้นแล้วหาซ้ำ
+                    for _ in range(5):
+                        device.adb_shell("input swipe 808 109 824 240 5000")
+                        sleep(0.8)
+                        device.capture_screen()
+                        p2 = ImgSearchADB(device._screen_color, target_slot, threshold=0.8)
+                        if p2:
+                            slot_pos = p2[0]
+                            break
+                if slot_pos:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กดเข้า {os.path.basename(target_slot)} ที่ {slot_pos}")
+                    device.tap(slot_pos[0], slot_pos[1])
+                    sleep(1.5)
+                    stopgacha4_streak = 0
+                    gacha3_start_time = None
+                    last_click_position = None
+                    return "continue"
+
+                print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ {os.path.basename(target_slot)} -> จบและบันทึก backup-id")
+
+            prefix = build_prefix()
+            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] จบงาน ({slot_round}/{slot_max_rounds}) บันทึกเข้า backup-id: {prefix}")
+            if device.backup_game_data(prefix):
+                device._swap_shop_backed_up = True
+            device.clear_and_restart()
+            sleep(2)
+            return "backup_complete"
 
         def get_image_hash(adb_img):
             return hashlib.md5(adb_img.tobytes()).hexdigest()
@@ -10359,14 +10445,10 @@ class RangerGearBot(threading.Thread):
                         sleep(2)
                         return "random-Fail"
                     else:
-                        hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
-                        display_name = _hero_display_name(found_hero)
-                        ui_stats.update_hero(display_name)
-                        if device.backup_game_data(build_prefix(display_name)):
-                            device._swap_shop_backed_up = True
-                        device.clear_and_restart()
-                        sleep(2)
-                        return "backup_complete"
+                        slot_res = handle_slot_hero_found(found_hero)
+                        if slot_res == "continue":
+                            continue
+                        return slot_res
                 gacha3_pos = find_cond('img/gacha3.png')
                 if gacha3_pos:
                     stopgacha4_streak = 0
@@ -10403,18 +10485,10 @@ class RangerGearBot(threading.Thread):
                     last_gacha1_check = current_time
                 found_hero = check_hero_images(adb_img)
                 if found_hero:
-                    hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
-                    display_name = _hero_display_name(found_hero)
-                    # เจอตัวหลักแล้วจบเลย ไม่หาตัวรองต่อ แต่ชื่อไฟล์เอาตัวรองที่เจอมาก่อนหน้ามาต่อหัว
-                    if device.backup_game_data(build_prefix(display_name)):
-                        device._swap_shop_backed_up = True
-                        ui_stats.update_hero(display_name)
-                        device.clear_and_restart()
-                        sleep(2)
-                        return "backup_complete"
-                    else:
-                        sleep(1)
+                    slot_res = handle_slot_hero_found(found_hero)
+                    if slot_res == "continue":
                         continue
+                    return slot_res
                 stopgachaok_pos = find_cond('img/stopgachaok.png')
                 if stopgachaok_pos:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ stopgachaok - กด (480,353)")
@@ -10506,14 +10580,11 @@ class RangerGearBot(threading.Thread):
                             sleep(2)
                             return "random-Fail"
                         else:
-                            hero_key = found_hero.replace(".png", "").replace("heroo", "gachahero")
-                            display_name = _hero_display_name(found_hero)
-                            ui_stats.update_hero(display_name)
-                            if device.backup_game_data(build_prefix(display_name)):
-                                device._swap_shop_backed_up = True
-                            device.clear_and_restart()
-                            sleep(2)
-                            return "backup_complete"
+                            slot_res = handle_slot_hero_found(found_hero)
+                            if slot_res == "continue":
+                                all_in_spent_ruby = True
+                                break
+                            return slot_res
                 if all_in_spent_ruby:
                     continue
                 if not found_initial_swap_shop:
