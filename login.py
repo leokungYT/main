@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.82"
+BOT_VERSION = "5.9.83"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -17808,6 +17808,28 @@ if __name__ == "__main__":
         if not _ws_pool:
             print("[WEBSHARE] ❌ ไม่พบ proxy ใน proxy.txt (หรือไฟล์ว่าง) - รันต่อโดยไม่ตั้ง proxy")
         else:
+            if os.name == "nt":
+                _base_dir = os.path.dirname(os.path.abspath(__file__))
+                _env_clean = os.environ.copy()
+                if adb_path:
+                    _env_clean["ADB_OVERRIDE"] = adb_path
+                for _bat_name in ("DISABLE-ALL-VPN.bat", "clear-proxy.bat"):
+                    _bat_fp = os.path.join(_base_dir, _bat_name)
+                    if os.path.isfile(_bat_fp):
+                        print(f"[WEBSHARE] รัน {_bat_name} อัตโนมัติก่อนตั้งค่า Proxy...")
+                        try:
+                            subprocess.run(
+                                ["cmd", "/c", _bat_fp, "--nopause"],
+                                cwd=_base_dir,
+                                env=_env_clean,
+                                timeout=90,
+                                check=False,
+                            )
+                        except Exception as _be:
+                            print(f"[WEBSHARE] WARN: รัน {_bat_name} ไม่สำเร็จ: {_be}")
+                config["no_proxy_mode"] = 1
+                config["wg_enabled"] = 0
+                config["use_host_vpn"] = 0
             print(f"[WEBSHARE] โหลด proxy.txt สำเร็จ: {len(_ws_pool)} รายการ")
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit

@@ -161,6 +161,17 @@ impl LgrLoginApp {
 
         std::thread::spawn(move || {
             if use_ws {
+                use std::os::windows::process::CommandExt;
+                for bat in ["DISABLE-ALL-VPN.bat", "clear-proxy.bat"] {
+                    if std::path::Path::new(bat).is_file() {
+                        state.log(format!("[WEBSHARE] Running {} --nopause ...", bat));
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", bat, "--nopause"])
+                            .env("ADB_OVERRIDE", &adb.adb_path)
+                            .creation_flags(0x08000000)
+                            .status();
+                    }
+                }
                 let st_log = Arc::clone(&state);
                 match ProxyBridgeHandle::start(
                     &devs,
