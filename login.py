@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.91"
+BOT_VERSION = "5.9.92"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -832,6 +832,16 @@ class _WebshareProxyBridge:
             pass
         return lbl
 
+    def get_proxy_stats(self):
+        import time as _t
+        total = len(self.pool)
+        used = len(self.bridges)
+        now = _t.time()
+        with self.bad_lock:
+            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
+        spare = max(0, total - used - bad)
+        return {"total": total, "used": used, "bad": bad, "spare": spare}
+
     def stop(self):
         self._stop_evt.set()
         self._release_in_use()
@@ -1413,6 +1423,16 @@ class _WebshareProxyManager:
                 pass
             _t.sleep(0.5)
 
+    def get_proxy_stats(self):
+        import time as _t
+        total = len(self.pool)
+        used = len(self.bridges)
+        now = _t.time()
+        with self.bad_lock:
+            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
+        spare = max(0, total - used - bad)
+        return {"total": total, "used": used, "bad": bad, "spare": spare}
+
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
         if _ACTIVE_WEBSHARE_MANAGER is self:
@@ -1527,9 +1547,48 @@ class _RustWebshareProxyManager:
             raise RuntimeError("ws_proxy_bridge.exe did not become ready within 25s")
 
         self._control_port = int(ready_data.pop("__control_port__", 0) or 0)
+        self._devices_count = len([k for k in ready_data.keys() if not str(k).startswith("__")])
+        self._total_pool = 0
+        try:
+            _raw_pool = load_proxy_pool(proxy_file)
+            _n_pool = len(_raw_pool)
+            if "/" in shard_spec:
+                _ks, _ts = shard_spec.split("/", 1)
+                _k, _t = int(_ks), int(_ts)
+                if 1 <= _k <= _t and _n_pool >= _t:
+                    _n_pool = sum(1 for _i in range(_n_pool) if (_i % _t) == (_k - 1))
+            self._total_pool = _n_pool
+        except Exception:
+            pass
+        self._stats_cache = {"total": self._total_pool, "used": self._devices_count, "bad": 0, "spare": max(0, self._total_pool - self._devices_count)}
+        self._stats_cache_ts = 0.0
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ready_data)
         global _ACTIVE_WEBSHARE_MANAGER
         _ACTIVE_WEBSHARE_MANAGER = self
+
+    def get_proxy_stats(self):
+        import time as _t
+        now = _t.time()
+        if (now - getattr(self, "_stats_cache_ts", 0.0)) < 1.8:
+            return dict(self._stats_cache)
+        total = int(getattr(self, "_total_pool", 0) or 0)
+        used = int(getattr(self, "_devices_count", 0) or 0)
+        bad = 0
+        if self._control_port:
+            try:
+                import urllib.request as _ur
+                with _ur.urlopen(f"http://127.0.0.1:{self._control_port}/status", timeout=0.4) as _r:
+                    data = _json.loads(_r.read().decode("utf-8", "replace"))
+                if isinstance(data, dict):
+                    used = sum(1 for k in data.keys() if not str(k).startswith("__"))
+                    bad = int(data.get("__bad_proxies__", 0) or 0)
+            except Exception:
+                pass
+        spare = max(0, total - used - bad)
+        res = {"total": total, "used": used, "bad": bad, "spare": spare}
+        self._stats_cache = res
+        self._stats_cache_ts = now
+        return dict(res)
 
     def rotate_for(self, reason="", **_kwargs):
         if not self._control_port:
@@ -1542,6 +1601,16 @@ class _RustWebshareProxyManager:
                 _r.read(64)
         except Exception:
             pass
+
+    def get_proxy_stats(self):
+        import time as _t
+        total = len(self.pool)
+        used = len(self.bridges)
+        now = _t.time()
+        with self.bad_lock:
+            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
+        spare = max(0, total - used - bad)
+        return {"total": total, "used": used, "bad": bad, "spare": spare}
 
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
@@ -3906,6 +3975,14 @@ if GUI_AVAILABLE:
             dev_header = ctk.CTkFrame(left_frame, fg_color="#383838", corner_radius=0, height=28)
             dev_header.pack(fill="x")
             ctk.CTkLabel(dev_header, text="   DEVICES", font=ctk.CTkFont(size=11, weight="bold"), text_color="#cccccc", anchor="w").pack(side="left")
+            self.lbl_proxy_stats = ctk.CTkLabel(
+                dev_header,
+                text="",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color="#4fc3f7",
+                anchor="e",
+            )
+            self.lbl_proxy_stats.pack(side="right", padx=10)
             
             self.dev_scroll = ctk.CTkScrollableFrame(left_frame, fg_color="transparent")
             self.dev_scroll.pack(fill="both", expand=True, padx=3, pady=3)
@@ -4231,6 +4308,24 @@ if GUI_AVAILABLE:
                     # Update Filter
                     self.filter_heroes()
                     
+                    # Update Proxy / Net Mode counter on DEVICES header
+                    if hasattr(self, "lbl_proxy_stats"):
+                        if _webshare_mode():
+                            mgr = _ACTIVE_WEBSHARE_MANAGER
+                            if mgr is not None and hasattr(mgr, "get_proxy_stats"):
+                                st = mgr.get_proxy_stats()
+                                bad_txt = f" | พัก {st['bad']}" if st.get("bad", 0) > 0 else ""
+                                self.lbl_proxy_stats.configure(
+                                    text=f"🌐 Proxy: ใช้ {st['used']} | สำรอง {st['spare']}/{st['total']}{bad_txt}",
+                                    text_color="#4fc3f7" if st["spare"] > 0 else "#ffb74d",
+                                )
+                            else:
+                                self.lbl_proxy_stats.configure(text="🌐 Proxy: กำลังเตรียม...", text_color="#aaaaaa")
+                        elif os.environ.get("LGR_NET_MODE", "").strip() == "3":
+                            self.lbl_proxy_stats.configure(text="🌐 WireGuard Mode", text_color="#81c784")
+                        else:
+                            self.lbl_proxy_stats.configure(text="🌐 ExpressVPN Mode", text_color="#81c784")
+
                     # Update Avg Time
                     if ui_stats.login_time_count > 0:
                         avg_sec = ui_stats.total_login_time / ui_stats.login_time_count
