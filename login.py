@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.90"
+BOT_VERSION = "5.9.91"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1365,7 +1365,7 @@ class _WebshareProxyManager:
         self._watch_thread = _thr.Thread(target=self._watch_triggers, daemon=True, name="WSRotateWatch")
         self._watch_thread.start()
 
-    def rotate_for(self, reason="", cooldown_sec=12.0, mark_bad_ttl=60.0, drop_active=False):
+    def rotate_for(self, reason="", cooldown_sec=5.0, mark_bad_ttl=60.0, drop_active=False):
         """สลับ Proxy ทันทีในหน่วยความจำ (0ms)
         - cooldown 12 วิ + ไม่ตัด socket กลางทางตอน fixnet/fixnetv3 (กันตัดสายที่กำลังโหลดจนเด้ง fixnet ซ้ำ)
         - จะตัด socket เก่า (drop_active=True) เฉพาะตอนรีสตาร์ทแอป (alert2-clear / reroll / force-stop / fixid-15)"""
@@ -8155,10 +8155,14 @@ class RangerGearBot(threading.Thread):
             return True
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
-        """ซับแรงกระเพื่อมของป๊อปอัพเน็ต:
-        - ถ้าเข้า Lobby/กำลังสุ่มอยู่ (_wg_past_login=True): กด RETRY ก่อน จะสลับ IP เฉพาะเมื่อเด้งซ้ำ >= 3 ครั้งติดใน 35s
-          (กันการสลับ IP กลางคันซึ่งทำให้เซิร์ฟเวอร์เกมตัด session ซ้ำ)
-        - ช่วงก่อนเข้า Lobby: กด RETRY ครั้งแรก ถ้าซ้ำครั้งที่ 2 ใน 35s ค่อยสลับ Proxy ของจอนี้"""
+        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
+        - โหมด Webshare: สลับ Proxy ของจอนั้นทันที (drop_active=False, ไม่ออกเกม) แล้วกด OK/RETRY เล่นต่อได้เลย
+        - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)"""
+        if _webshare_mode():
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+            return
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
@@ -8170,8 +8174,6 @@ class RangerGearBot(threading.Thread):
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            if _webshare_mode():
-                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
 
     def open_app(self):
         self.last_activity_time = time.time()

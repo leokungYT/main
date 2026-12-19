@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.19"
+BOT_VERSION = "3.2.20"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -2127,7 +2127,7 @@ class _WebshareProxyManager:
         self._watch_thread = _thr.Thread(target=self._watch_triggers, daemon=True, name="WSRotateWatch")
         self._watch_thread.start()
 
-    def rotate_for(self, reason="", cooldown_sec=12.0, mark_bad_ttl=60.0, drop_active=False):
+    def rotate_for(self, reason="", cooldown_sec=5.0, mark_bad_ttl=60.0, drop_active=False):
         reason_s = str(reason or "")
         low = reason_s.lower()
         is_hard = any(k in low for k in ("alert2-clear", "reroll", "force-stop", "fixid-15", "login-failed"))
@@ -4599,6 +4599,11 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
+        if _webshare_mode():
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+            return
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
@@ -4610,8 +4615,6 @@ class RangerGearBot(threading.Thread):
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            if _webshare_mode():
-                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
 
     def open_app(self):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
