@@ -758,10 +758,13 @@ pub fn process_swap_shop(
             return TaskResult::Kaiby("kaibyswap_shop.png".to_string());
         }
 
-        // 1.5) Floating fixnetswapshop1 -> tap fixnetswapshop2 and continue normally
-        if find_tmpl(&f, templates, pos_mem, "fixnetswapshop1.png", 0.80).is_some() {
+        // 1.5) Floating fixnetswapshop1 -> tap fixnetswapshop2 (fallback 0.68 / cancel.png) and continue normally
+        if find_tmpl(&f, templates, pos_mem, "fixnetswapshop1.png", 0.75).is_some() {
             let mut tapped = false;
-            if let Some((x2, y2, _)) = find_tmpl(&f, templates, pos_mem, "fixnetswapshop2.png", 0.80) {
+            if let Some((x2, y2, _)) = find_tmpl(&f, templates, pos_mem, "fixnetswapshop2.png", 0.75)
+                .or_else(|| find_tmpl(&f, templates, pos_mem, "fixnetswapshop2.png", 0.68))
+                .or_else(|| find_tmpl(&f, templates, pos_mem, "cancel.png", 0.75))
+            {
                 state.log(format!("[{}] 🌐 พบ fixnetswapshop1 -> กด fixnetswapshop2 ({},{})", dev, x2, y2));
                 adb.tap(dev, x2, y2);
                 tapped = true;
@@ -769,7 +772,10 @@ pub fn process_swap_shop(
                 let dl_ns = Instant::now() + Duration::from_secs(3);
                 while Instant::now() < dl_ns && state.running.load(Ordering::Relaxed) {
                     if let Some(sf) = adb.capture_screen(dev) {
-                        if let Some((x2, y2, _)) = find_tmpl(&sf, templates, pos_mem, "fixnetswapshop2.png", 0.80) {
+                        if let Some((x2, y2, _)) = find_tmpl(&sf, templates, pos_mem, "fixnetswapshop2.png", 0.75)
+                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixnetswapshop2.png", 0.68))
+                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "cancel.png", 0.75))
+                        {
                             state.log(format!("[{}] 🌐 พบ fixnetswapshop1 -> กด fixnetswapshop2 ({},{})", dev, x2, y2));
                             adb.tap(dev, x2, y2);
                             tapped = true;
@@ -780,7 +786,7 @@ pub fn process_swap_shop(
                 }
             }
             if tapped {
-                sleep_interruptible(state, 800);
+                sleep_interruptible(state, 900);
                 continue;
             }
         }
