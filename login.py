@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.88"
+BOT_VERSION = "5.9.89"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10620,6 +10620,7 @@ class RangerGearBot(threading.Thread):
                     sleep(1)
                     continue
                 _no_img = 0
+                current_time = time.time()
                 loop_beat += 1
                 if not stopgacha4_prev:
                     stopgacha4_streak = 0             # รอบก่อนเป็นจออื่น -> ไม่ใช่ซ้ำติดกัน นับใหม่
