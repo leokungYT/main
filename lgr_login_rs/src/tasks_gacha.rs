@@ -810,7 +810,8 @@ pub fn process_swap_shop(
                     sleep_interruptible(state, 400);
                 }
 
-                // 2) Scroll/search target_slot: check current -> 7 swipes up -> 7 swipes down
+                // 2) Scroll/search target_slot inside right-hand banner box (x=790, y=180..420):
+                //    check current -> 7 swipes finger-UP (420->180 to reveal lower banners) -> 7 swipes finger-DOWN (180->420 back to top)
                 let mut slot_xy = adb.capture_screen(dev).and_then(|sf| {
                     find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
                         .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))
@@ -819,8 +820,8 @@ pub fn process_swap_shop(
                 if slot_xy.is_none() {
                     for _up_i in 1..=7 {
                         state.log(format!("[{}] [SWAP-SLOT] หา {} - เลื่อนขึ้นรอบ {}/7", dev, target_slot, _up_i));
-                        adb.swipe(dev, 830, 230, 830, 430, 800);
-                        sleep_interruptible(state, 700);
+                        adb.swipe(dev, 790, 420, 790, 180, 650);
+                        sleep_interruptible(state, 800);
                         if let Some(sf) = adb.capture_screen(dev) {
                             if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
                                 .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))
@@ -834,8 +835,8 @@ pub fn process_swap_shop(
                 if slot_xy.is_none() {
                     for _dn_i in 1..=7 {
                         state.log(format!("[{}] [SWAP-SLOT] หา {} - เลื่อนลงรอบ {}/7", dev, target_slot, _dn_i));
-                        adb.swipe(dev, 830, 430, 830, 230, 800);
-                        sleep_interruptible(state, 700);
+                        adb.swipe(dev, 790, 180, 790, 420, 650);
+                        sleep_interruptible(state, 800);
                         if let Some(sf) = adb.capture_screen(dev) {
                             if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
                                 .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))

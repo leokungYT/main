@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.102"
+BOT_VERSION = "5.9.103"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -6776,6 +6776,60 @@ def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NO
             print(f"[ImgSearchADB] ERROR {find_img_path}: {type(e).__name__}: {e}")
         return []
 
+
+_MULTISCALE_IMG_CACHE = {}
+_MULTISCALE_FACTORS = (0.61, 0.58, 0.64, 0.54, 0.68, 0.75, 0.85, 0.50, 1.15, 1.25, 1.33, 1.50, 1.64)
+
+
+def ImgSearchMultiScale(adb_img, find_img_path, threshold=0.80):
+    """ค้นหา template บนเฟรม 960x540 โดยลอง 1.0x ก่อน แล้วไล่หลายสเกลอัตโนมัติ
+    (แก้ปัญหารูปที่ครอปจากหน้าต่างอีมู 1280x720 / 1600x900 / 1920x1080 ไม่ตรงสเกล 960x540)
+    คืน (points, best_score, best_scale)"""
+    if adb_img is None:
+        return [], 0.0, 1.0
+    pts = ImgSearchADB(adb_img, find_img_path, threshold=threshold)
+    base_tmpl = _IMG_SEARCH_CACHE.get(find_img_path)
+    best_score = 0.0
+    best_scale = 1.0
+    best_pt = None
+    sh, sw = adb_img.shape[:2]
+    if base_tmpl is not None:
+        th, tw = base_tmpl.shape[:2]
+        if th <= sh and tw <= sw:
+            try:
+                _, mx, _, loc = cv2.minMaxLoc(cv2.matchTemplate(adb_img, base_tmpl, cv2.TM_CCOEFF_NORMED))
+                best_score = float(mx)
+                best_pt = (int(loc[0]) + tw // 2, int(loc[1]) + th // 2)
+            except Exception:
+                pass
+    if pts:
+        return pts, max(best_score, threshold), 1.0
+    if base_tmpl is None:
+        return [], 0.0, 1.0
+    bh, bw = base_tmpl.shape[:2]
+    for sc in _MULTISCALE_FACTORS:
+        nw = max(8, int(round(bw * sc)))
+        nh = max(8, int(round(bh * sc)))
+        if nh > sh or nw > sw:
+            continue
+        ck = (find_img_path, nw, nh)
+        rt = _MULTISCALE_IMG_CACHE.get(ck)
+        if rt is None:
+            rt = cv2.resize(base_tmpl, (nw, nh), interpolation=cv2.INTER_AREA if sc < 1.0 else cv2.INTER_CUBIC)
+            _MULTISCALE_IMG_CACHE[ck] = rt
+        try:
+            _, mx, _, loc = cv2.minMaxLoc(cv2.matchTemplate(adb_img, rt, cv2.TM_CCOEFF_NORMED))
+            val = float(mx)
+            if val > best_score:
+                best_score = val
+                best_scale = sc
+                best_pt = (int(loc[0]) + nw // 2, int(loc[1]) + nh // 2)
+        except Exception:
+            pass
+    if best_pt is not None and best_score >= threshold:
+        return [best_pt], best_score, best_scale
+    return [], best_score, best_scale
+
 class NetworkMonitor:
     def __init__(self):
         self.last_check = time.time()
@@ -7014,7 +7068,8 @@ def find_hero_low_images(bot, adb_img, already_found):
                   f"(.bmp/.png ก็ได้ วางที่ img/ranger-gacha/ หรือ img/)")
             continue
         try:
-            if ImgSearchADB(adb_img, path):
+            _pts_low, _, _ = ImgSearchMultiScale(adb_img, path, threshold=0.86)
+            if _pts_low:
                 print(f"[{bot.device_id}] 🔸 พบตัวรอง {os.path.basename(path)} -> {display} (จดไว้ ทำงานต่อ)")
                 found.append(display)
         except Exception:
@@ -7069,36 +7124,26 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
                 bot.tap(_g_pos[0][0], _g_pos[0][1])
                 sleep(2)
                 continue
-        gachaslot_pos = ImgSearchADB(adb_img, img_path)
+        gachaslot_pos, score, _sc = ImgSearchMultiScale(adb_img, img_path, threshold=0.80)
         if gachaslot_pos:
-            print(f"[{bot.device_id}] พบ {img_name} ที่ {gachaslot_pos[0]}")
-            return gachaslot_pos[0]
-        # ภาพสี 0.95 ไม่ติด ลดเป็น 0.8 (ภาพสีล้วน ไม่ใช้ขาวดำ)
-        gachaslot_pos = ImgSearchADB(adb_img, img_path, threshold=0.8)
-        if gachaslot_pos:
-            print(f"[{bot.device_id}] พบ {img_name} (threshold 0.8) ที่ {gachaslot_pos[0]}")
+            print(f"[{bot.device_id}] พบ {img_name} (score {score:.2f}, x{_sc:.2f}) ที่ {gachaslot_pos[0]}")
             return gachaslot_pos[0]
         if until_found or swipe_count < max_swipes:
-            try:
-                _t = cv2.imread(img_path, cv2.IMREAD_COLOR)
-                score = float(np.max(cv2.matchTemplate(adb_img, _t, cv2.TM_CCOEFF_NORMED))) if _t is not None else 0.0
-            except Exception:
-                score = 0.0
             swipe_count += 1
             if until_found:
-                dir_th = "ลง" if direction == "down" else "ขึ้น"
+                dir_th = "ขึ้น" if direction == "down" else "ลง"
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count} (ไม่มี timeout)")
                 if direction == "down":
-                    bot.adb_shell("input swipe 824 240 808 109 5000")
+                    bot._adb_swipe(790, 420, 790, 180, 650)
                 else:
-                    bot.adb_shell("input swipe 808 109 824 240 5000")
-                sleep(1)
+                    bot._adb_swipe(790, 180, 790, 420, 650)
+                sleep(0.9)
                 if swipe_count % max_swipes == 0:
                     direction = "up" if direction == "down" else "down"
             else:
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
-                bot.adb_shell("input swipe 824 240 808 109 5000")
-                sleep(1)
+                bot._adb_swipe(790, 420, 790, 180, 650)
+                sleep(0.9)
         else:
             return None
     return None
@@ -10615,9 +10660,9 @@ class RangerGearBot(threading.Thread):
                     fpath = f"img/ranger-gacha/{fname}"
                     if not os.path.exists(fpath):
                         continue
-                    hero_pos = ImgSearchADB(adb_img, fpath)
+                    hero_pos, _hsc, _hscale = ImgSearchMultiScale(adb_img, fpath, threshold=0.86)
                     if hero_pos:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha)")
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha, score {_hsc:.2f} x{_hscale:.2f})")
                         return fname
             # Fallback: ค้นหาจาก img/ranger/ (heroo1-8.png)
             for idx in range(1, 9):
@@ -10665,36 +10710,60 @@ class RangerGearBot(threading.Thread):
                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_ok_nm} ที่ {_ok_pos}")
                         device._adb_tap(_ok_pos[0], _ok_pos[1])
                         _clicked_ok = True
-                        sleep(1.2)
+                        sleep(1.3)
+                        # เช็คซ้ำเผื่อจังหวะอนิเมชันยังปิดหน้าโชว์ตัวไม่สำเร็จ (หรือสุ่ม 6+1 มี OK อีกรอบ)
+                        for _re_ok in range(3):
+                            device.capture_screen()
+                            _ok2, _nm2 = _find_slot_btn(_ok_cands, thr=0.80)
+                            if not _ok2:
+                                break
+                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_nm2} ซ้ำที่ {_ok2}")
+                            device._adb_tap(_ok2[0], _ok2[1])
+                            sleep(1.2)
                         break
                     sleep(0.4)
                 if not _clicked_ok:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ fixokk ภายใน 10s -> ไปเลื่อนหา {os.path.basename(target_slot)} ต่อเลย")
 
-                # 2) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3: เช็คหน้าปัจจุบัน -> เลื่อนขึ้น 7 รอบ -> เลื่อนลง 7 รอบ
+                # 2) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 (ใช้ _adb_swipe แปลงพิกัดจริง + multi-scale match):
+                #    เช็คหน้าปัจจุบัน -> ปัดขึ้น 7 รอบ (790,420 -> 790,180 เลื่อนรายการลงไปหาตู้ล่าง) -> ปัดลง 7 รอบ (790,180 -> 790,420 เลื่อนกลับขึ้นบนสุด)
                 slot_pos = None
+                _last_slot_score = 0.0
+
                 def _find_target_slot_now():
+                    nonlocal _last_slot_score
                     device.capture_screen()
-                    for _thr in (0.85, 0.78, 0.72):
-                        _pts = ImgSearchADB(device._screen_color, target_slot, threshold=_thr)
-                        if _pts:
-                            return _pts[0]
+                    if device._screen_color is None:
+                        return None
+                    # เคลียร์ป๊อปอัพเพชร/ตู้ใหม่ถ้าบังหน้าตู้
+                    if (ImgSearchADB(device._screen_color, 'img/fixnewgacha.png', threshold=0.8)
+                            or ImgSearchADB(device._screen_color, 'img/fixgems.png', threshold=0.8)):
+                        _fg = ImgSearchADB(device._screen_color, 'img/fixgems1.png', threshold=0.8)
+                        _fx, _fy = (_fg[0][0], _fg[0][1]) if _fg else (476, 394)
+                        device._adb_tap(_fx, _fy)
+                        sleep(0.9)
+                        device.capture_screen()
+                    _pts, _sc_val, _sc_fac = ImgSearchMultiScale(device._screen_color, target_slot, threshold=0.75)
+                    _last_slot_score = _sc_val
+                    if _pts:
+                        print(f"[{device.device_id}] [SWAP-SLOT] พบ {os.path.basename(target_slot)} ที่ {_pts[0]} (score {_sc_val:.2f}, x{_sc_fac:.2f})")
+                        return _pts[0]
                     return None
 
                 slot_pos = _find_target_slot_now()
                 if not slot_pos:
                     for _up_i in range(1, 8):
-                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} - เลื่อนขึ้นรอบ {_up_i}/7")
-                        device.adb_shell("input swipe 830 230 830 430 800")
-                        sleep(0.7)
+                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} (best {_last_slot_score:.2f}) - เลื่อนขึ้นรอบ {_up_i}/7")
+                        device._adb_swipe(790, 420, 790, 180, 650)
+                        sleep(0.8)
                         slot_pos = _find_target_slot_now()
                         if slot_pos:
                             break
                 if not slot_pos:
                     for _dn_i in range(1, 8):
-                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} - เลื่อนลงรอบ {_dn_i}/7")
-                        device.adb_shell("input swipe 830 430 830 230 800")
-                        sleep(0.7)
+                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} (best {_last_slot_score:.2f}) - เลื่อนลงรอบ {_dn_i}/7")
+                        device._adb_swipe(790, 180, 790, 420, 650)
+                        sleep(0.8)
                         slot_pos = _find_target_slot_now()
                         if slot_pos:
                             break
@@ -12610,6 +12679,21 @@ class RangerGearBot(threading.Thread):
             return True
         except Exception as e:
             print(f"[{self.device_id}] [NET] adb input tap ไม่สำเร็จ: {e}")
+            return False
+
+    def _adb_swipe(self, x1, y1, x2, y2, duration=650):
+        """เลื่อนจอด้วย adb shell input swipe โดยแปลงพิกัด 960x540 -> ความละเอียดจริงของเครื่องเสมอ"""
+        self.last_activity_time = time.time()
+        dx1, dy1 = self._dev_xy(x1, y1)
+        dx2, dy2 = self._dev_xy(x2, y2)
+        try:
+            self.adb_run([
+                self.adb_cmd, "-s", self.device_id, "shell", "input", "swipe",
+                str(dx1), str(dy1), str(dx2), str(dy2), str(int(duration)),
+            ], timeout=10)
+            return True
+        except Exception as e:
+            print(f"[{self.device_id}] adb input swipe ไม่สำเร็จ: {e}")
             return False
 
     # สเกลที่ monitor เบื้องหลังลองไล่ (เผื่อเกมวาด UI ใหญ่/เล็กกว่ารูปที่ตัดไว้ แม้จอจะ 960x540)
