@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.89"
+BOT_VERSION = "5.9.90"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10278,6 +10278,34 @@ class RangerGearBot(threading.Thread):
             ห้ามลดเป็น 0.8 - เคยเจอ clear-ruby มั่วและกดพิกัดมั่วมาแล้ว"""
             pos = ImgSearchADB(device._screen_color, path, threshold=0.95)
             return pos if pos and len(pos) > 0 else []
+
+        def check_fixnetswapshop():
+            """ตรวจหา fixnetswapshop1 ลอยๆ ตลอด swap_shop -> เจอแล้วกด fixnetswapshop2 (CANCEL) แล้วทำงานต่อ"""
+            try:
+                if device._screen_color is None:
+                    return False
+                hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.png', threshold=0.8)
+                if not hit1 and os.path.exists('img/fixnetswapshop1.bmp'):
+                    hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.bmp', threshold=0.8)
+                if not hit1:
+                    return False
+                pos2 = find_btn2('img/fixnetswapshop2.png')
+                if not pos2:
+                    t_wait = time.time()
+                    while time.time() - t_wait < 3.0:
+                        device.capture_screen()
+                        pos2 = find_btn2('img/fixnetswapshop2.png')
+                        if pos2:
+                            break
+                        sleep(0.3)
+                if pos2:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] 🌐 พบ fixnetswapshop1 -> กด fixnetswapshop2 ({pos2[0]})")
+                    device.tap(pos2[0][0], pos2[0][1])
+                    sleep(0.8)
+                    return True
+            except Exception as e:
+                print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] Error fixnetswapshop: {e}")
+            return False
         
         def check_gachaout_after_click(timeout=3):
             if all_in_mode: return False
@@ -10661,6 +10689,10 @@ class RangerGearBot(threading.Thread):
                         device.tap(fixrandom2_pos[0][0], fixrandom2_pos[0][1])
                         sleep(1)
                         continue
+
+                # ⭐ เช็ค fixnetswapshop1 ลอยๆ ตลอด swap_shop (เหมือน gachaout) -> กด fixnetswapshop2 แล้วทำงานต่อ
+                if check_fixnetswapshop():
+                    continue
 
                 critical_error = check_critical_errors(device, adb_img, "process_swap_shop")
                 if critical_error: return critical_error
