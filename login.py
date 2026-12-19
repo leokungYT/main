@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.97"
+BOT_VERSION = "5.9.98"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10593,7 +10593,7 @@ class RangerGearBot(threading.Thread):
                 slot_round += 1
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] รอบ {slot_round}/{slot_max_rounds}: เจอ {hero_key} ({display_name}) -> จดชื่อไว้แล้วสลับไป {os.path.basename(target_slot)}")
 
-                # 1) หา fixokk1 / fixokk / fixok ภายใน 10 วินาที (ถ้าเจอ backgachanew1 อยู่แล้วให้ข้ามไปขั้น 2 ทันที)
+                # 1) หา fixokk / fixokk1 / fixok ภายใน 10 วินาที แล้วกดทันที (ไม่แวะ backgachanew1/2)
                 def _find_slot_btn(candidates, thr=0.75):
                     for _p in candidates:
                         if os.path.exists(_p):
@@ -10602,79 +10602,25 @@ class RangerGearBot(threading.Thread):
                                 return _pts[0], os.path.basename(_p)
                     return None, None
 
-                _ok_cands = ("img/fixokk1.png", "img/fixokk1.bmp", "img/fixokk.png", "img/fixok.png")
-                _bk1_cands = ("img/backgachanew1.png", "img/backgachanew1.bmp", "img/backgacha1.bmp")
-                _bk2_cands = ("img/backgachanew2.png", "img/backgachanew2.bmp")
+                _ok_cands = ("img/fixokk.png", "img/fixokk1.png", "img/fixokk1.bmp", "img/fixok.png")
 
                 t_ok = time.time()
                 _clicked_ok = False
                 while time.time() - t_ok < 10:
                     device.capture_screen()
-                    _bk1_early, _ = _find_slot_btn(_bk1_cands, thr=0.78)
-                    if _bk1_early:
-                        break
+                    check_fixnetswapshop()
                     _ok_pos, _ok_nm = _find_slot_btn(_ok_cands, thr=0.78)
                     if _ok_pos:
                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_ok_nm} ที่ {_ok_pos}")
-                        device.tap(_ok_pos[0], _ok_pos[1])
+                        device._adb_tap(_ok_pos[0], _ok_pos[1])
                         _clicked_ok = True
-                        sleep(0.8)
+                        sleep(1.2)
                         break
                     sleep(0.4)
                 if not _clicked_ok:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ fixokk1/fixokk -> ไปขั้น backgachanew1 ต่อ")
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ fixokk ภายใน 10s -> ไปเลื่อนหา {os.path.basename(target_slot)} ต่อเลย")
 
-                # 2a) ต้องกด backgachanew1.png ให้ได้ก่อน (timeout 18s; ระหว่างรอถ้ามีป๊อปอัพ OK บังอยู่ให้กดปิดด้วย)
-                _bk1_clicked = False
-                t_bk1 = time.time()
-                _last_ok_try = 0.0
-                while time.time() - t_bk1 < 18:
-                    device.capture_screen()
-                    _bk1_pos, _bk1_nm = _find_slot_btn(_bk1_cands, thr=0.75)
-                    if _bk1_pos:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk1_nm} ที่ {_bk1_pos}")
-                        device.tap(_bk1_pos[0], _bk1_pos[1])
-                        _bk1_clicked = True
-                        sleep(1.0)
-                        break
-                    if time.time() - _last_ok_try >= 2.5:
-                        _last_ok_try = time.time()
-                        _ok_pos2, _ok_nm2 = _find_slot_btn(_ok_cands, thr=0.78)
-                        if _ok_pos2:
-                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ปิดป๊อปอัพ {_ok_nm2} ที่ {_ok_pos2} เพื่อให้เห็น backgachanew1")
-                            device.tap(_ok_pos2[0], _ok_pos2[1])
-                            sleep(0.8)
-                            continue
-                    sleep(0.4)
-                if not _bk1_clicked:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ⚠️ ไม่พบ backgachanew1.png ภายใน 18s")
-
-                # 2b) ต้องกด backgachanew2.png เพื่อกลับหน้าเลือกตู้ (timeout 18s; ถ้าเมนูยังไม่เปิดให้กด backgachanew1 ซ้ำทุก 4s)
-                _bk2_clicked = False
-                t_bk2 = time.time()
-                _last_bk1_retry = time.time()
-                while time.time() - t_bk2 < 18:
-                    device.capture_screen()
-                    _bk2_pos, _bk2_nm = _find_slot_btn(_bk2_cands, thr=0.75)
-                    if _bk2_pos:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk2_nm} ที่ {_bk2_pos}")
-                        device.tap(_bk2_pos[0], _bk2_pos[1])
-                        _bk2_clicked = True
-                        sleep(1.8)
-                        break
-                    if time.time() - _last_bk1_retry >= 4.0:
-                        _last_bk1_retry = time.time()
-                        _bk1_pos, _bk1_nm = _find_slot_btn(_bk1_cands, thr=0.75)
-                        if _bk1_pos:
-                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk1_nm} ซ้ำเพื่อเปิดเมนู backgachanew2 ({_bk1_pos})")
-                            device.tap(_bk1_pos[0], _bk1_pos[1])
-                            sleep(1.0)
-                            continue
-                    sleep(0.4)
-                if not _bk2_clicked:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ⚠️ ไม่พบ backgachanew2.png ภายใน 18s")
-
-                # 3) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 แล้วกดเข้าสุ่มต่อ
+                # 2) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 แล้วกดเข้าสุ่มต่อทันที
                 slot_pos = search_gachaslot_image(device, target_slot, until_found=False)
                 if not slot_pos:
                     # เผื่อตู้เป้าหมายอยู่ด้านบน -> เลื่อนขึ้นแล้วหาซ้ำ

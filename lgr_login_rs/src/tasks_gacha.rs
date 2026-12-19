@@ -825,76 +825,19 @@ pub fn process_swap_shop(
                     dev, slot_round, slot_max_rounds, hero_stem, main_name, target_slot
                 ));
 
-                // 1) Wait up to 10s for fixokk1 / fixokk / fixok (skip immediately if backgachanew1 is already visible)
+                // 1) Wait up to 10s for fixokk / fixokk1 / fixok and tap directly, then proceed to target_slot
                 let dl_ok1 = Instant::now() + Duration::from_secs(10);
                 while Instant::now() < dl_ok1 && state.running.load(Ordering::Relaxed) {
                     if let Some(sf) = adb.capture_screen(dev) {
-                        if find_tmpl(&sf, templates, pos_mem, "backgachanew1.png", 0.78).is_some()
-                            || find_tmpl(&sf, templates, pos_mem, "backgacha1.bmp", 0.78).is_some()
-                        {
-                            break;
-                        }
-                        if let Some((ox, oy, _)) = find_tmpl(&sf, templates, pos_mem, "fixokk1.png", 0.78)
+                        if let Some((ox, oy, _)) = find_tmpl(&sf, templates, pos_mem, "fixokk.png", 0.78)
+                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixokk1.png", 0.78))
                             .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixokk1.bmp", 0.78))
-                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixokk.png", 0.78))
                             .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixok.png", 0.78))
                         {
+                            state.log(format!("[{}] [SWAP-SLOT] กด fixokk ({},{})", dev, ox, oy));
                             adb.tap(dev, ox, oy);
-                            sleep_interruptible(state, 800);
+                            sleep_interruptible(state, 1200);
                             break;
-                        }
-                    }
-                    sleep_interruptible(state, 400);
-                }
-
-                // 2a) Tap backgachanew1 (fallback backgacha1.bmp) — dismiss blocking OK if needed
-                let dl_bk1 = Instant::now() + Duration::from_secs(18);
-                let mut last_ok_try = Instant::now() - Duration::from_secs(5);
-                while Instant::now() < dl_bk1 && state.running.load(Ordering::Relaxed) {
-                    if let Some(sf) = adb.capture_screen(dev) {
-                        if let Some((bx, by, _)) = find_tmpl(&sf, templates, pos_mem, "backgachanew1.png", 0.75)
-                            .or_else(|| find_tmpl(&sf, templates, pos_mem, "backgacha1.bmp", 0.75))
-                        {
-                            state.log(format!("[{}] [SWAP-SLOT] กด backgachanew1 ({},{})", dev, bx, by));
-                            adb.tap(dev, bx, by);
-                            sleep_interruptible(state, 1000);
-                            break;
-                        }
-                        if last_ok_try.elapsed() >= Duration::from_millis(2500) {
-                            last_ok_try = Instant::now();
-                            if let Some((ox, oy, _)) = find_tmpl(&sf, templates, pos_mem, "fixokk1.png", 0.78)
-                                .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixokk.png", 0.78))
-                                .or_else(|| find_tmpl(&sf, templates, pos_mem, "fixok.png", 0.78))
-                            {
-                                adb.tap(dev, ox, oy);
-                                sleep_interruptible(state, 800);
-                                continue;
-                            }
-                        }
-                    }
-                    sleep_interruptible(state, 400);
-                }
-
-                // 2b) Tap backgachanew2 (re-tap backgachanew1 every 4s if menu didn't open)
-                let dl_bk2 = Instant::now() + Duration::from_secs(18);
-                let mut last_bk1_retry = Instant::now();
-                while Instant::now() < dl_bk2 && state.running.load(Ordering::Relaxed) {
-                    if let Some(sf) = adb.capture_screen(dev) {
-                        if let Some((bx, by, _)) = find_tmpl(&sf, templates, pos_mem, "backgachanew2.png", 0.75) {
-                            state.log(format!("[{}] [SWAP-SLOT] กด backgachanew2 ({},{})", dev, bx, by));
-                            adb.tap(dev, bx, by);
-                            sleep_interruptible(state, 1800);
-                            break;
-                        }
-                        if last_bk1_retry.elapsed() >= Duration::from_secs(4) {
-                            last_bk1_retry = Instant::now();
-                            if let Some((bx, by, _)) = find_tmpl(&sf, templates, pos_mem, "backgachanew1.png", 0.75)
-                                .or_else(|| find_tmpl(&sf, templates, pos_mem, "backgacha1.bmp", 0.75))
-                            {
-                                adb.tap(dev, bx, by);
-                                sleep_interruptible(state, 1000);
-                                continue;
-                            }
                         }
                     }
                     sleep_interruptible(state, 400);
