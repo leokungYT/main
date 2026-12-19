@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.100"
+BOT_VERSION = "5.9.101"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10559,21 +10559,37 @@ class RangerGearBot(threading.Thread):
                 if not _clicked_ok:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ fixokk ภายใน 10s -> ไปเลื่อนหา {os.path.basename(target_slot)} ต่อเลย")
 
-                # 2) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 แล้วกดเข้าสุ่มต่อทันที
-                slot_pos = search_gachaslot_image(device, target_slot, until_found=False)
+                # 2) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3: เช็คหน้าปัจจุบัน -> เลื่อนขึ้น 7 รอบ -> เลื่อนลง 7 รอบ
+                slot_pos = None
+                def _find_target_slot_now():
+                    device.capture_screen()
+                    for _thr in (0.85, 0.78, 0.72):
+                        _pts = ImgSearchADB(device._screen_color, target_slot, threshold=_thr)
+                        if _pts:
+                            return _pts[0]
+                    return None
+
+                slot_pos = _find_target_slot_now()
                 if not slot_pos:
-                    # เผื่อตู้เป้าหมายอยู่ด้านบน -> เลื่อนขึ้นแล้วหาซ้ำ
-                    for _ in range(5):
-                        device.adb_shell("input swipe 808 109 824 240 5000")
-                        sleep(0.8)
-                        device.capture_screen()
-                        p2 = ImgSearchADB(device._screen_color, target_slot, threshold=0.8)
-                        if p2:
-                            slot_pos = p2[0]
+                    for _up_i in range(1, 8):
+                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} - เลื่อนขึ้นรอบ {_up_i}/7")
+                        device.adb_shell("input swipe 830 230 830 430 800")
+                        sleep(0.7)
+                        slot_pos = _find_target_slot_now()
+                        if slot_pos:
                             break
+                if not slot_pos:
+                    for _dn_i in range(1, 8):
+                        print(f"[{device.device_id}] [SWAP-SLOT] หา {os.path.basename(target_slot)} - เลื่อนลงรอบ {_dn_i}/7")
+                        device.adb_shell("input swipe 830 430 830 230 800")
+                        sleep(0.7)
+                        slot_pos = _find_target_slot_now()
+                        if slot_pos:
+                            break
+
                 if slot_pos:
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กดเข้า {os.path.basename(target_slot)} ที่ {slot_pos}")
-                    device.tap(slot_pos[0], slot_pos[1])
+                    device._adb_tap(slot_pos[0], slot_pos[1])
                     sleep(1.5)
                     stopgacha4_streak = 0
                     gacha3_start_time = None

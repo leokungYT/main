@@ -810,14 +810,36 @@ pub fn process_swap_shop(
                     sleep_interruptible(state, 400);
                 }
 
-                // 3) Scroll/search target_slot and tap to continue rolling
-                let mut slot_xy = search_gachaslot_image(dev, adb, templates, pos_mem, state, target_slot, false);
+                // 2) Scroll/search target_slot: check current -> 7 swipes up -> 7 swipes down
+                let mut slot_xy = adb.capture_screen(dev).and_then(|sf| {
+                    find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
+                        .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))
+                        .map(|(x, y, _)| (x, y))
+                });
                 if slot_xy.is_none() {
-                    for _ in 0..5 {
-                        adb.swipe(dev, 808, 109, 824, 240, 1200);
-                        sleep_interruptible(state, 800);
+                    for _up_i in 1..=7 {
+                        state.log(format!("[{}] [SWAP-SLOT] หา {} - เลื่อนขึ้นรอบ {}/7", dev, target_slot, _up_i));
+                        adb.swipe(dev, 830, 230, 830, 430, 800);
+                        sleep_interruptible(state, 700);
                         if let Some(sf) = adb.capture_screen(dev) {
-                            if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80) {
+                            if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
+                                .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))
+                            {
+                                slot_xy = Some((sx, sy));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if slot_xy.is_none() {
+                    for _dn_i in 1..=7 {
+                        state.log(format!("[{}] [SWAP-SLOT] หา {} - เลื่อนลงรอบ {}/7", dev, target_slot, _dn_i));
+                        adb.swipe(dev, 830, 430, 830, 230, 800);
+                        sleep_interruptible(state, 700);
+                        if let Some(sf) = adb.capture_screen(dev) {
+                            if let Some((sx, sy, _)) = find_tmpl(&sf, templates, pos_mem, target_slot, 0.80)
+                                .or_else(|| find_tmpl(&sf, templates, pos_mem, target_slot, 0.72))
+                            {
                                 slot_xy = Some((sx, sy));
                                 break;
                             }
