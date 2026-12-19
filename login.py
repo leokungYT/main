@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.92"
+BOT_VERSION = "5.9.93"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -3977,9 +3977,9 @@ if GUI_AVAILABLE:
             ctk.CTkLabel(dev_header, text="   DEVICES", font=ctk.CTkFont(size=11, weight="bold"), text_color="#cccccc", anchor="w").pack(side="left")
             self.lbl_proxy_stats = ctk.CTkLabel(
                 dev_header,
-                text="",
+                text=self._get_proxy_status_display()[0],
                 font=ctk.CTkFont(size=11, weight="bold"),
-                text_color="#4fc3f7",
+                text_color=self._get_proxy_status_display()[1],
                 anchor="e",
             )
             self.lbl_proxy_stats.pack(side="right", padx=10)
@@ -4229,6 +4229,22 @@ if GUI_AVAILABLE:
                 self.destroy()
                 os._exit(0)
 
+        def _get_proxy_status_display(self):
+            try:
+                if _webshare_mode():
+                    mgr = _ACTIVE_WEBSHARE_MANAGER
+                    if mgr is not None and hasattr(mgr, "get_proxy_stats"):
+                        st = mgr.get_proxy_stats()
+                        bad_txt = f" | พัก {st['bad']}" if st.get("bad", 0) > 0 else ""
+                        color = "#4fc3f7" if st.get("spare", 0) > 0 else "#ffb74d"
+                        return f"● Proxy: ใช้ {st['used']} | สำรอง {st['spare']}/{st['total']}{bad_txt}", color
+                    return "● Proxy: กำลังเตรียม...", "#aaaaaa"
+                if os.environ.get("LGR_NET_MODE", "").strip() == "3":
+                    return "● WireGuard Mode", "#81c784"
+                return "● ExpressVPN Mode", "#81c784"
+            except Exception:
+                return "● Net: Ready", "#aaaaaa"
+
         def update_realtime_stats(self):
             try:
                 # Load shared stats from other processes
@@ -4310,21 +4326,11 @@ if GUI_AVAILABLE:
                     
                     # Update Proxy / Net Mode counter on DEVICES header
                     if hasattr(self, "lbl_proxy_stats"):
-                        if _webshare_mode():
-                            mgr = _ACTIVE_WEBSHARE_MANAGER
-                            if mgr is not None and hasattr(mgr, "get_proxy_stats"):
-                                st = mgr.get_proxy_stats()
-                                bad_txt = f" | พัก {st['bad']}" if st.get("bad", 0) > 0 else ""
-                                self.lbl_proxy_stats.configure(
-                                    text=f"🌐 Proxy: ใช้ {st['used']} | สำรอง {st['spare']}/{st['total']}{bad_txt}",
-                                    text_color="#4fc3f7" if st["spare"] > 0 else "#ffb74d",
-                                )
-                            else:
-                                self.lbl_proxy_stats.configure(text="🌐 Proxy: กำลังเตรียม...", text_color="#aaaaaa")
-                        elif os.environ.get("LGR_NET_MODE", "").strip() == "3":
-                            self.lbl_proxy_stats.configure(text="🌐 WireGuard Mode", text_color="#81c784")
-                        else:
-                            self.lbl_proxy_stats.configure(text="🌐 ExpressVPN Mode", text_color="#81c784")
+                        try:
+                            _ptxt, _pcol = self._get_proxy_status_display()
+                            self.lbl_proxy_stats.configure(text=_ptxt, text_color=_pcol)
+                        except Exception:
+                            pass
 
                     # Update Avg Time
                     if ui_stats.login_time_count > 0:
