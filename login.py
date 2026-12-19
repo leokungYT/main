@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.96"
+BOT_VERSION = "5.9.97"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10369,19 +10369,23 @@ class RangerGearBot(threading.Thread):
                 for _attempt in range(3):
                     if device._screen_color is None:
                         return _attempt > 0
-                    hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.png', threshold=0.75)
+                    hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.png', threshold=0.78)
                     if not hit1 and os.path.exists('img/fixnetswapshop1.bmp'):
-                        hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.bmp', threshold=0.75)
+                        hit1 = ImgSearchADB(device._screen_color, 'img/fixnetswapshop1.bmp', threshold=0.78)
                     if not hit1:
                         return _attempt > 0
 
                     pos2 = None
+                    matched_name = ""
+                    matched_thr = 0.0
                     for _cand_p in ('img/fixnetswapshop2.png', 'img/fixnetswapshop2.bmp', 'img/cancel.png'):
                         if not os.path.exists(_cand_p):
                             continue
-                        for _thr in (0.85, 0.75, 0.68):
+                        for _thr in (0.88, 0.80, 0.74):
                             pos2 = ImgSearchADB(device._screen_color, _cand_p, threshold=_thr)
                             if pos2:
+                                matched_name = os.path.basename(_cand_p)
+                                matched_thr = _thr
                                 break
                         if pos2:
                             break
@@ -10392,18 +10396,21 @@ class RangerGearBot(threading.Thread):
                             for _cand_p in ('img/fixnetswapshop2.png', 'img/fixnetswapshop2.bmp', 'img/cancel.png'):
                                 if not os.path.exists(_cand_p):
                                     continue
-                                for _thr in (0.85, 0.75, 0.68):
+                                for _thr in (0.88, 0.80, 0.74):
                                     pos2 = ImgSearchADB(device._screen_color, _cand_p, threshold=_thr)
                                     if pos2:
+                                        matched_name = os.path.basename(_cand_p)
+                                        matched_thr = _thr
                                         break
                                 if pos2:
                                     break
                             if not pos2:
                                 sleep(0.25)
                     if pos2:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] 🌐 พบ fixnetswapshop1 -> adb tap fixnetswapshop2 ({pos2[0]})")
-                        device._adb_tap(pos2[0][0], pos2[0][1])
-                        sleep(0.9)
+                        tx, ty = pos2[0][0], pos2[0][1]
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] 🌐 พบ fixnetswapshop1 -> adb tap {matched_name} ({tx}, {ty}) [thr>={matched_thr:.2f}, round {_attempt+1}/3]")
+                        device._adb_tap(tx, ty)
+                        sleep(1.0)
                         device.capture_screen()
                     else:
                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] 🌐 พบ fixnetswapshop1 แต่ไม่พบ fixnetswapshop2 -> กด BACK ปิดป๊อปอัพ")
@@ -10487,6 +10494,7 @@ class RangerGearBot(threading.Thread):
                 while time.time() - check_start < check_gachaout_time:
                     try:
                         device.capture_screen()
+                        check_fixnetswapshop()
                         img = device._screen_color
                         gachaout_pos = find_cond('img/gachaout.png') or find_cond('img/gachaout1.png')
                         if gachaout_pos:
