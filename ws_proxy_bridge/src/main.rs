@@ -189,22 +189,56 @@ struct SharedState {
     dead_targets: Mutex<HashMap<(String, u16), Instant>>,
     in_use: Mutex<HashMap<String, String>>,
     print_lock: Mutex<()>,
+    total_pool: AtomicUsize,
 }
 
 impl SharedState {
-    fn new() -> Self {
+    fn new(total_pool: usize) -> Self {
         Self {
             bad_proxies: Mutex::new(HashMap::new()),
             dead_targets: Mutex::new(HashMap::new()),
             in_use: Mutex::new(HashMap::new()),
             print_lock: Mutex::new(()),
+            total_pool: AtomicUsize::new(total_pool),
         }
     }
 
     fn mark_bad(&self, raw: &str, ttl: Duration) {
+        let now = Instant::now();
+        let mut did_reset = false;
         if let Ok(mut g) = self.bad_proxies.lock() {
-            g.insert(raw.to_string(), Instant::now() + ttl);
+            g.retain(|_, &mut exp| exp > now);
+            g.insert(raw.to_string(), now + ttl);
+            let tot = self.total_pool.load(Ordering::Relaxed);
+            let in_use_n = self.in_use.lock().map(|u| u.len()).unwrap_or(0);
+            if tot > 0 && in_use_n + g.len() >= tot {
+                g.clear();
+                if tot > in_use_n + 1 {
+                    g.insert(raw.to_string(), now + ttl);
+                }
+                did_reset = true;
+            }
         }
+        if did_reset {
+            self.log_line("[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ย้าย Proxy ที่พักทั้งหมดกลับมาใช้ใหม่ทันที!");
+        }
+    }
+
+    fn reset_bad_for_pool(&self, pool: &[ProxyEntry], keep_bad: Option<&str>) -> usize {
+        let now = Instant::now();
+        let mut cleared = 0usize;
+        if let Ok(mut g) = self.bad_proxies.lock() {
+            g.retain(|_, &mut exp| exp > now);
+            for p in pool {
+                if keep_bad == Some(p.raw.as_str()) {
+                    continue;
+                }
+                if g.remove(&p.raw).is_some() {
+                    cleared += 1;
+                }
+            }
+        }
+        cleared
     }
 
     fn is_bad(&self, raw: &str, now: Instant) -> bool {
@@ -335,6 +369,13 @@ impl DeviceBridge {
                 Self::claim_in_use(device_id, shared, &cand.raw, exclude_raw);
                 return cand;
             }
+        }
+        let cleared = shared.reset_bad_for_pool(&pc.pool, exclude_raw);
+        if cleared > 0 {
+            shared.log_line(&format!(
+                "[WEBSHARE-RS] [{}] [POOL-RESET] Proxy สำรองหมด -> ดึง Proxy ที่พัก ({} IP) กลับมาใช้ใหม่ทันที!",
+                device_id, cleared
+            ));
         }
         let chosen = fallback_free
             .or(fallback_any)
@@ -992,7 +1033,15 @@ async fn run_control_server(
                     info.insert("active".into(), Value::from(br.active_conns.load(Ordering::Relaxed)));
                     m.insert(dev.clone(), Value::Object(info));
                 }
-                let bad_n = shared_c.bad_proxies.lock().map(|g| g.len()).unwrap_or(0);
+                let bad_n = shared_c
+                    .bad_proxies
+                    .lock()
+                    .map(|mut g| {
+                        let now = Instant::now();
+                        g.retain(|_, &mut exp| exp > now);
+                        g.len()
+                    })
+                    .unwrap_or(0);
                 m.insert("__bad_proxies__".into(), Value::from(bad_n));
                 Value::Object(m).to_string()
             } else if path.starts_with("/shutdown") {
@@ -1087,7 +1136,7 @@ async fn main() {
         shard_label = format!("host={} offset={}/{}", hn, off, base_pool.len());
     }
 
-    let shared = Arc::new(SharedState::new());
+    let shared = Arc::new(SharedState::new(base_pool.len()));
     let n_dev = devices.len();
     let dedicated = base_pool.len() >= n_dev * 2;
     if dedicated {
