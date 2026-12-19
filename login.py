@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.87"
+BOT_VERSION = "5.9.88"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -3047,7 +3047,7 @@ if GUI_AVAILABLE:
             self.add_switch(scroll_frame, "สลับตู้หลัก/รอง (swap_slot)", "swap_slot")
             _hm_cur = self.cfg.get("HERO_MAPPING") if isinstance(self.cfg.get("HERO_MAPPING"), dict) else {}
             self.swap_slot_hero_entries = {}
-            for _hkey in ("gachahero5", "gachahero6"):
+            for _hkey in ("gachahero5", "gachahero6", "gachahero7", "gachahero8"):
                 _fallback_nm = str(self.cfg.get(f"{_hkey}_name") or f"{_hkey}+").strip()
                 _disp_nm, _is_en = _parse_hero_mapping_entry(_hm_cur.get(_hkey, {"name": _fallback_nm, "enabled": 1}), _fallback_nm)
                 _hf = ctk.CTkFrame(scroll_frame, fg_color="transparent")
@@ -3377,7 +3377,7 @@ if GUI_AVAILABLE:
                 low_cfg["enabled"] = 1 if self.hero_low_mode.get() else 0
                 self.cfg["Hero_low"] = low_cfg
 
-                # บันทึกชื่อ + สถานะค้นหาของ gachahero5 / gachahero6 (ซิงค์กับ HERO_MAPPING บนดิสก์ล่าสุดไม่ให้ทับ gachahero1-4)
+                # บันทึกชื่อ + สถานะของ gachahero5-8 โดยคง mapping อื่นจากดิสก์ไว้
                 try:
                     _disk_cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
                     if os.path.exists(_disk_cfg_path):
@@ -3538,7 +3538,7 @@ if GUI_AVAILABLE:
             desc_frame.pack(fill="x", padx=10, pady=(10, 5))
             ctk.CTkLabel(
                 desc_frame, 
-                text="📌 ตั้งชื่อ Ranger ที่จะบันทึก (gachahero1–6)\n📂 รูปอยู่ที่: img/ranger-gacha/gachahero1..6 (.png / .bmp / .jpg)\n💡 swap_slot=1: เจอ gachahero1/2 -> ไปตู้ gachaslotnew2 | เจอ gachahero5/6 -> ไปตู้ gachaslotnew3", 
+                text="📌 ตั้งชื่อ Ranger ที่จะบันทึก (gachahero1–8)\n📂 รูปอยู่ที่: img/ranger-gacha/gachahero1..8 (.png / .bmp / .jpg)\n💡 swap_slot=1: เจอ gachahero1/2 -> ไปตู้ gachaslotnew2 | เจอ gachahero5/6 -> ไปตู้ gachaslotnew3",
                 font=ctk.CTkFont(size=11),
                 text_color="gray",
                 justify="left"
@@ -3548,7 +3548,7 @@ if GUI_AVAILABLE:
             
             self.hero_entries = {}
             hero_mapping = dict(self.cfg.get("HERO_MAPPING") or {})
-            for _i in range(1, 7):
+            for _i in range(1, 9):
                 _hk = f"gachahero{_i}"
                 if _hk not in hero_mapping:
                     _def_nm = str(self.cfg.get(f"{_hk}_name") or f"{_hk}+").strip()
@@ -3679,7 +3679,7 @@ if GUI_AVAILABLE:
                         "name": _nm,
                         "enabled": 1 if en_var.get() else 0
                     }
-                    if img in ("gachahero5", "gachahero6") and _nm:
+                    if img in ("gachahero5", "gachahero6", "gachahero7", "gachahero8") and _nm:
                         self.cfg[f"{img}_name"] = _nm
                 self.cfg["HERO_MAPPING"] = hero_mapping
 
@@ -4805,19 +4805,19 @@ def load_config():
         except Exception as e:
             print(f"[WARN] Error loading UI config: {e}")
 
-    # 2b. Ensure HERO_MAPPING always has gachahero1..6 + sync gachahero5_name / gachahero6_name
+    # 2b. Ensure HERO_MAPPING always has gachahero1..8 + sync configured names.
     _hm_cfg = config.get("HERO_MAPPING")
     if not isinstance(_hm_cfg, dict):
         _hm_cfg = {}
-    for _idx in range(1, 7):
+    for _idx in range(1, 9):
         _hk = f"gachahero{_idx}"
         if _hk not in _hm_cfg:
             _hm_cfg[_hk] = {"name": str(config.get(f"{_hk}_name") or f"{_hk}+").strip(), "enabled": 1}
-    for _hk in ("gachahero5", "gachahero6"):
+    for _hk in ("gachahero5", "gachahero6", "gachahero7", "gachahero8"):
         _top_nm = str(loaded_ui.get(f"{_hk}_name") or "").strip()
         if _top_nm:
             _cur_disp, _cur_en = _parse_hero_mapping_entry(_hm_cfg.get(_hk), _top_nm)
-            # ถ้ามีตั้งค่า gachahero5_name / gachahero6_name ไว้ และใน HERO_MAPPING ยังเป็นค่า default gachahero5/6 ให้ซิงค์ชื่อตามทันที
+            # ซิงค์ค่า _name กับ HERO_MAPPING เมื่อ mapping ยังเป็นชื่อเริ่มต้น
             if _cur_disp in (_hk, f"{_hk}+") or f"{_hk}_name" in loaded_ui:
                 if _cur_disp in (_hk, f"{_hk}+"):
                     _hm_cfg[_hk] = {"name": _top_nm, "enabled": 1 if _cur_en else 0}
@@ -6664,12 +6664,8 @@ def load_hero_mapping():
             disp, en = _parse_hero_mapping_entry(value, key)
             if not en:
                 continue
-            if key == 'gachahero1': converted_mapping['heroo1.png'] = disp
-            elif key == 'gachahero2': converted_mapping['heroo2.png'] = disp
-            elif key == 'gachahero3': converted_mapping['heroo3.png'] = disp
-            elif key == 'gachahero4': converted_mapping['heroo4.png'] = disp
-            elif key == 'gachahero5': converted_mapping['heroo5.png'] = disp
-            elif key == 'gachahero6': converted_mapping['heroo6.png'] = disp
+            if key.startswith("gachahero") and key[9:].isdigit():
+                converted_mapping[f"heroo{key[9:]}.png"] = disp
             else: converted_mapping[key] = disp # Preserve others
         
         return converted_mapping
@@ -6678,14 +6674,20 @@ def load_hero_mapping():
 
 def check_hero_images(bot, adb_img):
     try:
-        hero_images = [f'heroo{i}.png' for i in range(1, 7)]
-        for hero_img in hero_images:
-            if not _is_hero_enabled(hero_img):
+        for idx in range(1, 9):
+            hero_key = f"gachahero{idx}"
+            if not _is_hero_enabled(hero_key):
                 continue
-            hero_pos = ImgSearchADB(adb_img, f'img/ranger/{hero_img}')
-            if hero_pos:
-                print(f"[{bot.device_id}] พบ {hero_img}")
-                return True
+            image_paths = (
+                f"img/ranger-gacha/{hero_key}.png",
+                f"img/ranger-gacha/{hero_key}.bmp",
+                f"img/ranger/heroo{idx}.png",
+                f"img/ranger/heroo{idx}.bmp",
+            )
+            for image_path in image_paths:
+                if os.path.isfile(image_path) and ImgSearchADB(adb_img, image_path):
+                    print(f"[{bot.device_id}] พบ {os.path.basename(image_path)}")
+                    return True
         return False
     except: return False
 
@@ -10407,8 +10409,8 @@ class RangerGearBot(threading.Thread):
                 return False
         
         def check_hero_images(adb_img):
-            # ค้นหาจาก img/ranger-gacha/ ก่อน (gachahero1..6 รองรับ .png/.jpg/.bmp)
-            for idx in range(1, 7):
+            # ค้นหาจาก img/ranger-gacha/ ก่อน (gachahero1..8 รองรับ .png/.jpg/.bmp)
+            for idx in range(1, 9):
                 key = f"gachahero{idx}"
                 if not _is_hero_enabled(key):
                     continue
@@ -10421,8 +10423,8 @@ class RangerGearBot(threading.Thread):
                     if hero_pos:
                         print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha)")
                         return fname
-            # Fallback: ค้นหาจาก img/ranger/ (heroo1-6.png)
-            for idx in range(1, 7):
+            # Fallback: ค้นหาจาก img/ranger/ (heroo1-8.png)
+            for idx in range(1, 9):
                 fname = f"heroo{idx}.png"
                 if not _is_hero_enabled(fname):
                     continue
@@ -10447,35 +10449,86 @@ class RangerGearBot(threading.Thread):
                 slot_round += 1
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] รอบ {slot_round}/{slot_max_rounds}: เจอ {hero_key} ({display_name}) -> จดชื่อไว้แล้วสลับไป {os.path.basename(target_slot)}")
 
-                # 1) หา fixokk1 ภายใน 10 วินาที (ไม่เจอข้ามไป)
+                # 1) หา fixokk1 / fixokk / fixok ภายใน 10 วินาที (ถ้าเจอ backgachanew1 อยู่แล้วให้ข้ามไปขั้น 2 ทันที)
+                def _find_slot_btn(candidates, thr=0.75):
+                    for _p in candidates:
+                        if os.path.exists(_p):
+                            _pts = ImgSearchADB(device._screen_color, _p, threshold=thr)
+                            if _pts:
+                                return _pts[0], os.path.basename(_p)
+                    return None, None
+
+                _ok_cands = ("img/fixokk1.png", "img/fixokk1.bmp", "img/fixokk.png", "img/fixok.png")
+                _bk1_cands = ("img/backgachanew1.png", "img/backgachanew1.bmp", "img/backgacha1.bmp")
+                _bk2_cands = ("img/backgachanew2.png", "img/backgachanew2.bmp")
+
                 t_ok = time.time()
+                _clicked_ok = False
                 while time.time() - t_ok < 10:
                     device.capture_screen()
-                    _ok_hit = None
-                    for p in ("img/fixokk1.png", "img/fixokk1.bmp"):
-                        if os.path.exists(p):
-                            _ok_hit = ImgSearchADB(device._screen_color, p, threshold=0.8)
-                            if _ok_hit:
-                                break
-                    if _ok_hit:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด fixokk1 ที่ {_ok_hit[0]}")
-                        device.tap(_ok_hit[0][0], _ok_hit[0][1])
-                        sleep(0.6)
+                    _bk1_early, _ = _find_slot_btn(_bk1_cands, thr=0.78)
+                    if _bk1_early:
+                        break
+                    _ok_pos, _ok_nm = _find_slot_btn(_ok_cands, thr=0.78)
+                    if _ok_pos:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_ok_nm} ที่ {_ok_pos}")
+                        device.tap(_ok_pos[0], _ok_pos[1])
+                        _clicked_ok = True
+                        sleep(0.8)
                         break
                     sleep(0.4)
+                if not _clicked_ok:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ไม่พบ fixokk1/fixokk -> ไปขั้น backgachanew1 ต่อ")
 
-                # 2) กด backgachanew1 -> backgachanew2
-                for bk_img in ("img/backgachanew1.png", "img/backgachanew2.png"):
-                    t_bk = time.time()
-                    while time.time() - t_bk < 10:
-                        device.capture_screen()
-                        bk_pos = ImgSearchADB(device._screen_color, bk_img, threshold=0.8)
-                        if bk_pos:
-                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {os.path.basename(bk_img)} ที่ {bk_pos[0]}")
-                            device.tap(bk_pos[0][0], bk_pos[0][1])
+                # 2a) ต้องกด backgachanew1.png ให้ได้ก่อน (timeout 18s; ระหว่างรอถ้ามีป๊อปอัพ OK บังอยู่ให้กดปิดด้วย)
+                _bk1_clicked = False
+                t_bk1 = time.time()
+                _last_ok_try = 0.0
+                while time.time() - t_bk1 < 18:
+                    device.capture_screen()
+                    _bk1_pos, _bk1_nm = _find_slot_btn(_bk1_cands, thr=0.75)
+                    if _bk1_pos:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk1_nm} ที่ {_bk1_pos}")
+                        device.tap(_bk1_pos[0], _bk1_pos[1])
+                        _bk1_clicked = True
+                        sleep(1.0)
+                        break
+                    if time.time() - _last_ok_try >= 2.5:
+                        _last_ok_try = time.time()
+                        _ok_pos2, _ok_nm2 = _find_slot_btn(_ok_cands, thr=0.78)
+                        if _ok_pos2:
+                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ปิดป๊อปอัพ {_ok_nm2} ที่ {_ok_pos2} เพื่อให้เห็น backgachanew1")
+                            device.tap(_ok_pos2[0], _ok_pos2[1])
+                            sleep(0.8)
+                            continue
+                    sleep(0.4)
+                if not _bk1_clicked:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ⚠️ ไม่พบ backgachanew1.png ภายใน 18s")
+
+                # 2b) ต้องกด backgachanew2.png เพื่อกลับหน้าเลือกตู้ (timeout 18s; ถ้าเมนูยังไม่เปิดให้กด backgachanew1 ซ้ำทุก 4s)
+                _bk2_clicked = False
+                t_bk2 = time.time()
+                _last_bk1_retry = time.time()
+                while time.time() - t_bk2 < 18:
+                    device.capture_screen()
+                    _bk2_pos, _bk2_nm = _find_slot_btn(_bk2_cands, thr=0.75)
+                    if _bk2_pos:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk2_nm} ที่ {_bk2_pos}")
+                        device.tap(_bk2_pos[0], _bk2_pos[1])
+                        _bk2_clicked = True
+                        sleep(1.8)
+                        break
+                    if time.time() - _last_bk1_retry >= 4.0:
+                        _last_bk1_retry = time.time()
+                        _bk1_pos, _bk1_nm = _find_slot_btn(_bk1_cands, thr=0.75)
+                        if _bk1_pos:
+                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] กด {_bk1_nm} ซ้ำเพื่อเปิดเมนู backgachanew2 ({_bk1_pos})")
+                            device.tap(_bk1_pos[0], _bk1_pos[1])
                             sleep(1.0)
-                            break
-                        sleep(0.4)
+                            continue
+                    sleep(0.4)
+                if not _bk2_clicked:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] ⚠️ ไม่พบ backgachanew2.png ภายใน 18s")
 
                 # 3) เลื่อนหาตู้ gachaslotnew2 / gachaslotnew3 แล้วกดเข้าสุ่มต่อ
                 slot_pos = search_gachaslot_image(device, target_slot, until_found=False)
@@ -10548,7 +10601,6 @@ class RangerGearBot(threading.Thread):
             sleep(1)
         
         _no_img = 0
-        _swap_t0 = time.time()
         while running:
             try:
                 device.capture_screen()
@@ -10568,12 +10620,6 @@ class RangerGearBot(threading.Thread):
                     sleep(1)
                     continue
                 _no_img = 0
-                current_time = time.time()
-                _lim = float(config.get("swap_shop_max_sec", 1200) or 0)
-                if _lim and current_time - _swap_t0 > _lim:
-                    # เคยวนเป็นชั่วโมง (รอบ 9000+) ไม่เจออะไรเลย จอค้างอยู่ตรงนี้ - ครบเวลาแล้วออกไปทำไฟล์ถัดไป
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP] วน swap_shop เกิน {_lim:.0f} วิ ({loop_beat} รอบ) - ออกไปไฟล์ถัดไป")
-                    return "random-Fail"
                 loop_beat += 1
                 if not stopgacha4_prev:
                     stopgacha4_streak = 0             # รอบก่อนเป็นจออื่น -> ไม่ใช่ซ้ำติดกัน นับใหม่

@@ -109,11 +109,21 @@
         "gachahero6": {
             "name": "gachahero6+",
             "enabled": 1
+        },
+        "gachahero7": {
+            "name": "gachahero7+",
+            "enabled": 1
+        },
+        "gachahero8": {
+            "name": "gachahero8+",
+            "enabled": 1
         }
     },
     "swap_slot": 0,
     "gachahero5_name": "gachahero5+",
     "gachahero6_name": "gachahero6+",
+    "gachahero7_name": "gachahero7+",
+    "gachahero8_name": "gachahero8+",
     "warp_autostart": 0,
     "windscribe_autostart": 0,
     "windscribe_location": "best",

@@ -451,7 +451,7 @@ impl eframe::App for LgrLoginApp {
                         cols[1].checkbox(&mut self.cfg_edit.check_gear, "🛡 Check Gear Scan");
                         cols[1].separator();
 
-                        cols[1].strong("🦸 ตั้งชื่อตัวหลัก (HERO_MAPPING: gachahero1–6)");
+                        cols[1].strong("🦸 ตั้งชื่อตัวหลัก (HERO_MAPPING: gachahero1–8)");
                         for h in &mut self.cfg_edit.hero_mapping {
                             cols[1].horizontal(|ui| {
                                 ui.checkbox(&mut h.enabled, "");

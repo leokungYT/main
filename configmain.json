@@ -22,8 +22,10 @@
     "swap_shop": 1,
     "swap_shopevent": 0,
     "swap_slot": 1,
-    "gachahero5_name": "gachahero5+",
-    "gachahero6_name": "gachahero6+",
+    "gachahero5_name": "urarakU",
+    "gachahero6_name": "urarak",
+    "gachahero7_name": "All-midthU+",
+    "gachahero8_name": "All-midth+",
     "kaibyskip": 1,
     "kaibycheck": 0,
     "play30": 0,
@@ -119,11 +121,19 @@
             "enabled": 0
         },
         "gachahero5": {
-            "name": "gachahero5+",
+            "name": "urarakU",
             "enabled": 1
         },
         "gachahero6": {
-            "name": "gachahero6+",
+            "name": "urarak",
+            "enabled": 1
+        },
+        "gachahero7": {
+            "name": "gachahero7+",
+            "enabled": 1
+        },
+        "gachahero8": {
+            "name": "gachahero8+",
             "enabled": 1
         }
     },

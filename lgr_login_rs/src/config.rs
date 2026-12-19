@@ -280,7 +280,7 @@ impl AppConfig {
                 }
             }
         }
-        for idx in 1..=6 {
+        for idx in 1..=8 {
             let hk = format!("gachahero{}", idx);
             let top_key = format!("{}_name", hk);
             let top_nm = v.get(&top_key).and_then(|x| x.as_str()).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -359,7 +359,7 @@ impl AppConfig {
             obj.insert("name".into(), Value::from(h.name.clone()));
             obj.insert("enabled".into(), Value::from(if h.enabled { 1 } else { 0 }));
             hm_map.insert(h.stem.clone(), Value::Object(obj));
-            if h.stem == "gachahero5" || h.stem == "gachahero6" {
+            if matches!(h.stem.as_str(), "gachahero5" | "gachahero6" | "gachahero7" | "gachahero8") {
                 root.insert(format!("{}_name", h.stem), Value::from(h.name.clone()));
             }
         }
