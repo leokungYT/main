@@ -10,7 +10,7 @@ echo.
 
 rem --- kill running bots first (PowerShell - no taskkill hang) ---
 echo [1/4] killing running bots...
-powershell -NoProfile -Command "Get-Process -Name python,pythonw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
+powershell -NoProfile -Command "Get-Process -Name python,pythonw,ws_proxy_bridge,ws_proxy_bridge_v3,lgr_login -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
 echo       done
 echo.
 

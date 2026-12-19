@@ -16,6 +16,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
+const BRIDGE_VERSION: u32 = 3;
+
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
     "netease.com",
@@ -33,6 +35,7 @@ const JUNK_HOST_SUFFIXES: &[&str] = &[
     "firebaselogging-pa.googleapis.com",
     "firebaseinstallations.googleapis.com",
     "firebaseremoteconfig.googleapis.com",
+    "mtalk.google.com",
     "unityads.unity3d.com",
     "vungle.com",
     "applovin.com",
@@ -49,10 +52,6 @@ const CRITICAL_GAME_HOST_SUFFIXES: &[&str] = &[
     "linecorp.com",
     "naver.jp",
     "naver.com",
-    "ipify.org",
-    "googleapis.com",
-    "gstatic.com",
-    "google.com",
 ];
 
 #[derive(Clone, Debug)]
@@ -100,6 +99,8 @@ fn load_proxy_pool(path: &PathBuf) -> Vec<ProxyEntry> {
     let mut seen = HashSet::new();
     let mut pool = Vec::new();
     let b64 = base64::engine::general_purpose::STANDARD;
+
+    let mut raw_users: Vec<String> = Vec::new();
 
     for raw_line in content.lines() {
         let ln = raw_line.trim();
@@ -168,17 +169,23 @@ fn load_proxy_pool(path: &PathBuf) -> Vec<ProxyEntry> {
             } else {
                 String::new()
             };
-            let raw = if !user.is_empty() && orig_host == host && orig_host.eq_ignore_ascii_case("p.webshare.io") {
-                format!("{}@{}:{}", user, orig_host, port)
-            } else {
-                format!("{}:{}", orig_host, port)
-            };
+            let raw = format!("{}:{}", orig_host, port);
+            raw_users.push(user);
             pool.push(ProxyEntry {
                 host,
                 port,
                 auth_header,
                 raw,
             });
+        }
+    }
+    let mut raw_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &pool {
+        *raw_counts.entry(entry.raw.clone()).or_insert(0) += 1;
+    }
+    for (entry, user) in pool.iter_mut().zip(raw_users.into_iter()) {
+        if raw_counts.get(&entry.raw).copied().unwrap_or(0) > 1 && !user.is_empty() {
+            entry.raw = format!("{}@{}", user, entry.raw);
         }
     }
     pool
@@ -203,42 +210,78 @@ impl SharedState {
         }
     }
 
-    fn mark_bad(&self, raw: &str, ttl: Duration) {
+    fn prune_and_auto_reset(&self) -> (usize, usize, usize) {
         let now = Instant::now();
-        let mut did_reset = false;
+        let in_use_keys: HashSet<String> = self
+            .in_use
+            .lock()
+            .map(|u| u.keys().cloned().collect())
+            .unwrap_or_default();
+        let in_use_n = in_use_keys.len();
+        let tot = self.total_pool.load(Ordering::Relaxed);
+        let mut cleared = 0usize;
+        let mut bad_n = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
-            g.retain(|_, &mut exp| exp > now);
-            g.insert(raw.to_string(), now + ttl);
-            let tot = self.total_pool.load(Ordering::Relaxed);
-            let in_use_n = self.in_use.lock().map(|u| u.len()).unwrap_or(0);
-            if tot > 0 && in_use_n + g.len() >= tot {
+            g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
+            if !g.is_empty() && tot > in_use_n && in_use_n + g.len() >= tot {
+                cleared = g.len();
                 g.clear();
-                if tot > in_use_n + 1 {
-                    g.insert(raw.to_string(), now + ttl);
-                }
-                did_reset = true;
             }
+            bad_n = g.len();
         }
-        if did_reset {
-            self.log_line("[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ย้าย Proxy ที่พักทั้งหมดกลับมาใช้ใหม่ทันที!");
+        if cleared > 0 {
+            self.log_line(&format!(
+                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาใช้ใหม่ทันที!",
+                cleared
+            ));
         }
+        (in_use_n, bad_n, cleared)
     }
 
-    fn reset_bad_for_pool(&self, pool: &[ProxyEntry], keep_bad: Option<&str>) -> usize {
-        let now = Instant::now();
+    fn clear_all_bad(&self, reason: &str) -> usize {
         let mut cleared = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
-            g.retain(|_, &mut exp| exp > now);
-            for p in pool {
-                if keep_bad == Some(p.raw.as_str()) {
-                    continue;
-                }
-                if g.remove(&p.raw).is_some() {
-                    cleared += 1;
-                }
-            }
+            cleared = g.len();
+            g.clear();
+        }
+        if cleared > 0 {
+            self.log_line(&format!(
+                "[WEBSHARE-RS] [POOL-RESET] ย้าย Proxy ที่พักทั้งหมด ({} IP) กลับมาใช้ใหม่ ({})",
+                cleared, reason
+            ));
         }
         cleared
+    }
+
+    fn mark_bad(&self, raw: &str, ttl: Duration) {
+        if ttl.is_zero() {
+            return;
+        }
+        let now = Instant::now();
+        let in_use_keys: HashSet<String> = self
+            .in_use
+            .lock()
+            .map(|u| u.keys().cloned().collect())
+            .unwrap_or_default();
+        let in_use_n = in_use_keys.len();
+        let tot = self.total_pool.load(Ordering::Relaxed);
+        let mut cleared = 0usize;
+        if let Ok(mut g) = self.bad_proxies.lock() {
+            g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
+            if !in_use_keys.contains(raw) {
+                g.insert(raw.to_string(), now + ttl);
+            }
+            if !g.is_empty() && tot > in_use_n && in_use_n + g.len() >= tot {
+                cleared = g.len();
+                g.clear();
+            }
+        }
+        if cleared > 0 {
+            self.log_line(&format!(
+                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาใช้ใหม่ทันที!",
+                cleared
+            ));
+        }
     }
 
     fn is_bad(&self, raw: &str, now: Instant) -> bool {
@@ -314,14 +357,13 @@ impl DeviceBridge {
         })
     }
 
-    fn claim_in_use(device_id: &str, shared: &SharedState, new_raw: &str, old_raw: Option<&str>) {
+    fn claim_in_use(device_id: &str, shared: &SharedState, new_raw: &str, _old_raw: Option<&str>) {
         if let Ok(mut g) = shared.in_use.lock() {
-            if let Some(old) = old_raw {
-                if g.get(old).map(|d| d.as_str()) == Some(device_id) {
-                    g.remove(old);
-                }
-            }
+            g.retain(|_, owner| owner != device_id);
             g.insert(new_raw.to_string(), device_id.to_string());
+        }
+        if let Ok(mut bad) = shared.bad_proxies.lock() {
+            bad.remove(new_raw);
         }
     }
 
@@ -370,16 +412,32 @@ impl DeviceBridge {
                 return cand;
             }
         }
-        let cleared = shared.reset_bad_for_pool(&pc.pool, exclude_raw);
-        if cleared > 0 {
-            shared.log_line(&format!(
-                "[WEBSHARE-RS] [{}] [POOL-RESET] Proxy สำรองหมด -> ดึง Proxy ที่พัก ({} IP) กลับมาใช้ใหม่ทันที!",
-                device_id, cleared
-            ));
+        shared.clear_all_bad(&format!("pick-exhausted {}", device_id));
+        pc.pool.shuffle(&mut thread_rng());
+        pc.cursor = 0;
+        for idx in 0..n {
+            let cand = pc.pool[idx].clone();
+            if let Some(ex) = exclude_raw {
+                if n > 1 && cand.raw == ex {
+                    continue;
+                }
+            }
+            let owned_by_other = shared
+                .in_use
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cand.raw).cloned())
+                .map(|owner| owner != device_id)
+                .unwrap_or(false);
+            if !owned_by_other {
+                pc.cursor = idx + 1;
+                Self::claim_in_use(device_id, shared, &cand.raw, exclude_raw);
+                return cand;
+            }
         }
         let chosen = fallback_free
             .or(fallback_any)
-            .unwrap_or_else(|| pc.pool[pc.cursor % n].clone());
+            .unwrap_or_else(|| pc.pool[0].clone());
         Self::claim_in_use(device_id, shared, &chosen.raw, exclude_raw);
         chosen
     }
@@ -413,13 +471,13 @@ impl DeviceBridge {
                     }
                 }
             }
-            if !mark_bad_ttl.is_zero() {
-                self.shared.mark_bad(&old_raw, mark_bad_ttl);
-            }
             *lr = Some(now);
             let next = Self::pick_next_inner(&self.device_id, &self.shared, &self.pool_cursor, Some(&old_raw));
             let lbl = next.raw.clone();
             *cur = next;
+            if !mark_bad_ttl.is_zero() {
+                self.shared.mark_bad(&old_raw, mark_bad_ttl);
+            }
             lbl
         };
         if drop_active {
@@ -448,7 +506,7 @@ impl DeviceBridge {
                             "boot-warmup-tcp",
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(300),
+                            Duration::from_secs(75),
                             false,
                         );
                     }
@@ -494,7 +552,7 @@ impl DeviceBridge {
                     "boot-warmup-fail",
                     Duration::ZERO,
                     Some(&proxy_cfg.raw),
-                    Duration::from_secs(300),
+                    Duration::from_secs(75),
                     false,
                 );
             }
@@ -503,8 +561,8 @@ impl DeviceBridge {
     }
 
     async fn open_upstream_connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
-        if is_junk_host(host) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "junk telemetry host"));
+        if is_junk_host(host) || !matches!(port, 80 | 443 | 8080 | 8443) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "junk or non-web port"));
         }
         let critical_host = is_critical_game_host(host);
         if !critical_host && self.shared.is_target_dead(host, port) {
@@ -530,7 +588,7 @@ impl DeviceBridge {
                             &format!("proxy-err:{}", kind_name),
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(180),
+                            Duration::from_secs(75),
                             false,
                         );
                     }
@@ -543,7 +601,7 @@ impl DeviceBridge {
                             "proxy-err:TimeoutError",
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(180),
+                            Duration::from_secs(60),
                             false,
                         );
                     }
@@ -597,7 +655,7 @@ impl DeviceBridge {
                                 &format!("proxy-non200:{}", &status_ln.chars().take(24).collect::<String>()),
                                 Duration::ZERO,
                                 Some(&proxy_cfg.raw),
-                                Duration::from_secs(180),
+                                Duration::from_secs(75),
                                 false,
                             );
                         }
@@ -612,7 +670,7 @@ impl DeviceBridge {
                         &format!("connect-non200->{}", host),
                         Duration::ZERO,
                         Some(&proxy_cfg.raw),
-                        Duration::from_secs(60),
+                        Duration::from_secs(45),
                         false,
                     );
                 }
@@ -631,7 +689,7 @@ impl DeviceBridge {
                                 &format!("proxy-err:{}", kind_name),
                                 Duration::ZERO,
                                 Some(&proxy_cfg.raw),
-                                Duration::from_secs(180),
+                                Duration::from_secs(60),
                                 false,
                             );
                         }
@@ -647,7 +705,7 @@ impl DeviceBridge {
                             &format!("target-err:{}", host),
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(60),
+                            Duration::from_secs(45),
                             false,
                         );
                     }
@@ -666,7 +724,7 @@ impl DeviceBridge {
                             &format!("target-timeout:{}", host),
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(if critical_host { 180 } else { 60 }),
+                            Duration::from_secs(if critical_host { 60 } else { 45 }),
                             false,
                         );
                     }
@@ -935,11 +993,11 @@ fn rotate_for(bridges: &HashMap<String, Arc<DeviceBridge>>, reason: &str) {
         || low.contains("login-failed");
     let cd = if is_hard { Duration::from_secs(2) } else { Duration::from_secs(12) };
     let bad_ttl = if is_hard && !low.contains("reroll") {
-        Duration::from_secs(180)
+        Duration::from_secs(90)
     } else if low.contains("reroll") {
         Duration::ZERO
     } else {
-        Duration::from_secs(60)
+        Duration::from_secs(45)
     };
     let mut matched = false;
     for (dev, br) in bridges {
@@ -1024,6 +1082,9 @@ async fn run_control_server(
                 }
                 rotate_for(&bridges_c, &reason);
                 "{\"ok\":true}".to_string()
+            } else if path.starts_with("/reset") {
+                let cleared = shared_c.clear_all_bad("api-reset");
+                format!("{{\"ok\":true,\"cleared\":{}}}", cleared)
             } else if path.starts_with("/status") {
                 let mut m = Map::new();
                 for (dev, br) in bridges_c.iter() {
@@ -1033,16 +1094,10 @@ async fn run_control_server(
                     info.insert("active".into(), Value::from(br.active_conns.load(Ordering::Relaxed)));
                     m.insert(dev.clone(), Value::Object(info));
                 }
-                let bad_n = shared_c
-                    .bad_proxies
-                    .lock()
-                    .map(|mut g| {
-                        let now = Instant::now();
-                        g.retain(|_, &mut exp| exp > now);
-                        g.len()
-                    })
-                    .unwrap_or(0);
+                let (_, bad_n, _) = shared_c.prune_and_auto_reset();
                 m.insert("__bad_proxies__".into(), Value::from(bad_n));
+                m.insert("__total_pool__".into(), Value::from(shared_c.total_pool.load(Ordering::Relaxed)));
+                m.insert("__bridge_version__".into(), Value::from(BRIDGE_VERSION));
                 Value::Object(m).to_string()
             } else if path.starts_with("/shutdown") {
                 let _ = shutdown_c.send(true);
@@ -1069,10 +1124,19 @@ async fn main() {
     let mut ports_file = PathBuf::from(".webshare_ports.json");
     let mut trigger_file = PathBuf::from(".webshare_rotate_trigger");
     let mut shard_spec = env::var("LGR_PROXY_SHARD").unwrap_or_default();
+    let mut watch_stdin = false;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--version" | "-V" => {
+                println!("ws_proxy_bridge {}", BRIDGE_VERSION);
+                std::process::exit(0);
+            }
+            "--watch-stdin" => {
+                watch_stdin = true;
+                i += 1;
+            }
             "--proxy-file" if i + 1 < args.len() => {
                 proxy_file = PathBuf::from(&args[i + 1]);
                 i += 2;
@@ -1138,22 +1202,14 @@ async fn main() {
 
     let shared = Arc::new(SharedState::new(base_pool.len()));
     let n_dev = devices.len();
-    let dedicated = base_pool.len() >= n_dev * 2;
-    if dedicated {
-        shared.log_line(&format!(
-            "[WEBSHARE-RS] Rust Async Bridge พร้อม | แยกพูลส่วนตัว: {} จอ x ~{} IP/จอ ({})",
-            n_dev,
-            base_pool.len() / n_dev,
-            shard_label
-        ));
-    } else {
-        base_pool.shuffle(&mut thread_rng());
-        shared.log_line(&format!(
-            "[WEBSHARE-RS] Rust Async Bridge พร้อม | พูลรวม {} IP + in_use lock ({})",
-            base_pool.len(),
-            shard_label
-        ));
-    }
+    base_pool.shuffle(&mut thread_rng());
+    shared.log_line(&format!(
+        "[WEBSHARE-RS] Rust Async Bridge v{} พร้อม | พูลรวม {} IP ({} จอ, in_use lock + auto-reset เมื่อสำรอง=0 | {})",
+        BRIDGE_VERSION,
+        base_pool.len(),
+        n_dev,
+        shard_label
+    ));
 
     let shared_cursor = Arc::new(Mutex::new(PoolCursor {
         pool: base_pool.clone(),
@@ -1163,28 +1219,11 @@ async fn main() {
     let mut bridges_map: HashMap<String, Arc<DeviceBridge>> = HashMap::new();
     let mut ports_json = Map::new();
 
-    for (idx_dev, dev) in devices.iter().enumerate() {
+    for (_idx_dev, dev) in devices.iter().enumerate() {
         let listener = TcpListener::bind("0.0.0.0:0").await.expect("bind device listener");
         let local_port = listener.local_addr().unwrap().port();
-        let (dev_cursor, pool_len) = if dedicated {
-            let mut sub: Vec<ProxyEntry> = base_pool
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| i % n_dev == idx_dev)
-                .map(|(_, p)| p.clone())
-                .collect();
-            sub.shuffle(&mut thread_rng());
-            let plen = sub.len();
-            (
-                Arc::new(Mutex::new(PoolCursor {
-                    pool: sub,
-                    cursor: 0,
-                })),
-                plen,
-            )
-        } else {
-            (Arc::clone(&shared_cursor), base_pool.len())
-        };
+        let dev_cursor = Arc::clone(&shared_cursor);
+        let pool_len = base_pool.len();
 
         let br = DeviceBridge::new(dev.clone(), local_port, Arc::clone(&shared), dev_cursor);
         shared.log_line(&format!(
@@ -1217,6 +1256,7 @@ async fn main() {
         .expect("bind control listener");
     let ctrl_port = ctrl_listener.local_addr().unwrap().port();
     ports_json.insert("__control_port__".into(), Value::from(ctrl_port));
+    ports_json.insert("__bridge_version__".into(), Value::from(BRIDGE_VERSION));
 
     // Parallel boot pre-warmup: verify every device's initial proxy can CONNECT to LINE Rangers API before workers launch
     {
@@ -1246,6 +1286,34 @@ async fn main() {
         Arc::clone(&shared),
         shutdown_tx.clone(),
     ));
+
+    // Background maintenance: prune expired rested proxies and auto-reset immediately if spare == 0
+    let shared_maint = Arc::clone(&shared);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = shared_maint.prune_and_auto_reset();
+        }
+    });
+
+    // Exit automatically when parent python.exe closes/crashes/gets killed (prevents locked exe during autoupdate)
+    if watch_stdin {
+        let shutdown_stdin = shutdown_tx.clone();
+        std::thread::spawn(move || {
+            let mut stdin = io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match io::Read::read(&mut stdin, &mut buf) {
+                    Ok(0) | Err(_) => {
+                        let _ = shutdown_stdin.send(true);
+                        std::thread::sleep(Duration::from_millis(150));
+                        std::process::exit(0);
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+    }
 
     // Fallback trigger file watcher
     let bridges_trig = Arc::clone(&bridges_arc);

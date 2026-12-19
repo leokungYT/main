@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.101"
+BOT_VERSION = "5.9.102"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -717,9 +717,11 @@ class _WebshareProxyBridge:
 
     def _claim_in_use(self, new_raw, old_raw=None):
         with self._in_use_lock:
-            if old_raw and self._in_use.get(old_raw) == self.device_id:
-                del self._in_use[old_raw]
+            for _k in [r for r, d in self._in_use.items() if d == self.device_id]:
+                del self._in_use[_k]
             self._in_use[new_raw] = self.device_id
+        with self._bad_lock:
+            self._bad_proxies.pop(new_raw, None)
 
     def _release_in_use(self):
         with self._in_use_lock:
@@ -759,24 +761,49 @@ class _WebshareProxyBridge:
                     self._claim_in_use(raw, old_raw=exclude_raw)
                     return cand
             with self._bad_lock:
-                cleared = 0
-                for _p in self._pool:
-                    _r = _p["raw"]
-                    if exclude_raw and _r == exclude_raw:
-                        continue
-                    if _r in self._bad_proxies:
-                        del self._bad_proxies[_r]
-                        cleared += 1
+                cleared = len(self._bad_proxies)
+                self._bad_proxies.clear()
             if cleared > 0:
-                print(f"[WEBSHARE] [{self.device_id}] [POOL-RESET] Proxy สำรองหมด -> ดึง Proxy ที่พัก ({cleared} IP) กลับมาใช้ใหม่ทันที!")
-            chosen = fallback_free or fallback_any or self._pool[self._cursor_ref[0] % n]
+                print(f"[WEBSHARE] [{self.device_id}] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({cleared} IP) กลับมาใช้ใหม่ทันที!")
+            try:
+                _random.SystemRandom().shuffle(self._pool)
+            except Exception:
+                _random.shuffle(self._pool)
+            self._cursor_ref[0] = 0
+            for _i, cand in enumerate(self._pool):
+                raw = cand["raw"]
+                if exclude_raw and n > 1 and raw == exclude_raw:
+                    continue
+                with self._in_use_lock:
+                    owner = self._in_use.get(raw)
+                if owner is None or owner == self.device_id:
+                    self._cursor_ref[0] = _i + 1
+                    self._claim_in_use(raw, old_raw=exclude_raw)
+                    return cand
+            chosen = fallback_free or fallback_any or self._pool[0]
             self._claim_in_use(chosen["raw"], old_raw=exclude_raw)
             return chosen
 
-    def mark_bad(self, raw, ttl_sec=300.0):
+    def mark_bad(self, raw, ttl_sec=75.0):
         import time as _t
+        if ttl_sec <= 0:
+            return
+        now = _t.time()
+        with self._in_use_lock:
+            in_use_keys = set(self._in_use.keys())
+        in_use_n = len(in_use_keys)
+        tot = len(self._pool)
+        cleared = 0
         with self._bad_lock:
-            self._bad_proxies[raw] = _t.time() + ttl_sec
+            for _k in [k for k, exp in self._bad_proxies.items() if exp <= now or k in in_use_keys]:
+                del self._bad_proxies[_k]
+            if raw not in in_use_keys:
+                self._bad_proxies[raw] = now + ttl_sec
+            if self._bad_proxies and tot > in_use_n and (in_use_n + len(self._bad_proxies)) >= tot:
+                cleared = len(self._bad_proxies)
+                self._bad_proxies.clear()
+        if cleared > 0:
+            print(f"[WEBSHARE] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({cleared} IP) กลับมาใช้ใหม่ทันที!")
 
     def _is_target_dead(self, host, port):
         import time as _t
@@ -828,11 +855,11 @@ class _WebshareProxyBridge:
                 return old_raw
             if cooldown_sec > 0 and (now - self._last_rotate_ts < cooldown_sec):
                 return None
-            if mark_current_bad_ttl > 0:
-                self.mark_bad(old_raw, ttl_sec=mark_current_bad_ttl)
             self._last_rotate_ts = now
             self._current = self._pick_next(exclude_raw=old_raw)
             lbl = self._current["raw"]
+            if mark_current_bad_ttl > 0:
+                self.mark_bad(old_raw, ttl_sec=mark_current_bad_ttl)
         if drop_active:
             self._drop_active_upstreams()
         msg = f"[WEBSHARE] [{self.device_id}] สลับ Proxy -> {lbl}" + (f" ({reason})" if reason else "") + "\n"
@@ -919,14 +946,14 @@ class _WebshareProxyBridge:
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "app-measurement.com", "firebaselogging-pa.googleapis.com",
         "firebaseinstallations.googleapis.com", "firebaseremoteconfig.googleapis.com",
+        "mtalk.google.com",
         "unityads.unity3d.com", "vungle.com", "applovin.com", "ironsrc.com",
         "admob.com", "mopub.com", "scorecardresearch.com",
     )
 
     _CRITICAL_GAME_HOST_SUFFIXES = (
         "line-apps.com", "line.me", "line-scdn.net", "linecorp.com",
-        "naver.jp", "naver.com", "ipify.org",
-        "googleapis.com", "gstatic.com", "google.com",
+        "naver.jp", "naver.com",
     )
 
     @classmethod
@@ -991,7 +1018,7 @@ class _WebshareProxyBridge:
                     "boot-warmup-fail",
                     cooldown_sec=0.0,
                     expected_raw=proxy_cfg["raw"],
-                    mark_current_bad_ttl=300.0,
+                    mark_current_bad_ttl=75.0,
                     drop_active=False,
                 )
         return False
@@ -999,8 +1026,8 @@ class _WebshareProxyBridge:
     def _open_upstream_connect(self, host, port):
         import socket as _sock
         import base64 as _b64
-        if self._is_junk_host(host):
-            raise OSError(f"blocked junk telemetry host {host}:{port}")
+        if self._is_junk_host(host) or int(port) not in (80, 443, 8080, 8443):
+            raise OSError(f"blocked junk/non-web host {host}:{port}")
         critical_host = self._is_critical_game_host(host)
         if not critical_host and self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
@@ -1056,7 +1083,7 @@ class _WebshareProxyBridge:
                             f"proxy-non200:{status_ln.decode('latin-1', 'ignore')[:24]}",
                             cooldown_sec=0.0,
                             expected_raw=proxy_cfg["raw"],
-                            mark_current_bad_ttl=180.0,
+                            mark_current_bad_ttl=75.0,
                             drop_active=False,
                         )
                     continue
@@ -1068,7 +1095,7 @@ class _WebshareProxyBridge:
                     f"connect-non200->{host}",
                     cooldown_sec=0.0,
                     expected_raw=proxy_cfg["raw"],
-                    mark_current_bad_ttl=60.0,
+                    mark_current_bad_ttl=45.0,
                 )
             except Exception as e:
                 last_err = e
@@ -1083,7 +1110,7 @@ class _WebshareProxyBridge:
                             f"proxy-err:{type(e).__name__}",
                             cooldown_sec=0.0,
                             expected_raw=proxy_cfg["raw"],
-                            mark_current_bad_ttl=180.0,
+                            mark_current_bad_ttl=60.0,
                             drop_active=False,
                         )
                     continue
@@ -1096,7 +1123,7 @@ class _WebshareProxyBridge:
                         f"target-timeout:{host}",
                         cooldown_sec=0.0,
                         expected_raw=proxy_cfg["raw"],
-                        mark_current_bad_ttl=60.0,
+                        mark_current_bad_ttl=45.0,
                     )
         raise last_err or OSError("upstream proxy connect failed")
 
@@ -1317,43 +1344,25 @@ class _WebshareProxyManager:
             except Exception:
                 pass
 
-        # 2) แยกพูล IP ส่วนตัวให้แต่ละจอ 100% ไม่ซ้ำกัน (ถ้ามี IP >= 2 เท่าของจำนวนจอ)
-        #    และใช้ in_use lock กันชนซ้ำอีกชั้นทุกครั้งที่สลับ IP
+        # 2) ใช้พูลรวมทุกจอ + in_use lock กันชนซ้ำ 100% + auto-reset ทันทีเมื่อสำรองเหลือ 0
         dev_list = list(devices)
-        n_dev = len(dev_list)
-        dedicated = (n_dev > 0 and len(self.pool) >= n_dev * 2)
-        if dedicated:
-            print(f"[WEBSHARE] แยกพูล IP ส่วนตัว: {n_dev} จอ x ~{len(self.pool) // n_dev} IP/จอ (ไม่ซ้ำกัน 100% | {shard_label})")
-        else:
-            try:
-                _random.SystemRandom().shuffle(self.pool)
-            except Exception:
-                _random.shuffle(self.pool)
-            print(f"[WEBSHARE] ใช้พูลรวม {len(self.pool)} IP + in_use lock กันชน ({shard_label})")
+        try:
+            _random.SystemRandom().shuffle(self.pool)
+        except Exception:
+            _random.shuffle(self.pool)
+        print(f"[WEBSHARE] ใช้พูลรวม {len(self.pool)} IP ({len(dev_list)} จอ, in_use lock + auto-reset เมื่อสำรอง=0 | {shard_label})")
 
         ports_map = {}
-        for idx_dev, dev in enumerate(dev_list):
-            if dedicated:
-                dev_pool = [p for i, p in enumerate(self.pool) if (i % n_dev) == idx_dev]
-                try:
-                    _random.SystemRandom().shuffle(dev_pool)
-                except Exception:
-                    _random.shuffle(dev_pool)
-                dev_cursor = [0]
-                dev_cursor_lock = _thr.Lock()
-            else:
-                dev_pool = self.pool
-                dev_cursor = self.cursor
-                dev_cursor_lock = self.cursor_lock
+        for dev in dev_list:
             br = _WebshareProxyBridge(
-                dev, dev_pool, dev_cursor, dev_cursor_lock,
+                dev, self.pool, self.cursor, self.cursor_lock,
                 self.bad_proxies, self.bad_lock,
                 self.dead_targets, self.dead_targets_lock,
                 self.in_use, self.in_use_lock,
             )
             self.bridges[dev] = br
             ports_map[dev] = br.local_port
-            print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()} (pool {len(dev_pool)} IP)")
+            print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()} (pool {len(self.pool)} IP)")
 
         # Parallel boot warmup: ตรวจ Proxy เริ่มต้นของทุกจอว่า CONNECT เข้าเกมได้จริงก่อนเริ่มบอท
         try:
@@ -1384,7 +1393,7 @@ class _WebshareProxyManager:
         low = reason_s.lower()
         is_hard = any(k in low for k in ("alert2-clear", "reroll", "force-stop", "fixid-15", "login-failed"))
         cd = 2.0 if is_hard else cooldown_sec
-        bad_ttl = 180.0 if (is_hard and "reroll" not in low) else mark_bad_ttl
+        bad_ttl = 90.0 if (is_hard and "reroll" not in low) else (0.0 if "reroll" in low else min(float(mark_bad_ttl), 45.0))
         do_drop = True if is_hard else drop_active
         matched = False
         for dev, br in self.bridges.items():
@@ -1424,6 +1433,26 @@ class _WebshareProxyManager:
                 pass
             _t.sleep(0.5)
 
+    def get_proxy_stats(self):
+        import time as _t
+        now = _t.time()
+        total = len(self.pool)
+        with self.in_use_lock:
+            in_use_keys = set(self.in_use.keys())
+        used = max(len(self.bridges), len(in_use_keys)) if self.bridges else len(in_use_keys)
+        cleared = 0
+        with self.bad_lock:
+            for _k in [k for k, exp in self.bad_proxies.items() if exp <= now or k in in_use_keys]:
+                del self.bad_proxies[_k]
+            if self.bad_proxies and total > used and (used + len(self.bad_proxies)) >= total:
+                cleared = len(self.bad_proxies)
+                self.bad_proxies.clear()
+            bad = len(self.bad_proxies)
+        if cleared > 0:
+            print(f"[WEBSHARE] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({cleared} IP) กลับมาใช้ใหม่ทันที!")
+        spare = max(0, total - used - bad)
+        return {"total": total, "used": used, "bad": bad, "spare": spare}
+
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
         if _ACTIVE_WEBSHARE_MANAGER is self:
@@ -1437,11 +1466,62 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
+    MIN_BRIDGE_VERSION = 3
+
     @staticmethod
-    def find_exe():
+    def _kill_running_bridges():
+        if os.name != "nt":
+            return
+        _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        for _im in ("ws_proxy_bridge.exe", "ws_proxy_bridge_v3.exe"):
+            try:
+                subprocess.run(["taskkill", "/F", "/IM", _im], capture_output=True, timeout=3, check=False, **_kw)
+            except Exception:
+                pass
+
+    @classmethod
+    def find_exe(cls):
+        import hashlib as _hl
+        import time as _t
         base = os.path.dirname(os.path.abspath(__file__))
+        cls._kill_running_bridges()
+
+        # อัปเดต bin/ws_proxy_bridge.exe อัตโนมัติจาก _ws_bridge_bin.py (แก้ปัญหา autoupdate.bat ตัวเก่าข้าม/ติดล็อกไฟล์ .exe)
+        try:
+            import _ws_bridge_bin as _wbb
+            expected_sha = getattr(_wbb, "BRIDGE_SHA256", "")
+            if expected_sha:
+                bin_dir = os.path.join(base, "bin")
+                os.makedirs(bin_dir, exist_ok=True)
+                targets = (
+                    os.path.join(bin_dir, "ws_proxy_bridge.exe"),
+                    os.path.join(bin_dir, "ws_proxy_bridge_v3.exe"),
+                )
+                for p in targets:
+                    if os.path.isfile(p):
+                        try:
+                            with open(p, "rb") as _fh:
+                                if _hl.sha256(_fh.read()).hexdigest().lower() == expected_sha.lower():
+                                    return p
+                        except Exception:
+                            pass
+                raw_bytes = _wbb.get_exe_bytes()
+                for p in targets:
+                    for _ in range(3):
+                        try:
+                            with open(p, "wb") as _fw:
+                                _fw.write(raw_bytes)
+                            print(f"[WEBSHARE] อัปเดต {os.path.basename(p)} เป็นเวอร์ชันล่าสุด (v{cls.MIN_BRIDGE_VERSION}) เรียบร้อย ✓")
+                            return p
+                        except OSError:
+                            cls._kill_running_bridges()
+                            _t.sleep(0.4)
+        except Exception as _e:
+            print(f"[WEBSHARE] auto-extract ws_proxy_bridge skip: {_e}")
+
         for rel in (
             os.path.join("bin", "ws_proxy_bridge.exe"),
+            os.path.join("bin", "ws_proxy_bridge_v3.exe"),
             "ws_proxy_bridge.exe",
             os.path.join("ws_proxy_bridge", "target", "release", "ws_proxy_bridge.exe"),
         ):
@@ -1451,6 +1531,7 @@ class _RustWebshareProxyManager:
         return None
 
     def __init__(self, exe_path, devices, proxy_file=None):
+        import atexit as _atexit
         import threading as _thr
         import time as _t
         self._script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1458,6 +1539,7 @@ class _RustWebshareProxyManager:
         self._trigger_path = os.path.join(self._script_dir, ".webshare_rotate_trigger")
         self._control_port = 0
         self._proc = None
+        self._stdin_pipe = None
 
         if not proxy_file:
             for cand in (
@@ -1473,7 +1555,7 @@ class _RustWebshareProxyManager:
         if os.name == "nt":
             try:
                 _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
-                subprocess.run(["taskkill", "/F", "/IM", "ws_proxy_bridge.exe"], capture_output=True, timeout=3, check=False, **_kw)
+                self._kill_running_bridges()
                 subprocess.run(
                     ["netsh", "advfirewall", "firewall", "add", "rule",
                      "name=LGR_Rust_Webshare", "dir=in", "action=allow",
@@ -1485,6 +1567,7 @@ class _RustWebshareProxyManager:
 
         cmd = [
             exe_path,
+            "--watch-stdin",
             "--proxy-file", proxy_file,
             "--devices", ",".join(devices),
             "--ports-file", self._ports_path,
@@ -1497,6 +1580,7 @@ class _RustWebshareProxyManager:
         kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         self._proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1505,6 +1589,8 @@ class _RustWebshareProxyManager:
             bufsize=1,
             **kw,
         )
+        self._stdin_pipe = self._proc.stdin
+        _atexit.register(self.stop)
 
         ready_evt = _thr.Event()
         ready_data = {}
@@ -1537,7 +1623,11 @@ class _RustWebshareProxyManager:
             self.stop()
             raise RuntimeError("ws_proxy_bridge.exe did not become ready within 25s")
 
+        bridge_ver = int(ready_data.pop("__bridge_version__", 0) or 0)
         self._control_port = int(ready_data.pop("__control_port__", 0) or 0)
+        if bridge_ver < self.MIN_BRIDGE_VERSION:
+            self.stop()
+            raise RuntimeError(f"outdated ws_proxy_bridge.exe (v{bridge_ver} < v{self.MIN_BRIDGE_VERSION})")
         self._devices_count = len([k for k in ready_data.keys() if not str(k).startswith("__")])
         self._total_pool = 0
         try:
@@ -1573,6 +1663,15 @@ class _RustWebshareProxyManager:
                 if isinstance(data, dict):
                     used = sum(1 for k in data.keys() if not str(k).startswith("__"))
                     bad = int(data.get("__bad_proxies__", 0) or 0)
+                    if data.get("__total_pool__"):
+                        total = int(data.get("__total_pool__") or total)
+                    if total > used and bad > 0 and (used + bad) >= total:
+                        try:
+                            with _ur.urlopen(f"http://127.0.0.1:{self._control_port}/reset", timeout=0.5) as _rr:
+                                _rr.read(128)
+                            bad = 0
+                        except Exception:
+                            pass
             except Exception:
                 pass
         spare = max(0, total - used - bad)
@@ -1604,6 +1703,12 @@ class _RustWebshareProxyManager:
                     _r.read(64)
             except Exception:
                 pass
+        if getattr(self, "_stdin_pipe", None) is not None:
+            try:
+                self._stdin_pipe.close()
+            except Exception:
+                pass
+            self._stdin_pipe = None
         if self._proc is not None:
             try:
                 self._proc.terminate()
@@ -4200,8 +4305,15 @@ if GUI_AVAILABLE:
             if messagebox.askokcancel("Quit", "คุณต้องการหยุดบอทและปิดโปรแกรมใช่หรือไม่?\n(จะทำการ Kill ADB และ Python ทั้งหมด)"):
                 print("[GUI] Shutting down... Killing background processes.")
                 try:
-                    # Kill ADB and Python processes on Windows
+                    if _ACTIVE_WEBSHARE_MANAGER is not None:
+                        _ACTIVE_WEBSHARE_MANAGER.stop()
+                except Exception:
+                    pass
+                try:
+                    # Kill ADB and Proxy Bridge processes on Windows
                     if os.name == 'nt':
+                        subprocess.run("taskkill /F /IM ws_proxy_bridge.exe /T", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        subprocess.run("taskkill /F /IM ws_proxy_bridge_v3.exe /T", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         subprocess.run("taskkill /F /IM adb.exe /T", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         # We don't kill python.exe here because it would kill THIS process too early.
                         # We use os._exit(0) at the end.
