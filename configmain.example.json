@@ -86,11 +86,34 @@
     "adb_backoff_delay": 1.0,
     "adb_backoff_sec": 60,
     "HERO_MAPPING": {
-        "gachahero1": "DekuU+",
-        "gachahero2": "Deku+",
-        "gachahero3": "bakugo+",
-        "gachahero4": "bakugoU+"
+        "gachahero1": {
+            "name": "DekuU+",
+            "enabled": 1
+        },
+        "gachahero2": {
+            "name": "Deku+",
+            "enabled": 1
+        },
+        "gachahero3": {
+            "name": "bakugo+",
+            "enabled": 0
+        },
+        "gachahero4": {
+            "name": "bakugoU+",
+            "enabled": 0
+        },
+        "gachahero5": {
+            "name": "gachahero5+",
+            "enabled": 1
+        },
+        "gachahero6": {
+            "name": "gachahero6+",
+            "enabled": 1
+        }
     },
+    "swap_slot": 0,
+    "gachahero5_name": "gachahero5+",
+    "gachahero6_name": "gachahero6+",
     "warp_autostart": 0,
     "windscribe_autostart": 0,
     "windscribe_location": "best",

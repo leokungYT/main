@@ -449,6 +449,16 @@ impl eframe::App for LgrLoginApp {
                         cols[1].checkbox(&mut self.cfg_edit.auto_cap, "🧩 Auto-Cap Scan");
                         cols[1].checkbox(&mut self.cfg_edit.find_ranger, "🔍 Find Ranger Scan");
                         cols[1].checkbox(&mut self.cfg_edit.check_gear, "🛡 Check Gear Scan");
+                        cols[1].separator();
+
+                        cols[1].strong("🦸 ตั้งชื่อตัวหลัก (HERO_MAPPING: gachahero1–6)");
+                        for h in &mut self.cfg_edit.hero_mapping {
+                            cols[1].horizontal(|ui| {
+                                ui.checkbox(&mut h.enabled, "");
+                                ui.monospace(format!("{:<11}", h.stem));
+                                ui.add(egui::TextEdit::singleline(&mut h.name).desired_width(130.0));
+                            });
+                        }
                     });
                 });
             }

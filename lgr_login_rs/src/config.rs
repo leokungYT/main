@@ -254,7 +254,7 @@ impl AppConfig {
             }
         }
 
-        // HERO_MAPPING
+        // HERO_MAPPING (ensure gachahero1..6 always exist + sync gachahero5_name / gachahero6_name)
         if let Some(Value::Object(hm)) = v.get("HERO_MAPPING") {
             let mut keys: Vec<&String> = hm.keys().collect();
             keys.sort();
@@ -280,6 +280,24 @@ impl AppConfig {
                 }
             }
         }
+        for idx in 1..=6 {
+            let hk = format!("gachahero{}", idx);
+            let top_key = format!("{}_name", hk);
+            let top_nm = v.get(&top_key).and_then(|x| x.as_str()).map(|s| s.trim().to_string()).unwrap_or_default();
+            if let Some(existing) = cfg.hero_mapping.iter_mut().find(|e| e.stem == hk) {
+                if !top_nm.is_empty() && (existing.name == hk || existing.name == format!("{}+", hk)) {
+                    existing.name = top_nm;
+                }
+            } else {
+                let def_nm = if !top_nm.is_empty() { top_nm } else { format!("{}+", hk) };
+                cfg.hero_mapping.push(HeroEntry {
+                    stem: hk,
+                    name: def_nm,
+                    enabled: true,
+                });
+            }
+        }
+        cfg.hero_mapping.sort_by(|a, b| a.stem.cmp(&b.stem));
 
         cfg
     }
@@ -331,6 +349,21 @@ impl AppConfig {
             .unwrap_or_default();
         at_map.insert("enabled".into(), b(self.auto_trade_enabled));
         root.insert("auto_trade".into(), Value::Object(at_map));
+
+        let mut hm_map = root
+            .get("HERO_MAPPING")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for h in &self.hero_mapping {
+            let mut obj = Map::new();
+            obj.insert("name".into(), Value::from(h.name.clone()));
+            obj.insert("enabled".into(), Value::from(if h.enabled { 1 } else { 0 }));
+            hm_map.insert(h.stem.clone(), Value::Object(obj));
+            if h.stem == "gachahero5" || h.stem == "gachahero6" {
+                root.insert(format!("{}_name", h.stem), Value::from(h.name.clone()));
+            }
+        }
+        root.insert("HERO_MAPPING".into(), Value::Object(hm_map));
 
         let out = serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())?;
         fs::write("configmain.json", out).map_err(|e| e.to_string())

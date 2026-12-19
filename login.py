@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.85"
+BOT_VERSION = "5.9.86"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -2906,6 +2906,20 @@ if GUI_AVAILABLE:
             self.add_switch(scroll_frame, "สุ่มตัว (Swap Shop)", "swap_shop")
             self.add_switch(scroll_frame, "สุ่มตัว Event", "swap_shopevent")
             self.add_switch(scroll_frame, "สลับตู้หลัก/รอง (swap_slot)", "swap_slot")
+            _hm_cur = self.cfg.get("HERO_MAPPING") if isinstance(self.cfg.get("HERO_MAPPING"), dict) else {}
+            self.swap_slot_hero_entries = {}
+            for _hkey in ("gachahero5", "gachahero6"):
+                _fallback_nm = str(self.cfg.get(f"{_hkey}_name") or f"{_hkey}+").strip()
+                _disp_nm, _is_en = _parse_hero_mapping_entry(_hm_cur.get(_hkey, {"name": _fallback_nm, "enabled": 1}), _fallback_nm)
+                _hf = ctk.CTkFrame(scroll_frame, fg_color="transparent")
+                _hf.pack(fill="x", padx=40, pady=(0, 3))
+                ctk.CTkLabel(_hf, text=f"↳ ชื่อ {_hkey}:", anchor="w", width=115).pack(side="left")
+                _he = ctk.CTkEntry(_hf, width=130)
+                _he.insert(0, _disp_nm)
+                _he.pack(side="left", padx=5)
+                _hev = ctk.BooleanVar(value=_is_en)
+                ctk.CTkSwitch(_hf, text="ค้นหา", width=65, variable=_hev).pack(side="left", padx=5)
+                self.swap_slot_hero_entries[_hkey] = (_he, _hev)
             self.add_switch(scroll_frame, "🧩 Auto-Cap (จัดทีมหลัง login)", "auto_cap")
             _ac_frame = ctk.CTkFrame(scroll_frame, fg_color="transparent")
             _ac_frame.pack(fill="x", padx=40, pady=(0, 4))
@@ -3224,6 +3238,25 @@ if GUI_AVAILABLE:
                 low_cfg["enabled"] = 1 if self.hero_low_mode.get() else 0
                 self.cfg["Hero_low"] = low_cfg
 
+                # บันทึกชื่อ + สถานะค้นหาของ gachahero5 / gachahero6 (ซิงค์กับ HERO_MAPPING บนดิสก์ล่าสุดไม่ให้ทับ gachahero1-4)
+                try:
+                    _disk_cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
+                    if os.path.exists(_disk_cfg_path):
+                        with open(_disk_cfg_path, "r", encoding="utf-8") as _df:
+                            _disk_hm = (json.load(_df) or {}).get("HERO_MAPPING")
+                            if isinstance(_disk_hm, dict):
+                                self.cfg["HERO_MAPPING"] = _disk_hm
+                except Exception:
+                    pass
+                _hm_save = self.cfg.get("HERO_MAPPING")
+                if not isinstance(_hm_save, dict):
+                    _hm_save = {}
+                for _hkey, (_he, _hev) in getattr(self, "swap_slot_hero_entries", {}).items():
+                    _nm_val = _he.get().strip() or f"{_hkey}+"
+                    _hm_save[_hkey] = {"name": _nm_val, "enabled": 1 if _hev.get() else 0}
+                    self.cfg[f"{_hkey}_name"] = _nm_val
+                self.cfg["HERO_MAPPING"] = _hm_save
+
                 try:
                     self.cfg["scan_interval"] = float(self.scan_interval_entry.get())
                 except:
@@ -3366,7 +3399,7 @@ if GUI_AVAILABLE:
             desc_frame.pack(fill="x", padx=10, pady=(10, 5))
             ctk.CTkLabel(
                 desc_frame, 
-                text="📌 ตั้งชื่อ Ranger ที่จะบันทึก\\n📂 รูปอยู่ที่: img/ranger/gachaheroX.png\\n💡 เปลี่ยนรูปได้ง่าย แค่วางไฟล์ใหม่ทับ", 
+                text="📌 ตั้งชื่อ Ranger ที่จะบันทึก (gachahero1–6)\n📂 รูปอยู่ที่: img/ranger-gacha/gachahero1..6 (.png / .bmp / .jpg)\n💡 swap_slot=1: เจอ gachahero1/2 -> ไปตู้ gachaslotnew2 | เจอ gachahero5/6 -> ไปตู้ gachaslotnew3", 
                 font=ctk.CTkFont(size=11),
                 text_color="gray",
                 justify="left"
@@ -3375,7 +3408,18 @@ if GUI_AVAILABLE:
             ctk.CTkLabel(tab, text="รูป → ชื่อ Ranger", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=5)
             
             self.hero_entries = {}
-            hero_mapping = self.cfg.get("HERO_MAPPING", {})
+            hero_mapping = dict(self.cfg.get("HERO_MAPPING") or {})
+            for _i in range(1, 7):
+                _hk = f"gachahero{_i}"
+                if _hk not in hero_mapping:
+                    _def_nm = str(self.cfg.get(f"{_hk}_name") or f"{_hk}+").strip()
+                    hero_mapping[_hk] = {"name": _def_nm, "enabled": 1}
+            if os.path.isdir("img/ranger-gacha"):
+                for _fn in sorted(os.listdir("img/ranger-gacha")):
+                    if _fn.lower().startswith("gachahero") and _fn.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
+                        _st = os.path.splitext(_fn)[0]
+                        if _st not in hero_mapping:
+                            hero_mapping[_st] = {"name": f"{_st}+", "enabled": 1}
             
             scroll = ctk.CTkScrollableFrame(tab, width=480, height=300)
             scroll.pack(fill="both", expand=True, padx=10)
@@ -3491,10 +3535,13 @@ if GUI_AVAILABLE:
             try:
                 hero_mapping = {}
                 for img, (entry, en_var) in self.hero_entries.items():
+                    _nm = entry.get().strip()
                     hero_mapping[img] = {
-                        "name": entry.get().strip(),
+                        "name": _nm,
                         "enabled": 1 if en_var.get() else 0
                     }
+                    if img in ("gachahero5", "gachahero6") and _nm:
+                        self.cfg[f"{img}_name"] = _nm
                 self.cfg["HERO_MAPPING"] = hero_mapping
 
                 # Hero_low - เก็บทุกแถวที่มีชื่อรูปไว้ (ชื่อว่างหรือปิด enabled=0 จะไม่ถูกค้นหา แต่ยังโชว์ให้แก้ชื่อได้)
@@ -4610,13 +4657,32 @@ def load_config():
 
     # 2. Load UI settings from configmain.json (Post-login tasks etc.)
     ui_config_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
+    loaded_ui = {}
     if os.path.exists(ui_config_file):
         try:
             with open(ui_config_file, 'r', encoding='utf-8') as f:
-                loaded = json.load(f)
-                config.update(loaded)
+                loaded_ui = json.load(f) or {}
+                config.update(loaded_ui)
         except Exception as e:
             print(f"[WARN] Error loading UI config: {e}")
+
+    # 2b. Ensure HERO_MAPPING always has gachahero1..6 + sync gachahero5_name / gachahero6_name
+    _hm_cfg = config.get("HERO_MAPPING")
+    if not isinstance(_hm_cfg, dict):
+        _hm_cfg = {}
+    for _idx in range(1, 7):
+        _hk = f"gachahero{_idx}"
+        if _hk not in _hm_cfg:
+            _hm_cfg[_hk] = {"name": str(config.get(f"{_hk}_name") or f"{_hk}+").strip(), "enabled": 1}
+    for _hk in ("gachahero5", "gachahero6"):
+        _top_nm = str(loaded_ui.get(f"{_hk}_name") or "").strip()
+        if _top_nm:
+            _cur_disp, _cur_en = _parse_hero_mapping_entry(_hm_cfg.get(_hk), _top_nm)
+            # ถ้ามีตั้งค่า gachahero5_name / gachahero6_name ไว้ และใน HERO_MAPPING ยังเป็นค่า default gachahero5/6 ให้ซิงค์ชื่อตามทันที
+            if _cur_disp in (_hk, f"{_hk}+") or f"{_hk}_name" in loaded_ui:
+                if _cur_disp in (_hk, f"{_hk}+"):
+                    _hm_cfg[_hk] = {"name": _top_nm, "enabled": 1 if _cur_en else 0}
+    config["HERO_MAPPING"] = _hm_cfg
 
     # 3. wg_profile: สลับโฟลเดอร์ IP (เช่น ip-chan / ip-boy) โดยไม่ต้องแก้ wg_dir
     #    KILL_VPN_HARDCODED=True -> ปิด VPN ถาวรทั่วทั้งฝูง (อ่านไม่เอาค่าจาก config remote)
@@ -6462,6 +6528,8 @@ def load_hero_mapping():
             elif key == 'gachahero2': converted_mapping['heroo2.png'] = disp
             elif key == 'gachahero3': converted_mapping['heroo3.png'] = disp
             elif key == 'gachahero4': converted_mapping['heroo4.png'] = disp
+            elif key == 'gachahero5': converted_mapping['heroo5.png'] = disp
+            elif key == 'gachahero6': converted_mapping['heroo6.png'] = disp
             else: converted_mapping[key] = disp # Preserve others
         
         return converted_mapping
@@ -6470,7 +6538,7 @@ def load_hero_mapping():
 
 def check_hero_images(bot, adb_img):
     try:
-        hero_images = ['heroo1.png', 'heroo2.png', 'heroo3.png', 'heroo4.png']
+        hero_images = [f'heroo{i}.png' for i in range(1, 7)]
         for hero_img in hero_images:
             if not _is_hero_enabled(hero_img):
                 continue
@@ -9973,9 +10041,10 @@ class RangerGearBot(threading.Thread):
 
         def build_prefix(main_name=None):
             """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ + ตัวหลักจากทุกรอบ เช่น DekuU+bakugo+"""
-            parts = list(event_prefix_parts) + list(found_low_names) + list(slot_found_names)
+            raw_parts = list(event_prefix_parts) + list(found_low_names) + list(slot_found_names)
             if main_name:
-                parts.append(main_name)
+                raw_parts.append(main_name)
+            parts = [(p if p.endswith("+") else f"{p}+") for p in raw_parts if p]
             return "".join(parts) if parts else None
 
         def keep_low_if_any(reason):

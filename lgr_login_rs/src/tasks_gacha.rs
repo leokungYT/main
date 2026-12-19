@@ -676,14 +676,22 @@ pub fn process_swap_shop(
                 s.push_str(&format!("{}x{}+", k.trim_end_matches('+'), v));
             }
         }
+        let push_plus = |dst: &mut String, part: &str| {
+            if !part.is_empty() {
+                dst.push_str(part);
+                if !part.ends_with('+') {
+                    dst.push('+');
+                }
+            }
+        };
         for l in lows {
-            s.push_str(l);
+            push_plus(&mut s, l);
         }
         for sl in slots {
-            s.push_str(sl);
+            push_plus(&mut s, sl);
         }
         if let Some(m) = main_name {
-            s.push_str(m);
+            push_plus(&mut s, m);
         }
         if s.is_empty() { None } else { Some(s) }
     };
