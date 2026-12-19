@@ -701,49 +701,78 @@ class VPNRotatorApp:
         last = None
         interval = self.interval_var.get()
         trigger_hits = 0
+        first_cycle = True
+        watchdog_reconnect = False
+
+        # ลบไฟล์ trigger เก่าที่อาจค้างจากรอบก่อนหน้า
+        old_tf = self._find_trigger_file()
+        if old_tf:
+            try:
+                os.remove(old_tf)
+            except Exception:
+                pass
 
         self.log("="*40)
-        self.log(f"เริ่มการทำงาน - สลับทุกๆ {interval} วินาที (+ fast-switch เมื่อเจอ .host_wg_trigger)")
+        self.log(f"เริ่มการทำงาน - สลับทุกๆ {interval} วินาที (+ watchdog เช็คหลุดทุก 15s)")
 
         while self.is_running:
-            if self.shuffle_var.get():
-                loc = self.pick_next_location(last)
-            else:
-                loc = self.locations[idx % len(self.locations)]
-                idx += 1
+            keep_existing = False
+            if first_cycle:
+                first_cycle = False
+                if self.is_connected():
+                    ms_boot = self.measure_latency(count=2)
+                    if ms_boot is not None and ms_boot < 900:
+                        self.log(f"[BOOT-OK] ExpressVPN เชื่อมต่ออยู่แล้วและเสถียร (ping {ms_boot}ms) — ใช้ต่อทันทีไม่ต้องตัดเน็ตตอนบูต")
+                        keep_existing = True
+                    else:
+                        self.log("[BOOT] ExpressVPN เชื่อมต่ออยู่แต่ ping ไม่ตอบสนอง — สลับเซิร์ฟเวอร์ใหม่")
 
-            if self.connect_vpn(loc):
-                last = loc
-                self.recent_locations.append(loc)
-                if len(self.recent_locations) > 20:
-                    self.recent_locations = self.recent_locations[-20:]
+            if keep_existing:
+                connected_ok = True
+            else:
+                if watchdog_reconnect and last and self.server_stats.get(last, 0) < 900:
+                    loc = last
+                elif self.shuffle_var.get():
+                    loc = self.pick_next_location(last)
+                else:
+                    loc = self.locations[idx % len(self.locations)]
+                    idx += 1
+                watchdog_reconnect = False
+                connected_ok = self.connect_vpn(loc)
+                if connected_ok:
+                    last = loc
+                    self.recent_locations.append(loc)
+                    if len(self.recent_locations) > 20:
+                        self.recent_locations = self.recent_locations[-20:]
+                else:
+                    # จำว่า server นี้มีปัญหา โดยใส่ ping สูงไว้ให้เลี่ยง
+                    self.server_stats[loc] = max(self.server_stats.get(loc, 0), 9999)
+                    self.log("ข้ามไปเซิร์ฟเวอร์ถัดไป")
+
+            if connected_ok:
                 if self.protect_rdp_var.get():
                     self.ensure_bypass_routes()
                 if self.bypass_lan_var.get():
                     self.add_lan_tailscale_bypass()
                     self._verify_critical_routes()
-                if self.prefer_low_load_var.get():
+                if not keep_existing and last and self.prefer_low_load_var.get():
                     ms = self.measure_latency()
                     if ms is not None:
-                        self.server_stats[loc] = ms
+                        self.server_stats[last] = ms
                         ranked = sorted(self.server_stats.items(), key=lambda kv: kv[1])[:3]
                         best = ", ".join(f"{n}:{v}ms" for n, v in ranked)
-                        self.log(f"Ping {loc} = {ms}ms | Top3 โหลดเบา: {best}")
-            else:
-                # จำว่า server นี้มีปัญหา โดยใส่ ping สูงไว้ให้เลี่ยง
-                self.server_stats[loc] = max(self.server_stats.get(loc, 0), 9999)
-                self.log("ข้ามไปเซิร์ฟเวอร์ถัดไป")
+                        self.log(f"Ping {last} = {ms}ms | Top3 โหลดเบา: {best}")
 
-            # รอครบ interval หรือเจอ trigger file (จาก login.py: login-failed/fixnet/IP-blocked)
-            # - trigger -> ลบไฟล์ -> rotate ทันที (cool-off 180 วิ กัน agent socket หลุดถี่)
-            # เดิม 30s แต่ agents ต้องการเวลา reconnect ~60-90s หลัง VPN swap
-            # ถ้า rotate ถี่กว่า reconnect window -> agents หลุดถาวร
-            MIN_COOLOFF = 180
+            # รอครบ interval หรือเจอ trigger file / VPN หลุดกลางทาง
+            # - MIN_COOLOFF = 300s (5 นาที) กันสลับถี่เกินไปจนอีมูฯ หลุดกลางการสุ่ม
+            # - ถ้ามี trigger โผล่ในช่วง cool-off ให้ลบทิ้งทันที (ไม่เก็บสะสมไว้ระเบิดตอนครบ 300s)
+            # - Watchdog เช็คทุก 15s: ถ้า ExpressVPN หลุดเอง (Not Connected) ให้ต่อกลับทันทีไม่ต้องรอครบ 800s
+            MIN_COOLOFF = 300
             waited = 0
             trigger_fired = False
             while waited < interval and self.is_running:
                 tf = self._find_trigger_file()
-                if tf and waited >= MIN_COOLOFF:
+                if tf:
                     try:
                         reason = open(tf, encoding="utf-8").read().strip()[:80]
                     except Exception:
@@ -752,14 +781,21 @@ class VPNRotatorApp:
                         os.remove(tf)
                     except Exception:
                         pass
-                    trigger_hits += 1
-                    self.log(f"[TRIGGER #{trigger_hits}] login.py ขอสลับ IP: {reason} (รอไปแล้ว {waited}s/{interval}s) -> สลับทันที")
-                    trigger_fired = True
-                    break
+                    if waited >= MIN_COOLOFF:
+                        trigger_hits += 1
+                        self.log(f"[TRIGGER #{trigger_hits}] ขอสลับ IP: {reason} (รอไปแล้ว {waited}s/{interval}s) -> สลับทันที")
+                        trigger_fired = True
+                        break
+                if waited > 0 and (waited % 15 == 0):
+                    if not self.is_connected():
+                        self.log("[WATCHDOG] ตรวจพบ ExpressVPN หลุดกลางทาง! กำลังเชื่อมต่อกลับทันที...")
+                        watchdog_reconnect = True
+                        trigger_fired = True
+                        break
                 time.sleep(1)
                 waited += 1
             if trigger_fired:
-                continue   # ข้าม `for _ in range(interval)` ไปเริ่มรอบใหม่
+                continue   # เริ่มรอบเชื่อมใหม่ทันที
                 
         if self.disconnect_var.get():
             self.log("กำลังยกเลิกการเชื่อมต่อ VPN...")
@@ -777,12 +813,21 @@ class VPNRotatorApp:
         self.btn_start.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
 
+        # หา Physical Gateway โดยไม่ตัด ExpressVPN ที่เชื่อมต่อดีอยู่แล้ว (เว้นแต่หา Gateway ไม่เจอจริงๆ)
+        gw, ifidx = self.get_physical_gateway()
+        if gw:
+            self._cached_gw, self._cached_if = gw, ifidx
+
         if self.protect_rdp_var.get():
-            # ถ้า VPN เชื่อมต่ออยู่ ให้ disconnect ก่อน เพื่อให้หา gateway จริงได้ถูกต้อง
-            if self.is_connected():
-                self.log("VPN กำลังเชื่อมต่ออยู่ — disconnect ก่อนเพื่อหา gateway จริง")
+            if not gw and self.is_connected():
+                self.log("หา Physical Gateway ขณะต่อ VPN ไม่เจอ — disconnect ชั่วคราวเพื่ออ่าน Gateway จริง")
                 self.run_cli(["disconnect"], timeout=30)
                 time.sleep(2)
+                gw, ifidx = self.get_physical_gateway()
+                if gw:
+                    self._cached_gw, self._cached_if = gw, ifidx
+            elif self.is_connected():
+                self.log(f"VPN กำลังเชื่อมต่ออยู่และพบ Physical Gateway ({gw}) แล้ว — ไม่ตัดเน็ตเดิม")
             # ปิด Network Lock ก่อน (ถ้าเปิดไว้จะบล็อก RDP ตอนสลับ)
             self.disable_network_lock()
             self.add_rdp_bypass_routes()

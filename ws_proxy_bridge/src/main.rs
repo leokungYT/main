@@ -42,6 +42,19 @@ const JUNK_HOST_SUFFIXES: &[&str] = &[
     "scorecardresearch.com",
 ];
 
+const CRITICAL_GAME_HOST_SUFFIXES: &[&str] = &[
+    "line-apps.com",
+    "line.me",
+    "line-scdn.net",
+    "linecorp.com",
+    "naver.jp",
+    "naver.com",
+    "ipify.org",
+    "googleapis.com",
+    "gstatic.com",
+    "google.com",
+];
+
 #[derive(Clone, Debug)]
 struct ProxyEntry {
     host: String,
@@ -56,6 +69,16 @@ fn is_junk_host(host: &str) -> bool {
         return false;
     }
     JUNK_HOST_SUFFIXES
+        .iter()
+        .any(|s| h == *s || (h.len() > s.len() && h.ends_with(s) && h.as_bytes()[h.len() - s.len() - 1] == b'.'))
+}
+
+fn is_critical_game_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    CRITICAL_GAME_HOST_SUFFIXES
         .iter()
         .any(|s| h == *s || (h.len() > s.len() && h.ends_with(s) && h.as_bytes()[h.len() - s.len() - 1] == b'.'))
 }
@@ -371,28 +394,97 @@ impl DeviceBridge {
         Some(new_raw)
     }
 
+    async fn warmup_probe(&self) -> bool {
+        let t0 = Instant::now();
+        for attempt in 0..5 {
+            let proxy_cfg = self.current_proxy();
+            let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
+            let mut up = match timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
+                Ok(Ok(s)) => s,
+                _ => {
+                    if attempt < 4 {
+                        self.rotate(
+                            "boot-warmup-tcp",
+                            Duration::ZERO,
+                            Some(&proxy_cfg.raw),
+                            Duration::from_secs(300),
+                            false,
+                        );
+                    }
+                    continue;
+                }
+            };
+            let _ = up.set_nodelay(true);
+            let req = format!(
+                "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\nHost: rangers-api.line-apps.com:443\r\n{}Proxy-Connection: keep-alive\r\n\r\n",
+                proxy_cfg.auth_header
+            );
+            let res = timeout(Duration::from_secs(6), async {
+                up.write_all(req.as_bytes()).await?;
+                let mut resp = Vec::with_capacity(256);
+                let mut buf = [0u8; 1024];
+                while resp.len() < 8192 {
+                    let n = up.read(&mut buf).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    resp.extend_from_slice(&buf[..n]);
+                    if resp.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Ok::<Vec<u8>, io::Error>(resp)
+            })
+            .await;
+            if let Ok(Ok(resp)) = res {
+                let first_end = resp.windows(2).position(|w| w == b"\r\n").unwrap_or(resp.len());
+                let status_ln = String::from_utf8_lossy(&resp[..first_end]);
+                if status_ln.contains(" 200 ") {
+                    let ms = t0.elapsed().as_millis();
+                    self.shared.log_line(&format!(
+                        "[WEBSHARE-RS] [{}] ✓ Boot Warmup OK -> {} ({}ms)",
+                        self.device_id, proxy_cfg.raw, ms
+                    ));
+                    return true;
+                }
+            }
+            if attempt < 4 {
+                self.rotate(
+                    "boot-warmup-fail",
+                    Duration::ZERO,
+                    Some(&proxy_cfg.raw),
+                    Duration::from_secs(300),
+                    false,
+                );
+            }
+        }
+        false
+    }
+
     async fn open_upstream_connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
         if is_junk_host(host) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "junk telemetry host"));
         }
-        if self.shared.is_target_dead(host, port) {
+        let critical_host = is_critical_game_host(host);
+        if !critical_host && self.shared.is_target_dead(host, port) {
             return Err(io::Error::new(io::ErrorKind::HostUnreachable, "target recently dead"));
         }
 
         let mut last_err: Option<io::Error> = None;
         let mut target_fail_proxies: HashSet<String> = HashSet::new();
+        let max_attempts = if critical_host { 5 } else { 4 };
 
-        for attempt in 0..4 {
+        for attempt in 0..max_attempts {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
             // Phase 1: TCP connect to Webshare proxy itself
-            let mut up = match timeout(Duration::from_secs(8), TcpStream::connect(&addr)).await {
+            let mut up = match timeout(Duration::from_secs(7), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
                     let kind_name = format!("{:?}", e.kind());
                     last_err = Some(e);
-                    if attempt < 3 {
+                    if attempt + 1 < max_attempts {
                         self.rotate(
                             &format!("proxy-err:{}", kind_name),
                             Duration::ZERO,
@@ -405,7 +497,7 @@ impl DeviceBridge {
                 }
                 Err(_) => {
                     last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "proxy tcp timeout"));
-                    if attempt < 3 {
+                    if attempt + 1 < max_attempts {
                         self.rotate(
                             "proxy-err:TimeoutError",
                             Duration::ZERO,
@@ -458,8 +550,8 @@ impl DeviceBridge {
                         || status_ln.contains(" 402 ")
                         || status_ln.contains(" 429 ")
                         || status_ln.contains(" 503 ");
-                    if is_proxy_fault {
-                        if attempt < 3 {
+                    if is_proxy_fault || critical_host {
+                        if attempt + 1 < max_attempts {
                             self.rotate(
                                 &format!("proxy-non200:{}", &status_ln.chars().take(24).collect::<String>()),
                                 Duration::ZERO,
@@ -492,8 +584,8 @@ impl DeviceBridge {
                     );
                     let kind_name = format!("{:?}", e.kind());
                     last_err = Some(e);
-                    if is_reset {
-                        if attempt < 3 {
+                    if is_reset || critical_host {
+                        if attempt + 1 < max_attempts {
                             self.rotate(
                                 &format!("proxy-err:{}", kind_name),
                                 Duration::ZERO,
@@ -509,7 +601,7 @@ impl DeviceBridge {
                         self.shared.mark_target_dead(host, port, Duration::from_secs(60));
                         break;
                     }
-                    if attempt < 3 {
+                    if attempt + 1 < max_attempts {
                         self.rotate(
                             &format!("target-err:{}", host),
                             Duration::ZERO,
@@ -521,17 +613,19 @@ impl DeviceBridge {
                 }
                 Err(_) => {
                     last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "connect timeout"));
-                    target_fail_proxies.insert(proxy_cfg.raw.clone());
-                    if target_fail_proxies.len() >= 2 {
-                        self.shared.mark_target_dead(host, port, Duration::from_secs(60));
-                        break;
+                    if !critical_host {
+                        target_fail_proxies.insert(proxy_cfg.raw.clone());
+                        if target_fail_proxies.len() >= 2 {
+                            self.shared.mark_target_dead(host, port, Duration::from_secs(60));
+                            break;
+                        }
                     }
-                    if attempt < 3 {
+                    if attempt + 1 < max_attempts {
                         self.rotate(
                             &format!("target-timeout:{}", host),
                             Duration::ZERO,
                             Some(&proxy_cfg.raw),
-                            Duration::from_secs(60),
+                            Duration::from_secs(if critical_host { 180 } else { 60 }),
                             false,
                         );
                     }
@@ -635,10 +729,10 @@ async fn handle_client(bridge: Arc<DeviceBridge>, mut cli: TcpStream) {
     let _guard = ActiveGuard(Arc::clone(&bridge));
     let _ = cli.set_nodelay(true);
     let drop_rx = bridge.drop_tx.subscribe();
-    let idle = Duration::from_secs(25);
+    let idle = Duration::from_secs(120);
 
     let mut peek_buf = [0u8; 4096];
-    let n = match timeout(Duration::from_secs(15), cli.peek(&mut peek_buf)).await {
+    let n = match timeout(Duration::from_secs(25), cli.peek(&mut peek_buf)).await {
         Ok(Ok(n)) if n > 0 => n,
         _ => return,
     };
@@ -663,7 +757,7 @@ async fn handle_client(bridge: Arc<DeviceBridge>, mut cli: TcpStream) {
         if req_buf.len() >= 65536 {
             return;
         }
-        match timeout(Duration::from_secs(15), cli.read(&mut tmp)).await {
+        match timeout(Duration::from_secs(25), cli.read(&mut tmp)).await {
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
             Ok(Ok(r)) => {
                 req_buf.extend_from_slice(&tmp[..r]);
@@ -814,8 +908,11 @@ fn rotate_for(bridges: &HashMap<String, Arc<DeviceBridge>>, reason: &str) {
         }
     }
     if !matched {
-        for br in bridges.values() {
-            br.rotate(reason, cd, None, bad_ttl, is_hard);
+        let trimmed = low.trim();
+        if trimmed == "all" || trimmed.starts_with("all ") || trimmed.contains("rotate-all") {
+            for br in bridges.values() {
+                br.rotate(reason, cd, None, bad_ttl, is_hard);
+            }
         }
     }
 }
@@ -1071,6 +1168,20 @@ async fn main() {
         .expect("bind control listener");
     let ctrl_port = ctrl_listener.local_addr().unwrap().port();
     ports_json.insert("__control_port__".into(), Value::from(ctrl_port));
+
+    // Parallel boot pre-warmup: verify every device's initial proxy can CONNECT to LINE Rangers API before workers launch
+    {
+        let mut warm_handles = Vec::with_capacity(bridges_map.len());
+        for br in bridges_map.values() {
+            let br_w = Arc::clone(br);
+            warm_handles.push(tokio::spawn(async move {
+                let _ = timeout(Duration::from_secs(12), br_w.warmup_probe()).await;
+            }));
+        }
+        for h in warm_handles {
+            let _ = h.await;
+        }
+    }
 
     let json_text = Value::Object(ports_json).to_string();
     let _ = fs::write(&ports_file, &json_text);

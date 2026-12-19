@@ -24,6 +24,7 @@ if !UPDATE_COUNT! GTR 0 (
         python _check_update.py
         if not errorlevel 1 (
             echo [UPDATE] Downloading latest files...
+            taskkill /F /IM ws_proxy_bridge.exe >nul 2>&1
             git reset --hard origin/main
             git clean -f
             echo [DONE] Update complete!
@@ -32,6 +33,7 @@ if !UPDATE_COUNT! GTR 0 (
         )
     ) else (
         echo [UPDATE] auto-pulling latest ^(no _check_update.py^)
+        taskkill /F /IM ws_proxy_bridge.exe >nul 2>&1
         git reset --hard origin/main
         git clean -f
         echo [DONE] Update complete!
@@ -48,6 +50,7 @@ if exist "%~dp0proxy.txt" (
     echo =========================================
     echo.
     taskkill /F /IM swap_bot.exe >nul 2>&1
+    taskkill /F /IM ws_proxy_bridge.exe >nul 2>&1
     for /f "tokens=1" %%P in ('wmic process where "name='python.exe' or name='pythonw.exe'" get ProcessId^,CommandLine 2^>nul ^| findstr /I "swap_bot.py"') do taskkill /F /PID %%P >nul 2>&1
     set "LGR_NET_MODE=2"
     python login.py --net-mode 2

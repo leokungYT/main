@@ -267,7 +267,16 @@ impl AdbClient {
         let tmp_remote = format!("/data/local/tmp/_lgr_inject_{}.xml", safe_dev);
         let tmp_b64 = format!("{}.b64", tmp_remote);
 
+        // Match login.py inject_file: remount rw first, force-stop, kill, wait 3s so
+        // the app releases the shared_prefs inode before we overwrite it. Without the
+        // remount + the longer wait, cp silently fails on some emulators and the login
+        // falls back to a fresh guest — the exact "exe doesn't enter the game" symptom.
+        let _ = self.shell(
+            dev,
+            "su -c 'mount -o remount,rw / 2>/dev/null || mount -o remount,rw /data 2>/dev/null'",
+        );
         self.force_stop(dev);
+        std::thread::sleep(std::time::Duration::from_millis(2000));
         let _ = self.shell(
             dev,
             &format!("su -c 'killall -9 {} 2>/dev/null || true'", GAME_PKG),
@@ -331,7 +340,7 @@ impl AdbClient {
                 cp -f {tmp} \"$DST\" && \
                 chown $OWN \"$PREF_DIR\" \"$DST\" && \
                 chmod 771 \"$PREF_DIR\" && \
-                chmod 660 \"$DST\" && \
+                chmod 666 \"$DST\" && \
                 (restorecon -RF \"$PREF_DIR\" 2>/dev/null || chcon --reference=\"$PKG_DIR\" \"$PREF_DIR\" \"$DST\" 2>/dev/null || true) && \
                 rm -f {tmp} {tmp_b64} && \
                 SZ=$(stat -c %s \"$DST\" 2>/dev/null || wc -c < \"$DST\" 2>/dev/null) && \

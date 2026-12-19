@@ -30,7 +30,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.18"
+BOT_VERSION = "3.2.19"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1297,6 +1297,69 @@ def _ensure_swap_bot_running():
         print(f"[SWAP_BOT] launch ล้มเหลว (ไม่กระทบบอท): {e}")
 
 
+def _wait_for_host_vpn_ready(timeout_sec=35):
+    """โหมด ExpressVPN (Mode 1): รอให้ ExpressVPN เชื่อมต่อนิ่ง + ออกเน็ตได้จริงก่อนเริ่มบอททุกจอ"""
+    if os.name != "nt":
+        return
+    try:
+        import socket as _sock
+        _script_dir = os.path.dirname(os.path.abspath(__file__))
+        _trig = os.path.join(_script_dir, ".host_wg_trigger")
+        try:
+            if os.path.exists(_trig):
+                os.remove(_trig)
+        except OSError:
+            pass
+
+        _cli = None
+        for _cand in (
+            r"C:\Program Files (x86)\ExpressVPN\services\ExpressVPN.Cli.exe",
+            r"C:\Program Files\ExpressVPN\services\ExpressVPN.Cli.exe",
+            r"C:\Program Files (x86)\ExpressVPN\expressvpn-ui\ExpressVPN.Cli.exe",
+        ):
+            if os.path.isfile(_cand):
+                _cli = _cand
+                break
+
+        _kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+        _deadline = time.time() + float(timeout_sec)
+        _vpn_ok = (_cli is None)
+        _announced = False
+        while time.time() < _deadline:
+            if _cli is not None:
+                try:
+                    _r = subprocess.run([_cli, "status"], capture_output=True, text=True, timeout=8, **_kw)
+                    _out = ((_r.stdout or "") + "\n" + (_r.stderr or "")).strip()
+                    _low = _out.lower()
+                    _bad = any(b in _low for b in (
+                        "not connected", "disconnected", "disconnecting",
+                        "connecting", "reconnecting", "unable", "failed", "error"
+                    ))
+                    if _r.returncode == 0 and ("connected" in _low) and not _bad:
+                        _vpn_ok = True
+                    elif not _announced:
+                        print(f"[VPN-BOOT] รอ ExpressVPN เชื่อมต่อให้เสร็จก่อนเริ่มบอท (สูงสุด {timeout_sec}s)...")
+                        _announced = True
+                except Exception:
+                    pass
+            if _vpn_ok:
+                try:
+                    with _sock.create_connection(("rangers-api.line-apps.com", 443), timeout=4.0):
+                        print("[VPN-BOOT] ✓ ExpressVPN + เน็ตเชื่อมต่อพร้อมใช้งาน (rangers-api:443 OK)")
+                        return
+                except Exception:
+                    try:
+                        with _sock.create_connection(("1.1.1.1", 443), timeout=3.0):
+                            print("[VPN-BOOT] ✓ ExpressVPN เชื่อมต่อพร้อมใช้งาน (1.1.1.1:443 OK)")
+                            return
+                    except Exception:
+                        pass
+            time.sleep(1.5)
+        print("[VPN-BOOT] หมดเวลารอ VPN boot check - เริ่มทำงานต่อตามปกติ")
+    except Exception as _e:
+        print(f"[VPN-BOOT] ข้ามการตรวจ VPN boot: {_e}")
+
+
 # ============================================================
 # WEBSHARE PROXY POOL + LOCAL AUTH-FORWARDER BRIDGE (ported from login.py)
 #   โหลด proxy.txt (ip:port:user:pass) -> local proxy forwarder ต่อ 1 จอ
@@ -1620,6 +1683,8 @@ class _WebshareProxyBridge:
             pass
         try:
             s.setsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE, 1)
+            if hasattr(_sock, "SIO_KEEPALIVE_VALS"):
+                s.ioctl(_sock.SIO_KEEPALIVE_VALS, (1, 25000, 5000))
         except OSError:
             pass
 
@@ -1635,6 +1700,12 @@ class _WebshareProxyBridge:
         "admob.com", "mopub.com", "scorecardresearch.com",
     )
 
+    _CRITICAL_GAME_HOST_SUFFIXES = (
+        "line-apps.com", "line.me", "line-scdn.net", "linecorp.com",
+        "naver.jp", "naver.com", "ipify.org",
+        "googleapis.com", "gstatic.com", "google.com",
+    )
+
     @classmethod
     def _is_junk_host(cls, host):
         h = (host or "").lower().rstrip(".")
@@ -1642,15 +1713,76 @@ class _WebshareProxyBridge:
             return False
         return any(h == s or h.endswith("." + s) for s in cls._JUNK_HOST_SUFFIXES)
 
+    @classmethod
+    def _is_critical_game_host(cls, host):
+        h = (host or "").lower().rstrip(".")
+        if not h:
+            return False
+        return any(h == s or h.endswith("." + s) for s in cls._CRITICAL_GAME_HOST_SUFFIXES)
+
+    def warmup_probe(self):
+        import socket as _sock
+        import time as _t
+        t0 = _t.monotonic()
+        for attempt in range(5):
+            with self._lock:
+                proxy_cfg = dict(self._current)
+            auth_hdr = ""
+            if proxy_cfg.get("user") or proxy_cfg.get("password"):
+                token = base64.b64encode(
+                    f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
+                ).decode("ascii")
+                auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
+            up = None
+            try:
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=5.0)
+                up.settimeout(6.0)
+                req = (
+                    "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\n"
+                    "Host: rangers-api.line-apps.com:443\r\n"
+                    f"{auth_hdr}"
+                    "Proxy-Connection: keep-alive\r\n\r\n"
+                ).encode("latin-1")
+                up.sendall(req)
+                resp = b""
+                while b"\r\n\r\n" not in resp and len(resp) < 8192:
+                    chunk = up.recv(2048)
+                    if not chunk:
+                        break
+                    resp += chunk
+                if b" 200 " in resp.split(b"\r\n", 1)[0]:
+                    ms = int((_t.monotonic() - t0) * 1000)
+                    print(f"[WEBSHARE] [{self.device_id}] ✓ Boot Warmup OK -> {proxy_cfg['raw']} ({ms}ms)")
+                    return True
+            except Exception:
+                pass
+            finally:
+                if up is not None:
+                    try:
+                        up.close()
+                    except Exception:
+                        pass
+            if attempt < 4:
+                self.rotate(
+                    "boot-warmup-fail",
+                    cooldown_sec=0.0,
+                    expected_raw=proxy_cfg["raw"],
+                    mark_current_bad_ttl=300.0,
+                    drop_active=False,
+                )
+        return False
+
     def _open_upstream_connect(self, host, port):
         import socket as _sock
         if self._is_junk_host(host):
             raise OSError(f"blocked junk telemetry host {host}:{port}")
-        if self._is_target_dead(host, port):
+        critical_host = self._is_critical_game_host(host)
+        if not critical_host and self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
         last_err = None
         target_fail_proxies = set()
-        for attempt in range(4):
+        max_attempts = 5 if critical_host else 4
+        for attempt in range(max_attempts):
             with self._lock:
                 proxy_cfg = dict(self._current)
             auth_hdr = ""
@@ -1662,7 +1794,7 @@ class _WebshareProxyBridge:
             up = None
             phase = "tcp"
             try:
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=8.0)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=7.0)
                 phase = "connect"
                 up.settimeout(12.0)
                 connect_req = (
@@ -1691,8 +1823,8 @@ class _WebshareProxyBridge:
                 is_proxy_fault = (not status_ln) or any(
                     c in status_ln for c in (b" 407 ", b" 402 ", b" 429 ", b" 503 ")
                 )
-                if is_proxy_fault:
-                    if attempt < 3:
+                if is_proxy_fault or critical_host:
+                    if attempt + 1 < max_attempts:
                         self.rotate(
                             f"proxy-non200:{status_ln.decode('latin-1', 'ignore')[:24]}",
                             cooldown_sec=0.0,
@@ -1718,8 +1850,8 @@ class _WebshareProxyBridge:
                         up.close()
                     except Exception:
                         pass
-                if phase == "tcp" or isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError)):
-                    if attempt < 3:
+                if phase == "tcp" or critical_host or isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError)):
+                    if attempt + 1 < max_attempts:
                         self.rotate(
                             f"proxy-err:{type(e).__name__}",
                             cooldown_sec=0.0,
@@ -1732,7 +1864,7 @@ class _WebshareProxyBridge:
                 if len(target_fail_proxies) >= 2:
                     self._mark_target_dead(host, port, ttl_sec=60.0)
                     break
-                if attempt < 3:
+                if attempt + 1 < max_attempts:
                     self.rotate(
                         f"target-timeout:{host}",
                         cooldown_sec=0.0,
@@ -1758,7 +1890,7 @@ class _WebshareProxyBridge:
                 if err:
                     break
                 if not r:
-                    if _t.monotonic() - last_io > 25.0:
+                    if _t.monotonic() - last_io > 120.0:
                         break
                     continue
                 last_io = _t.monotonic()
@@ -1978,6 +2110,12 @@ class _WebshareProxyManager:
             self.bridges[dev] = br
             ports_map[dev] = br.local_port
             print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()} (pool {len(dev_pool)} IP)")
+        # Parallel boot warmup: ตรวจ Proxy เริ่มต้นของทุกจอว่า CONNECT เข้าเกมได้จริงก่อนเริ่มบอท
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(20, len(self.bridges) or 1))) as _ex:
+                list(_ex.map(lambda b: b.warmup_probe(), self.bridges.values()))
+        except Exception:
+            pass
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ports_map)
         try:
             with open(self._ports_path, "w", encoding="utf-8") as f:
@@ -2007,13 +2145,15 @@ class _WebshareProxyManager:
                 )
                 matched = True
         if not matched:
-            for br in self.bridges.values():
-                br.rotate(
-                    reason=reason_s,
-                    cooldown_sec=cd,
-                    mark_current_bad_ttl=bad_ttl,
-                    drop_active=do_drop,
-                )
+            trimmed = low.strip()
+            if trimmed == "all" or trimmed.startswith("all ") or "rotate-all" in trimmed:
+                for br in self.bridges.values():
+                    br.rotate(
+                        reason=reason_s,
+                        cooldown_sec=cd,
+                        mark_current_bad_ttl=bad_ttl,
+                        drop_active=do_drop,
+                    )
 
     def _watch_triggers(self):
         import time as _t
@@ -2080,6 +2220,7 @@ class _RustWebshareProxyManager:
         if os.name == "nt":
             try:
                 _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(["taskkill", "/F", "/IM", "ws_proxy_bridge.exe"], capture_output=True, timeout=3, check=False, **_kw)
                 subprocess.run(
                     ["netsh", "advfirewall", "firewall", "add", "rule",
                      "name=LGR_Rust_Webshare", "dir=in", "action=allow",
@@ -2139,9 +2280,9 @@ class _RustWebshareProxyManager:
         self._pump_thread = _thr.Thread(target=_pump, daemon=True, name="WSRustPump")
         self._pump_thread.start()
 
-        if not ready_evt.wait(timeout=8.0) or not ready_data:
+        if not ready_evt.wait(timeout=25.0) or not ready_data:
             self.stop()
-            raise RuntimeError("ws_proxy_bridge.exe did not become ready within 8s")
+            raise RuntimeError("ws_proxy_bridge.exe did not become ready within 25s")
 
         self._control_port = int(ready_data.pop("__control_port__", 0) or 0)
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ready_data)
@@ -3158,7 +3299,8 @@ def check_critical_errors(bot, adb_img, context=""):
         fixnet_pos = ImgSearchADB(adb_img, 'img/fixnet1.png') or ImgSearchADB(adb_img, 'img/fixnet.png')
         if fixnet_pos:
             print(f"[{bot.device_id}] 📶 พบปัญหาการเชื่อมต่อ (fixnet1/fixnet) ใน {context} - กำลังกด OK...")
-            _signal_host_vpn_rotate(f"fixnet {bot.device_id} {context}")
+            if hasattr(bot, "_maybe_rotate_on_net_popup"):
+                bot._maybe_rotate_on_net_popup(f"fixnet-{context}")
             bot.tap(fixnet_pos[0][0], fixnet_pos[0][1])
             time.sleep(1)
         
@@ -3625,8 +3767,7 @@ class RangerGearBot(threading.Thread):
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        if _webshare_mode():
-            _signal_host_vpn_rotate(f"fixnet {self.device_id}")
+        self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
     def _popup_monitor_loop(self):
         """Background thread to monitor fixnetv3.png - reuses main thread's screen to save CPU"""
@@ -3684,8 +3825,7 @@ class RangerGearBot(threading.Thread):
                         if max_val >= 0.8:
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-                            if _webshare_mode():
-                                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+                            self._maybe_rotate_on_net_popup("fixnetv3")
                             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
@@ -4458,13 +4598,31 @@ class RangerGearBot(threading.Thread):
                 return
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
+    def _maybe_rotate_on_net_popup(self, tag="fixnet"):
+        now = time.time()
+        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
+        streak = getattr(self, "_net_popup_streak", 0)
+        streak = (streak + 1) if (now - last_ts <= 35.0) else 1
+        self._net_popup_streak = streak
+        self._net_popup_streak_ts = now
+        need = 3 if getattr(self, "_wg_past_login", False) else 2
+        if streak >= need:
+            self._net_popup_streak = 0
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            if _webshare_mode():
+                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+
     def open_app(self):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         self.last_activity_time = time.time()
-        # โหมด Proxy Webshare -> ชี้อีมูไป bridge ทุกครั้งก่อนเปิดเกม (idempotent) + ส่ง trigger สลับ Proxy
+        self._wg_past_login = False
+        # โหมด Proxy Webshare -> ชี้อีมูไป bridge ทุกครั้งก่อนเปิดเกม (idempotent) + คง IP ดีไว้เว้นแต่รอบก่อนมีปัญหา
         if _webshare_mode():
             _webshare_apply_proxy(self.adb_cmd, self.device_id)
-            _signal_host_vpn_rotate(f"reroll {self.device_id}")
+            if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                self._proxy_had_fail = False
+                _signal_host_vpn_rotate(f"reroll {self.device_id}")
         # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
         # (บางจอ WG app เปิดค้าง popup ทับเกม + tunnel 'lgr' ยัง config ค้าง)
         if _no_proxy_mode():
@@ -5768,8 +5926,7 @@ class RangerGearBot(threading.Thread):
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
             self._fixnetv3_count += 1
             print(f"[{self.device_id}] [POPUP] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-            if _webshare_mode():
-                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+            self._maybe_rotate_on_net_popup("fixnetv3")
             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
             sleep(0.5)
             
@@ -6393,7 +6550,7 @@ class RangerGearBot(threading.Thread):
                     f"su -c '"
                     f"rm -f {final}.bak {final_dir}/*.bak && "
                     f"cp -f {tmp} {final} && "
-                    f"chmod 660 {final} && "
+                    f"chmod 666 {final} && "
                     f"chown $(stat -c %u:%g {pkg_dir} 2>/dev/null || stat -c %u:%g {final_dir} 2>/dev/null || echo 1000:1000) {final_dir} {final} && "
                     f"(restorecon -RF {final_dir} 2>/dev/null || chcon --reference={pkg_dir} {final_dir} {final} 2>/dev/null || true)"
                     f"'"
@@ -7163,8 +7320,7 @@ class RangerGearBot(threading.Thread):
                 continue                      # ปิดเกม + ปิด/เปิด VPN + เปิดเกมใหม่แล้ว (wg_once=1 จะไม่ทำ -> กดแบบเดิม)
             if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
-                if _webshare_mode():
-                    _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+                self._maybe_rotate_on_net_popup("fixnetv3")
                 self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                 sleep(0.5)
                 continue
@@ -7197,6 +7353,8 @@ class RangerGearBot(threading.Thread):
                 elif time.time() - self._alert2_start_time >= 15:
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ 15 วินาที! เคลียร์แอพและเข้าใหม่...")
                     if _webshare_mode():
+                        self._proxy_verified_ok = False
+                        self._proxy_had_fail = True
                         _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
@@ -7372,6 +7530,10 @@ class RangerGearBot(threading.Thread):
             # *** SUCCESS -> Just Login and Backup ***
             if self.exists_in_cache("img/stoplogin.png", similarity=0.8):
                 print(f"[{self.device_id}] Login successful! (stoplogin detected)")
+                self._wg_past_login = True
+                self._proxy_verified_ok = True
+                self._proxy_had_fail = False
+                self._net_popup_streak = 0
                 self._wg_ok()
                 self._wg_auth_fail = 0
                 if int(config.get("wg_after_login", 0) or 0):
@@ -7553,6 +7715,8 @@ class RangerGearBot(threading.Thread):
             # Failed
             if self.exists_in_cache("img/login-failed.png"):
                 print(f"[{self.device_id}] Login failed (login-failed.png detected)")
+                self._proxy_verified_ok = False
+                self._proxy_had_fail = True
                 _signal_host_vpn_rotate(f"login-failed {self.device_id}")
                 self._wg_strike("login failed")
                 self._login_fixid_count = 0
@@ -7619,6 +7783,8 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] [STUCK] relaunch failed: {e}")
             if loop_count > 300:
                 print(f"[{self.device_id}] Login timeout after 300 iterations (~2.5 min)")
+                self._proxy_verified_ok = False
+                self._proxy_had_fail = True
                 _signal_host_vpn_rotate(f"login-timeout {self.device_id}")
                 status = "timeout"
                 return status
@@ -7740,6 +7906,7 @@ if __name__ == "__main__":
     if _net_mode == "1":
         print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
+        _wait_for_host_vpn_ready(timeout_sec=35)
     elif _net_mode == "2":
         print("[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py - ใช้ proxy.txt ล้วน)")
         # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน

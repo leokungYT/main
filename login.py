@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.86"
+BOT_VERSION = "5.9.87"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -217,6 +217,69 @@ def _ensure_swap_bot_running():
                 except Exception: pass
     except Exception as e:
         print(f"[SWAP_BOT] launch ล้มเหลว (ไม่กระทบบอท): {e}")
+
+
+def _wait_for_host_vpn_ready(timeout_sec=35):
+    """โหมด ExpressVPN (Mode 1): รอให้ ExpressVPN เชื่อมต่อนิ่ง + ออกเน็ตได้จริงก่อนเริ่มบอททุกจอ"""
+    if os.name != "nt":
+        return
+    try:
+        import socket as _sock
+        _script_dir = os.path.dirname(os.path.abspath(__file__))
+        _trig = os.path.join(_script_dir, ".host_wg_trigger")
+        try:
+            if os.path.exists(_trig):
+                os.remove(_trig)
+        except OSError:
+            pass
+
+        _cli = None
+        for _cand in (
+            r"C:\Program Files (x86)\ExpressVPN\services\ExpressVPN.Cli.exe",
+            r"C:\Program Files\ExpressVPN\services\ExpressVPN.Cli.exe",
+            r"C:\Program Files (x86)\ExpressVPN\expressvpn-ui\ExpressVPN.Cli.exe",
+        ):
+            if os.path.isfile(_cand):
+                _cli = _cand
+                break
+
+        _kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+        _deadline = time.time() + float(timeout_sec)
+        _vpn_ok = (_cli is None)
+        _announced = False
+        while time.time() < _deadline:
+            if _cli is not None:
+                try:
+                    _r = subprocess.run([_cli, "status"], capture_output=True, text=True, timeout=8, **_kw)
+                    _out = ((_r.stdout or "") + "\n" + (_r.stderr or "")).strip()
+                    _low = _out.lower()
+                    _bad = any(b in _low for b in (
+                        "not connected", "disconnected", "disconnecting",
+                        "connecting", "reconnecting", "unable", "failed", "error"
+                    ))
+                    if _r.returncode == 0 and ("connected" in _low) and not _bad:
+                        _vpn_ok = True
+                    elif not _announced:
+                        print(f"[VPN-BOOT] รอ ExpressVPN เชื่อมต่อให้เสร็จก่อนเริ่มบอท (สูงสุด {timeout_sec}s)...")
+                        _announced = True
+                except Exception:
+                    pass
+            if _vpn_ok:
+                try:
+                    with _sock.create_connection(("rangers-api.line-apps.com", 443), timeout=4.0):
+                        print("[VPN-BOOT] ✓ ExpressVPN + เน็ตเชื่อมต่อพร้อมใช้งาน (rangers-api:443 OK)")
+                        return
+                except Exception:
+                    try:
+                        with _sock.create_connection(("1.1.1.1", 443), timeout=3.0):
+                            print("[VPN-BOOT] ✓ ExpressVPN เชื่อมต่อพร้อมใช้งาน (1.1.1.1:443 OK)")
+                            return
+                    except Exception:
+                        pass
+            time.sleep(1.5)
+        print("[VPN-BOOT] หมดเวลารอ VPN boot check - เริ่มทำงานต่อตามปกติ")
+    except Exception as _e:
+        print(f"[VPN-BOOT] ข้ามการตรวจ VPN boot: {_e}")
 
 
 # หมายเหตุ: _ensure_swap_bot_running() ย้ายไปเรียกหลังเลือกโหมดใน CMD (1 = ExpressVPN, 2 = Proxy Webshare)
@@ -832,6 +895,8 @@ class _WebshareProxyBridge:
             pass
         try:
             s.setsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE, 1)
+            if hasattr(_sock, "SIO_KEEPALIVE_VALS"):
+                s.ioctl(_sock.SIO_KEEPALIVE_VALS, (1, 25000, 5000))
         except OSError:
             pass
 
@@ -847,6 +912,12 @@ class _WebshareProxyBridge:
         "admob.com", "mopub.com", "scorecardresearch.com",
     )
 
+    _CRITICAL_GAME_HOST_SUFFIXES = (
+        "line-apps.com", "line.me", "line-scdn.net", "linecorp.com",
+        "naver.jp", "naver.com", "ipify.org",
+        "googleapis.com", "gstatic.com", "google.com",
+    )
+
     @classmethod
     def _is_junk_host(cls, host):
         h = (host or "").lower().rstrip(".")
@@ -854,16 +925,78 @@ class _WebshareProxyBridge:
             return False
         return any(h == s or h.endswith("." + s) for s in cls._JUNK_HOST_SUFFIXES)
 
+    @classmethod
+    def _is_critical_game_host(cls, host):
+        h = (host or "").lower().rstrip(".")
+        if not h:
+            return False
+        return any(h == s or h.endswith("." + s) for s in cls._CRITICAL_GAME_HOST_SUFFIXES)
+
+    def warmup_probe(self):
+        import socket as _sock
+        import base64 as _b64
+        import time as _t
+        t0 = _t.monotonic()
+        for attempt in range(5):
+            with self._lock:
+                proxy_cfg = dict(self._current)
+            auth_hdr = ""
+            if proxy_cfg.get("user") or proxy_cfg.get("password"):
+                token = _b64.b64encode(
+                    f"{proxy_cfg['user']}:{proxy_cfg['password']}".encode("utf-8")
+                ).decode("ascii")
+                auth_hdr = f"Proxy-Authorization: Basic {token}\r\n"
+            up = None
+            try:
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=5.0)
+                up.settimeout(6.0)
+                req = (
+                    "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\n"
+                    "Host: rangers-api.line-apps.com:443\r\n"
+                    f"{auth_hdr}"
+                    "Proxy-Connection: keep-alive\r\n\r\n"
+                ).encode("latin-1")
+                up.sendall(req)
+                resp = b""
+                while b"\r\n\r\n" not in resp and len(resp) < 8192:
+                    chunk = up.recv(2048)
+                    if not chunk:
+                        break
+                    resp += chunk
+                if b" 200 " in resp.split(b"\r\n", 1)[0]:
+                    ms = int((_t.monotonic() - t0) * 1000)
+                    print(f"[WEBSHARE] [{self.device_id}] ✓ Boot Warmup OK -> {proxy_cfg['raw']} ({ms}ms)")
+                    return True
+            except Exception:
+                pass
+            finally:
+                if up is not None:
+                    try:
+                        up.close()
+                    except Exception:
+                        pass
+            if attempt < 4:
+                self.rotate(
+                    "boot-warmup-fail",
+                    cooldown_sec=0.0,
+                    expected_raw=proxy_cfg["raw"],
+                    mark_current_bad_ttl=300.0,
+                    drop_active=False,
+                )
+        return False
+
     def _open_upstream_connect(self, host, port):
         import socket as _sock
         import base64 as _b64
         if self._is_junk_host(host):
             raise OSError(f"blocked junk telemetry host {host}:{port}")
-        if self._is_target_dead(host, port):
+        critical_host = self._is_critical_game_host(host)
+        if not critical_host and self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
         last_err = None
         target_fail_proxies = set()
-        for attempt in range(4):
+        max_attempts = 5 if critical_host else 4
+        for attempt in range(max_attempts):
             with self._lock:
                 proxy_cfg = dict(self._current)
             auth_hdr = ""
@@ -875,8 +1008,8 @@ class _WebshareProxyBridge:
             up = None
             phase = "tcp"
             try:
-                # ขั้นที่ 1: เชื่อม TCP ไปที่ตัว Proxy เอง (timeout 8s กันพังตอน 15 จอเปิดพร้อมกัน)
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=8.0)
+                # ขั้นที่ 1: เชื่อม TCP ไปที่ตัว Proxy เอง (timeout 7s กันพังตอน 15 จอเปิดพร้อมกัน)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=7.0)
                 phase = "connect"
                 # ขั้นที่ 2: สั่ง Proxy CONNECT ไปยังปลายทาง host:port
                 up.settimeout(12.0)
@@ -903,12 +1036,11 @@ class _WebshareProxyBridge:
                     pass
                 up = None
                 last_err = OSError(f"upstream CONNECT {status_ln!r}")
-                # 407/402/429/503 หรือตอบว่าง = ปัญหาที่ตัว Proxy เอง -> แบน 5 นาที + สลับทันที
                 is_proxy_fault = (not status_ln) or any(
                     c in status_ln for c in (b" 407 ", b" 402 ", b" 429 ", b" 503 ")
                 )
-                if is_proxy_fault:
-                    if attempt < 3:
+                if is_proxy_fault or critical_host:
+                    if attempt + 1 < max_attempts:
                         self.rotate(
                             f"proxy-non200:{status_ln.decode('latin-1', 'ignore')[:24]}",
                             cooldown_sec=0.0,
@@ -917,7 +1049,6 @@ class _WebshareProxyBridge:
                             drop_active=False,
                         )
                     continue
-                # 502/504/403 ฯลฯ จากปลายทาง: ลองสลับอีก 1 ตัว ถ้า 2 Proxy พังปลายทางเดียวกัน = ปลายทางตายเอง
                 target_fail_proxies.add(proxy_cfg["raw"])
                 if len(target_fail_proxies) >= 2:
                     self._mark_target_dead(host, port, ttl_sec=60.0)
@@ -935,9 +1066,8 @@ class _WebshareProxyBridge:
                         up.close()
                     except Exception:
                         pass
-                if phase == "tcp" or isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError)):
-                    # ตัว Proxy เองต่อไม่ติด/ตัดสาย -> แบน 3 นาที + สลับทันที (ไม่ตัด socket อื่นที่ยังวิ่งดีอยู่)
-                    if attempt < 3:
+                if phase == "tcp" or critical_host or isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError)):
+                    if attempt + 1 < max_attempts:
                         self.rotate(
                             f"proxy-err:{type(e).__name__}",
                             cooldown_sec=0.0,
@@ -946,13 +1076,11 @@ class _WebshareProxyBridge:
                             drop_active=False,
                         )
                     continue
-                # TimeoutError ระหว่างรอปลายทาง host:port ตอบ CONNECT:
-                # ลองสลับ Proxy อีกแค่ 1 ตัว ถ้า 2 ตัวที่ยังมีชีวิตต่อ host:port เดียวกันไม่ได้ -> ปลายทางตายเอง หยุดเผา Proxy!
                 target_fail_proxies.add(proxy_cfg["raw"])
                 if len(target_fail_proxies) >= 2:
                     self._mark_target_dead(host, port, ttl_sec=60.0)
                     break
-                if attempt < 3:
+                if attempt + 1 < max_attempts:
                     self.rotate(
                         f"target-timeout:{host}",
                         cooldown_sec=0.0,
@@ -978,7 +1106,7 @@ class _WebshareProxyBridge:
                 if err:
                     break
                 if not r:
-                    if _t.monotonic() - last_io > 25.0:
+                    if _t.monotonic() - last_io > 120.0:
                         break
                     continue
                 last_io = _t.monotonic()
@@ -1216,6 +1344,14 @@ class _WebshareProxyManager:
             ports_map[dev] = br.local_port
             print(f"[WEBSHARE] {dev} -> 10.0.2.2:{br.local_port} => {br.current_label()} (pool {len(dev_pool)} IP)")
 
+        # Parallel boot warmup: ตรวจ Proxy เริ่มต้นของทุกจอว่า CONNECT เข้าเกมได้จริงก่อนเริ่มบอท
+        try:
+            import concurrent.futures as _cf
+            with _cf.ThreadPoolExecutor(max_workers=max(1, min(20, len(self.bridges) or 1))) as _ex:
+                list(_ex.map(lambda b: b.warmup_probe(), self.bridges.values()))
+        except Exception:
+            pass
+
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ports_map)
         try:
             with open(self._ports_path, "w", encoding="utf-8") as f:
@@ -1250,13 +1386,15 @@ class _WebshareProxyManager:
                 )
                 matched = True
         if not matched:
-            for br in self.bridges.values():
-                br.rotate(
-                    reason=reason_s,
-                    cooldown_sec=cd,
-                    mark_current_bad_ttl=bad_ttl,
-                    drop_active=do_drop,
-                )
+            trimmed = low.strip()
+            if trimmed == "all" or trimmed.startswith("all ") or "rotate-all" in trimmed:
+                for br in self.bridges.values():
+                    br.rotate(
+                        reason=reason_s,
+                        cooldown_sec=cd,
+                        mark_current_bad_ttl=bad_ttl,
+                        drop_active=do_drop,
+                    )
 
     def _watch_triggers(self):
         import time as _t
@@ -1324,6 +1462,7 @@ class _RustWebshareProxyManager:
         if os.name == "nt":
             try:
                 _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                subprocess.run(["taskkill", "/F", "/IM", "ws_proxy_bridge.exe"], capture_output=True, timeout=3, check=False, **_kw)
                 subprocess.run(
                     ["netsh", "advfirewall", "firewall", "add", "rule",
                      "name=LGR_Rust_Webshare", "dir=in", "action=allow",
@@ -1383,9 +1522,9 @@ class _RustWebshareProxyManager:
         self._pump_thread = _thr.Thread(target=_pump, daemon=True, name="WSRustPump")
         self._pump_thread.start()
 
-        if not ready_evt.wait(timeout=8.0) or not ready_data:
+        if not ready_evt.wait(timeout=25.0) or not ready_data:
             self.stop()
-            raise RuntimeError("ws_proxy_bridge.exe did not become ready within 8s")
+            raise RuntimeError("ws_proxy_bridge.exe did not become ready within 25s")
 
         self._control_port = int(ready_data.pop("__control_port__", 0) or 0)
         os.environ["LGR_WEBSHARE_PORTS"] = _json.dumps(ready_data)
@@ -6496,11 +6635,12 @@ def check_critical_errors(bot, adb_img, context=""):
         # ตรวจสอบ fixnet1.png / fixnet.png (ปัญหาเน็ตหลุดเด้งป๊อปอัพ)
         fixnet_pos = ImgSearchADB(adb_img, 'img/fixnet1.png') or ImgSearchADB(adb_img, 'img/fixnet.png')
         if fixnet_pos:
-            print(f"[{bot.device_id}] 📶 พบปัญหาการเชื่อมต่อ (fixnet1/fixnet) ใน {context} - กด OK + ยิง VPN rotate")
+            print(f"[{bot.device_id}] 📶 พบปัญหาการเชื่อมต่อ (fixnet1/fixnet) ใน {context} - กด OK/RETRY...")
             bot.tap(fixnet_pos[0][0], fixnet_pos[0][1])
-            _signal_host_vpn_rotate("fixnet1")
+            if hasattr(bot, "_maybe_rotate_on_net_popup"):
+                bot._maybe_rotate_on_net_popup(f"fixnet1-{context}")
             time.sleep(1)
-            # return None เพื่อให้ลูปทำงานปกติต่อไป (แค่กดป๊อปอัพทิ้ง)
+            # return None เพื่อให้ลูปทำงานปกติต่อไป (แค่กดป๊อปอัพทิ้ง ไม่สลับยกแผง)
         
         return None
     except Exception as e:
@@ -8012,14 +8152,35 @@ class RangerGearBot(threading.Thread):
             print(f"[{self.device_id}] [DEVICE-FP] check failed: {e}")
             return True
 
+    def _maybe_rotate_on_net_popup(self, tag="fixnet"):
+        """ซับแรงกระเพื่อมของป๊อปอัพเน็ต:
+        - ถ้าเข้า Lobby/กำลังสุ่มอยู่ (_wg_past_login=True): กด RETRY ก่อน จะสลับ IP เฉพาะเมื่อเด้งซ้ำ >= 3 ครั้งติดใน 35s
+          (กันการสลับ IP กลางคันซึ่งทำให้เซิร์ฟเวอร์เกมตัด session ซ้ำ)
+        - ช่วงก่อนเข้า Lobby: กด RETRY ครั้งแรก ถ้าซ้ำครั้งที่ 2 ใน 35s ค่อยสลับ Proxy ของจอนี้"""
+        now = time.time()
+        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
+        streak = getattr(self, "_net_popup_streak", 0)
+        streak = (streak + 1) if (now - last_ts <= 35.0) else 1
+        self._net_popup_streak = streak
+        self._net_popup_streak_ts = now
+        need = 3 if getattr(self, "_wg_past_login", False) else 2
+        if streak >= need:
+            self._net_popup_streak = 0
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            if _webshare_mode():
+                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+
     def open_app(self):
         self.last_activity_time = time.time()
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
-        # Reset stale network/proxy state before each file/job. This prevents a
-        # reused emulator from keeping a previous IP/proxy binding across files.
         self._clear_proxy_for_device()
         if _webshare_mode():
-            _signal_host_vpn_rotate(f"reroll {self.device_id}")
+            # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
+            # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail) หรือเปิด config proxy_rotate_every_reroll=1
+            if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                self._proxy_had_fail = False
+                _signal_host_vpn_rotate(f"reroll {self.device_id}")
         # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
         if _no_proxy_mode():
             self._force_kill_wg_on_emu()
@@ -8035,23 +8196,28 @@ class RangerGearBot(threading.Thread):
         # (ตอน VM เพิ่งบูต pm อาจตอบว่างเปล่าทั้งที่แอปติดตั้งอยู่ -> อย่าเพิ่งฟันธงจากรอบเดียว)
         try:
             app_found = False
+            pm_answered_absent = False
             for pm_attempt in range(3):
                 pm_res = self.adb_run([
                     self.adb_cmd, "-s", self.device_id, "shell",
-                    "pm", "list", "packages", "com.linecorp.LGRGS"
+                    "pm", "path", "com.linecorp.LGRGS"
                 ], timeout=8)
                 pm_out = (pm_res.stdout or b"").decode("utf-8", "ignore").strip()
-                if "com.linecorp.LGRGS" in pm_out:
+                pm_stderr = (pm_res.stderr or b"").decode("utf-8", "ignore").strip()
+                if "package:" in pm_out or "com.linecorp.lgrgs" in pm_out.lower():
                     app_found = True
                     break
-                pm_err = ((pm_res.stderr or b"").decode("utf-8", "ignore") + " " + pm_out).strip()
-                if "not found" in pm_err or "offline" in pm_err:
+                if pm_res.returncode == 0 and not pm_stderr:
+                    pm_answered_absent = True
+                    break
+                pm_err = (pm_stderr + " " + pm_out).strip()
+                if "not found" in pm_err.lower() or "offline" in pm_err.lower():
                     # adb หลุดจอนี้ (ไม่ใช่แอปหาย) -> ต่อพอร์ตใหม่ก่อนลองรอบถัดไป
                     self.adb_run([self.adb_cmd, "connect", self.device_id], timeout=8)
-                else:
-                    # pm ตอบช้า/พังตอนเครื่องหนัก -> ดูโฟลเดอร์แอปตรง ๆ แทน (เหมือนเช็ค WireGuard)
-                    d = self.adb_shell("su -c 'test -d /data/data/com.linecorp.LGRGS && echo YES'", timeout=10)
-                    if b"YES" in (d.stdout or b""):
+                elif not pm_answered_absent:
+                    # pm ตอบช้า/พังตอนเครื่องหนัก -> เช็คโฟลเดอร์ APK จริงใน /data/app (ไม่เช็ค /data/data เพราะ mkdir สร้างได้)
+                    d = self.adb_shell("su -c 'ls -d /data/app/*/com.linecorp.LGRGS* /data/app/com.linecorp.LGRGS* 2>/dev/null | head -n 1'", timeout=10)
+                    if b"com.linecorp.LGRGS" in (d.stdout or b""):
                         app_found = True
                         break
                 print(f"[{self.device_id}] [WARN] pm ยังไม่เจอแอป (รอบ {pm_attempt+1}/3) "
@@ -10818,14 +10984,15 @@ class RangerGearBot(threading.Thread):
                         pass
             if attempt < tries - 1:
                 sleep(2)
-        try:
-            data_res = self.adb_shell(
-                "su -c 'test -d /data/data/com.linecorp.LGRGS && echo YES'", timeout=10)
-            if b"YES" in (data_res.stdout or b""):
-                print(f"[{self.device_id}] [APP-CHECK] pm ไม่ตอบชื่อเกม แต่พบ data directory - ถือว่าติดตั้งอยู่")
-                return True
-        except Exception as e:
-            print(f"[{self.device_id}] [WARN] เช็ค app data directory ไม่ได้: {e}")
+        if not answered:
+            try:
+                data_res = self.adb_shell(
+                    "su -c 'ls -d /data/app/*/com.linecorp.LGRGS* /data/app/com.linecorp.LGRGS* 2>/dev/null | head -n 1'", timeout=10)
+                if b"com.linecorp.LGRGS" in (data_res.stdout or b""):
+                    print(f"[{self.device_id}] [APP-CHECK] pm ไม่ตอบชื่อเกม แต่พบ APK ใน /data/app - ถือว่าติดตั้งอยู่")
+                    return True
+            except Exception as e:
+                print(f"[{self.device_id}] [WARN] เช็ค /data/app ไม่ได้: {e}")
         try:
             proc_res = self.adb_run([
                 self.adb_cmd, "-s", self.device_id, "shell", "pidof", "com.linecorp.LGRGS"
@@ -11335,6 +11502,8 @@ class RangerGearBot(threading.Thread):
         base = os.path.basename(file_path)
         try: shutil.move(file_path, os.path.join(dst_dir, base))
         except: pass
+        self._proxy_verified_ok = False
+        self._proxy_had_fail = True
         _signal_host_vpn_rotate(f"login-failed {self.device_id} {base}")
 
     # =========================================================
@@ -11529,6 +11698,8 @@ class RangerGearBot(threading.Thread):
             os.makedirs(dst_dir)
         base = os.path.basename(file_path)
         dst = os.path.join(dst_dir, base)
+        self._proxy_verified_ok = False
+        self._proxy_had_fail = True
         _signal_host_vpn_rotate(f"login-failed {self.device_id} {base}")
 
         print(f"[{self.device_id}] Login FAILED. Pulling file from device for debug...")
@@ -12320,8 +12491,7 @@ class RangerGearBot(threading.Thread):
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        if _webshare_mode():
-            _signal_host_vpn_rotate(f"fixnet {self.device_id}")
+        self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
 
     def _popup_monitor_loop(self):
@@ -12383,8 +12553,7 @@ class RangerGearBot(threading.Thread):
                         if max_val >= 0.8:
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-                            if _webshare_mode():
-                                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+                            self._maybe_rotate_on_net_popup("fixnetv3")
                             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
@@ -12564,7 +12733,7 @@ class RangerGearBot(threading.Thread):
         # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png - + trigger host rotator ให้สลับ IP
         if self.exists_in_cache("img/fixnetv2.png", similarity=0.8):
             print(f"[{self.device_id}] [POPUP] fixnetv2.png detected, clicking...")
-            _signal_host_vpn_rotate(f"fixnetv2 {self.device_id}")
+            self._maybe_rotate_on_net_popup("fixnetv2")
             self.click("img/fixnetv2.png", similarity=0.8)
             sleep(0.5)
             self._raw_capture()
@@ -12667,8 +12836,7 @@ class RangerGearBot(threading.Thread):
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
             self._fixnetv3_count += 1
             print(f"[{self.device_id}] [POPUP] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-            if _webshare_mode():
-                _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+            self._maybe_rotate_on_net_popup("fixnetv3")
             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
             sleep(0.5)
             
@@ -13575,7 +13743,7 @@ class RangerGearBot(threading.Thread):
                     f"su -c '"
                     f"rm -f {final}.bak {final_dir}/*.bak && "
                     f"cp -f {tmp} {final} && "
-                    f"chmod 660 {final} && "
+                    f"chmod 666 {final} && "
                     f"chown $(stat -c %u:%g {pkg_dir} 2>/dev/null || stat -c %u:%g {final_dir} 2>/dev/null || echo 1000:1000) {final_dir} {final} && "
                     f"(restorecon -RF {final_dir} 2>/dev/null || chcon --reference={pkg_dir} {final_dir} {final} 2>/dev/null || true)"
                     f"'"
@@ -15044,8 +15212,7 @@ class RangerGearBot(threading.Thread):
                 continue                      # ด้านบนของลูป (_need_restart) จะเคลียร์แอป + ปิด/เปิด VPN ให้
             if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
-                if _webshare_mode():
-                    _signal_host_vpn_rotate(f"fixnetv3 {self.device_id}")
+                self._maybe_rotate_on_net_popup("fixnetv3")
                 self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                 sleep(0.5)
                 continue
@@ -15078,6 +15245,8 @@ class RangerGearBot(threading.Thread):
                 elif time.time() - self._alert2_start_time >= float(config.get("alert2_timeout_sec", 15)):
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
                     if _webshare_mode():
+                        self._proxy_verified_ok = False
+                        self._proxy_had_fail = True
                         _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
@@ -15127,11 +15296,15 @@ class RangerGearBot(threading.Thread):
                     self._login_fixid_count += 1
                     print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), fixok -> refresh -> check...")
                     if _webshare_mode() and self._login_fixid_count in (3, 6, 9, 12):
+                        self._proxy_verified_ok = False
+                        self._proxy_had_fail = True
                         _signal_host_vpn_rotate(f"fixid-{self._login_fixid_count} {self.device_id}")
                     
                     if self._login_fixid_count >= 15:
                         print(f"[{self.device_id}] fixid limit reached (15 times)! Failing...")
                         if _webshare_mode():
+                            self._proxy_verified_ok = False
+                            self._proxy_had_fail = True
                             print(f"[{self.device_id}] [WEBSHARE] ติด fixid ครบ 15 รอบ -> สลับ Proxy ทันที!")
                             _signal_host_vpn_rotate(f"fixid-15 {self.device_id}")
                         self._fixid_fail = True   # ครบเงื่อนไข fixid -> ส่ง login-failed ได้
@@ -15545,6 +15718,9 @@ class RangerGearBot(threading.Thread):
 
                 print(f"[{self.device_id}] Login successful! (stoplogin detected)")
                 self._wg_past_login = True   # ผ่าน stoplogin แล้ว ไม่สลับ IP อีก
+                self._proxy_verified_ok = True
+                self._proxy_had_fail = False
+                self._net_popup_streak = 0
                 self._wg_ok()
                 self._wg_auth_fail = 0
                 self._close_lobby_popups()    # ปิดป๊อปอัพอีเวนต์ที่ทับ Lobby ก่อนทำงานตาม config (check-lv / ruby / ฯลฯ)
@@ -17752,6 +17928,7 @@ if __name__ == "__main__":
     if _net_mode == "1":
         print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
+        _wait_for_host_vpn_ready(timeout_sec=35)
     elif _net_mode == "2":
         print("[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
         # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน

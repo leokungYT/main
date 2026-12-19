@@ -55,15 +55,19 @@ if not defined ADB set "ADB=adb"
 "%ADB%" start-server >nul 2>&1
 
 set "DEV_FOUND=0"
-for /f "skip=1 tokens=1,2" %%d in ('"%ADB%" devices 2^>nul') do (
-    if "%%e"=="device" (
-        set /a DEV_FOUND+=1
-        start "" /B "%ADB%" -s %%d shell "am force-stop com.wireguard.android >/dev/null 2>&1; am force-stop ch.protonvpn.android >/dev/null 2>&1; am force-stop net.mullvad.mullvadvpn >/dev/null 2>&1; settings put global http_proxy :0 >/dev/null 2>&1; settings delete global http_proxy >/dev/null 2>&1; settings delete global https_proxy >/dev/null 2>&1; settings delete global global_http_proxy_host >/dev/null 2>&1; settings delete global global_http_proxy_port >/dev/null 2>&1; settings delete global always_on_vpn_app >/dev/null 2>&1; settings delete global always_on_vpn_lockdown >/dev/null 2>&1; su -c 'ip link set tun0 down 2>/dev/null; iptables -t mangle -F 2>/dev/null; iptables -t nat -F OUTPUT 2>/dev/null; iptables -t nat -F POSTROUTING 2>/dev/null; iptables -t nat -F LGR_TPROXY 2>/dev/null; iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null; iptables -F LGR_TPROXY_UDP 2>/dev/null' >/dev/null 2>&1" >nul 2>&1
-        start "" /B "%ADB%" -s %%d reverse --remove-all >nul 2>&1
+where python >nul 2>&1
+if !errorlevel! EQU 0 (
+    for /f "tokens=*" %%n in ('python -c "import os,subprocess,concurrent.futures; adb=os.environ.get('ADB','adb'); kw={'creationflags':0x08000000} if os.name=='nt' else {}; out=subprocess.run([adb,'devices'],capture_output=True,text=True,timeout=10,**kw).stdout or ''; devs=[l.split()[0] for l in out.splitlines()[1:] if len(l.split())>=2 and l.split()[1]=='device']; sh=\"am force-stop com.wireguard.android >/dev/null 2>&1; am force-stop ch.protonvpn.android >/dev/null 2>&1; am force-stop net.mullvad.mullvadvpn >/dev/null 2>&1; settings put global http_proxy :0 >/dev/null 2>&1; settings delete global http_proxy >/dev/null 2>&1; settings delete global https_proxy >/dev/null 2>&1; settings delete global global_http_proxy_host >/dev/null 2>&1; settings delete global global_http_proxy_port >/dev/null 2>&1; settings delete global always_on_vpn_app >/dev/null 2>&1; settings delete global always_on_vpn_lockdown >/dev/null 2>&1; su -c 'pkill -9 -f gost 2>/dev/null; ip link set tun0 down 2>/dev/null; iptables -t mangle -F 2>/dev/null; iptables -t nat -F OUTPUT 2>/dev/null; iptables -t nat -F POSTROUTING 2>/dev/null; iptables -t nat -F LGR_TPROXY 2>/dev/null; iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null; iptables -F LGR_TPROXY_UDP 2>/dev/null' >/dev/null 2>&1\"; fn=lambda d:(subprocess.run([adb,'-s',d,'shell',sh],capture_output=True,timeout=15,**kw),subprocess.run([adb,'-s',d,'reverse','--remove-all'],capture_output=True,timeout=6,**kw)); ex=concurrent.futures.ThreadPoolExecutor(max_workers=max(1,min(24,len(devs) or 1))); list(ex.map(fn,devs)); ex.shutdown(wait=True); print(len(devs))" 2^>nul') do set "DEV_FOUND=%%n"
+) else (
+    for /f "skip=1 tokens=1,2" %%d in ('"%ADB%" devices 2^>nul') do (
+        if "%%e"=="device" (
+            set /a DEV_FOUND+=1
+            "%ADB%" -s %%d shell "am force-stop com.wireguard.android >/dev/null 2>&1; am force-stop ch.protonvpn.android >/dev/null 2>&1; am force-stop net.mullvad.mullvadvpn >/dev/null 2>&1; settings put global http_proxy :0 >/dev/null 2>&1; settings delete global http_proxy >/dev/null 2>&1; settings delete global https_proxy >/dev/null 2>&1; settings delete global global_http_proxy_host >/dev/null 2>&1; settings delete global global_http_proxy_port >/dev/null 2>&1; settings delete global always_on_vpn_app >/dev/null 2>&1; settings delete global always_on_vpn_lockdown >/dev/null 2>&1; su -c 'pkill -9 -f gost 2>/dev/null; ip link set tun0 down 2>/dev/null; iptables -t mangle -F 2>/dev/null; iptables -t nat -F OUTPUT 2>/dev/null; iptables -t nat -F POSTROUTING 2>/dev/null; iptables -t nat -F LGR_TPROXY 2>/dev/null; iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null; iptables -F LGR_TPROXY_UDP 2>/dev/null' >/dev/null 2>&1" >nul 2>&1
+            "%ADB%" -s %%d reverse --remove-all >nul 2>&1
+        )
     )
 )
 if !DEV_FOUND! GTR 0 (
-    ping -n 3 127.0.0.1 >nul 2>&1
     echo ok > "%TEMP%\_lgr_vpn_proxy_cleaned.stamp"
 )
 echo [3/4] Cleared VPN + stale proxy on !DEV_FOUND! emulator^(s^) in parallel
