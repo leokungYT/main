@@ -15,6 +15,25 @@ import hashlib
 import socket
 
 LOG_FILE = Path("vpn_rotator.log")
+# ประเทศ/เมืองที่ใกล้เซิร์ฟเวอร์ LINE Rangers (Tokyo) และเสถียรสุดสำหรับเกม (ping ต่ำ, ไม่ค่อย timeout)
+GAME_STABLE_KEYWORDS = [
+    "japan", "tokyo", "shibuya", "yokohama", "osaka",
+    "south korea", "korea", "seoul",
+    "taiwan", "taipei",
+    "hong kong",
+    "singapore", "jurong", "marina bay", "cbd",
+    "thailand", "bangkok",
+    "malaysia", "kuala lumpur",
+    "vietnam", "ho chi minh", "hanoi",
+    "indonesia", "jakarta",
+    "philippines", "manila",
+    "cambodia", "laos", "macau", "brunei", "mongolia",
+    "sri lanka", "nepal", "bhutan", "bangladesh",
+    "india", "mumbai", "chennai",
+    "australia", "sydney", "melbourne", "brisbane", "perth", "adelaide",
+    "new zealand", "auckland",
+    "kazakhstan", "uzbekistan", "kyrgyzstan",
+]
 # เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
 # ตัดประเทศยอดนิยม (US/UK/SG/JP/DE/NL/FR/CA ฯลฯ) ออก
 RARE_COUNTRIES = [
@@ -72,10 +91,11 @@ def ensure_admin():
 class VPNRotatorApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("ExpressVPN Rotator (Rare Countries — shard per host)")
-        self.root.geometry("600x560")
+        self.root.title("ExpressVPN Rotator (Steady Game Mode)")
+        self.root.geometry("620x590")
         self.is_running = False
         self.cli = None
+        self.all_cli_locations = []
         self.locations = []
         self.protected_ips = []
         self.server_stats = {}  # location -> ping ms (ล่าสุด)
@@ -99,7 +119,7 @@ class VPNRotatorApp:
         frame_top.pack(fill=tk.X, padx=10)
 
         tk.Label(frame_top, text="Interval (วินาที):").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self.interval_var = tk.IntVar(value=800)
+        self.interval_var = tk.IntVar(value=1800)
         tk.Entry(frame_top, textvariable=self.interval_var, width=10).grid(row=0, column=1, sticky=tk.W, pady=2)
 
         self.shuffle_var = tk.BooleanVar(value=True)
@@ -111,15 +131,18 @@ class VPNRotatorApp:
         self.protect_rdp_var = tk.BooleanVar(value=True)
         tk.Checkbutton(frame_top, text="ป้องกัน RDP หลุด (bypass VPN สำหรับ Remote Desktop)", variable=self.protect_rdp_var).grid(row=3, column=0, columnspan=3, sticky=tk.W)
 
-        self.bypass_lan_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(frame_top, text="Bypass LAN + Tailscale (ให้ Agent/UI 192.168.x + 100.x เข้าถึงได้)", variable=self.bypass_lan_var).grid(row=6, column=0, columnspan=3, sticky=tk.W)
-
         self.prefer_low_load_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(frame_top, text="เลือกเซิร์ฟเวอร์ที่คนน้อยก่อน (ping ต่ำ = โหลดเบา)", variable=self.prefer_low_load_var).grid(row=4, column=0, columnspan=3, sticky=tk.W)
+        tk.Checkbutton(frame_top, text="เลือกเซิร์ฟเวอร์ที่ ping หาเกมต่ำสุดก่อน (คัดตัวช้าออกอัตโนมัติ)", variable=self.prefer_low_load_var).grid(row=4, column=0, columnspan=3, sticky=tk.W)
 
         tk.Label(frame_top, text="IP เพิ่มเติมที่จะ bypass (คั่นด้วย , ):").grid(row=5, column=0, sticky=tk.W, pady=2)
         self.extra_ips_var = tk.StringVar(value="")
         tk.Entry(frame_top, textvariable=self.extra_ips_var, width=35).grid(row=5, column=1, columnspan=2, sticky=tk.W, pady=2)
+
+        self.bypass_lan_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(frame_top, text="Bypass LAN + Tailscale (ให้ Agent/UI 192.168.x + 100.x เข้าถึงได้)", variable=self.bypass_lan_var).grid(row=6, column=0, columnspan=3, sticky=tk.W)
+
+        self.steady_asia_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(frame_top, text="โหมดเกมนิ่ง (เน้นเอเชีย/โอเชียเนียใกล้เซิร์ฟเกม + Lightway UDP)", variable=self.steady_asia_var, command=self._rebuild_location_pool).grid(row=7, column=0, columnspan=3, sticky=tk.W)
 
         # Buttons Frame
         frame_btn = tk.Frame(self.root, pady=10)
@@ -209,28 +232,37 @@ class VPNRotatorApp:
             if s and len(s) > 1:
                 locations.append(s)
                 
-        # STRICT whitelist: เฉพาะที่อยู่ใน RARE_COUNTRIES เท่านั้น
-        # ไม่มี fallback — ประเทศยอดนิยม/ไม่รู้จัก = ไม่เอา
-        rare_lower = {c.lower() for c in RARE_COUNTRIES}
+        self.all_cli_locations = locations
+        self._rebuild_location_pool()
+
+    def _rebuild_location_pool(self):
+        locations = list(getattr(self, "all_cli_locations", []) or [])
+        steady = bool(getattr(self, "steady_asia_var", None) and self.steady_asia_var.get())
         picked = set()
-        for loc in locations:
-            low = loc.lower()
-            if any(rare in low for rare in rare_lower):
-                picked.add(loc)
-        self.locations = sorted(picked)
+        if steady:
+            for loc in locations:
+                low = loc.lower()
+                if any(kw in low for kw in GAME_STABLE_KEYWORDS):
+                    picked.add(loc)
+            if not picked:
+                picked = {"Japan", "Singapore", "Taiwan", "Hong Kong", "South Korea", "Malaysia", "Thailand", "Vietnam", "Australia"}
+            self.locations = sorted(picked)
+            mode_lbl = "เอเชีย/เกมนิ่ง"
+        else:
+            rare_lower = {c.lower() for c in RARE_COUNTRIES}
+            for loc in locations:
+                low = loc.lower()
+                if any(rare in low for rare in rare_lower):
+                    picked.add(loc)
+            self.locations = sorted(picked) if picked else list(FALLBACK_LOCATIONS)
+            mode_lbl = "ประเทศ rare"
 
-        if not self.locations:
-            self.locations = list(FALLBACK_LOCATIONS)
-            self.log("ดึงข้อมูลไม่สำเร็จ ใช้รายชื่อประเทศ rare สำรอง (Fallback)")
-
-        # shard pool ตาม hostname: หมุน list ให้แต่ละเครื่องเริ่มคนละตำแหน่ง
-        # เครื่อง A กับ B จะหยิบประเทศคนละก้อนก่อน -> ลด overlap
         n = len(self.locations)
         if n > 0:
             offset = self.machine_seed % n
             self.locations = self.locations[offset:] + self.locations[:offset]
 
-        self.log(f"พบ {len(self.locations)} ประเทศ rare (host={self.machine_id}, offset={self.machine_seed % max(n,1)})")
+        self.log(f"โหมด {mode_lbl}: พบ {len(self.locations)} เซิร์ฟเวอร์ (host={self.machine_id}, offset={self.machine_seed % max(n,1)})")
 
     def get_rdp_client_ips(self):
         """คืน IP ของเครื่องที่ remote เข้ามาที่ port 3389"""
@@ -545,26 +577,53 @@ class VPNRotatorApp:
             return False
         return "connected" in low
 
-    def measure_latency(self, host="1.1.1.1", count=3):
-        """วัด ping ผ่าน VPN เพื่อประมาณโหลดของเซิร์ฟเวอร์"""
+    def measure_latency(self, host="rangers-api.line-apps.com", count=3):
+        """วัด latency จริงเข้าเซิร์ฟเวอร์ LINE Rangers (TCP 443) ถ้าต่อไม่ได้ค่อย fallback ping 1.1.1.1"""
+        latencies = []
+        for _ in range(2):
+            try:
+                t0 = time.monotonic()
+                with socket.create_connection((host, 443), timeout=4.0):
+                    latencies.append(int((time.monotonic() - t0) * 1000))
+            except Exception:
+                pass
+        if latencies:
+            return min(latencies)
+        # Fallback: ping 1.1.1.1 แต่บวก penalty ถ้าเข้า rangers-api:443 ไม่ได้
         try:
             r = subprocess.run(
-                ["ping", "-n", str(count), "-w", "1500", host],
+                ["ping", "-n", str(count), "-w", "1500", "1.1.1.1"],
                 capture_output=True, text=True, timeout=15,
                 creationflags=subprocess.CREATE_NO_WINDOW
             )
             out = r.stdout + r.stderr
-            # Windows EN: "Average = 42ms" / TH: "เฉลี่ย = 42ms" — จับตัวเลข time= ทุกบรรทัดจะชัวร์กว่า
             times = re.findall(r"(?:time|เวลา)[=<]\s*(\d+)\s*ms", out, re.IGNORECASE)
             if times:
                 vals = [int(t) for t in times]
-                return sum(vals) // len(vals)
-            m = re.search(r"(?:Average|เฉลี่ย)\s*=\s*(\d+)\s*ms", out, re.IGNORECASE)
-            if m:
-                return int(m.group(1))
+                return (sum(vals) // len(vals)) + 500
         except Exception as e:
-            self.log(f"วัด ping ไม่สำเร็จ: {e}")
+            self.log(f"วัด latency ไม่สำเร็จ: {e}")
         return None
+
+    def probe_game_reachable(self, timeout_sec=4.0):
+        """เช็คว่าต่อ VPN แล้วเชื่อมเข้าเกม rangers-api.line-apps.com:443 ได้จริงหรือไม่"""
+        try:
+            with socket.create_connection(("rangers-api.line-apps.com", 443), timeout=timeout_sec):
+                return True
+        except Exception:
+            return False
+
+    def ensure_lightway_protocol(self):
+        """ตั้ง protocol เป็น Lightway UDP (เชื่อมไว 1-2 วิ และเสถียรกว่า Automatic)"""
+        for args in (
+            ["preferences", "set", "protocol", "lightway_udp"],
+            ["preferences", "set", "protocol", "lightway"],
+        ):
+            rc, out = self.run_cli(args, timeout=10)
+            if rc == 0 and "error" not in out.lower() and "unknown" not in out.lower():
+                self.log(f"[PROTO] ตั้งค่า Protocol: {args[-1]}")
+                return True
+        return False
 
     def _shard_pool(self):
         """คืน slice ของ self.locations ที่เป็น 'โซนของเครื่องนี้'
@@ -761,15 +820,23 @@ class VPNRotatorApp:
                         self.server_stats[last] = ms
                         ranked = sorted(self.server_stats.items(), key=lambda kv: kv[1])[:3]
                         best = ", ".join(f"{n}:{v}ms" for n, v in ranked)
-                        self.log(f"Ping {last} = {ms}ms | Top3 โหลดเบา: {best}")
+                        self.log(f"Game API {last} = {ms}ms | Top3 เร็วสุด: {best}")
+                        if ms >= 900 and not self.probe_game_reachable(timeout_sec=3.0):
+                            self.log(f"[PROBE] {last} เข้า rangers-api:443 ไม่ได้ -> สลับไปประเทศถัดไปทันที")
+                            self.server_stats[last] = 9999
+                            continue
+                    else:
+                        self.server_stats[last] = 9999
+                        self.log(f"[PROBE] {last} เน็ตไม่ตอบสนอง -> สลับไปประเทศถัดไปทันที")
+                        continue
 
             # รอครบ interval หรือเจอ trigger file / VPN หลุดกลางทาง
-            # - MIN_COOLOFF = 300s (5 นาที) กันสลับถี่เกินไปจนอีมูฯ หลุดกลางการสุ่ม
-            # - ถ้ามี trigger โผล่ในช่วง cool-off ให้ลบทิ้งทันที (ไม่เก็บสะสมไว้ระเบิดตอนครบ 300s)
-            # - Watchdog เช็คทุก 15s: ถ้า ExpressVPN หลุดเอง (Not Connected) ให้ต่อกลับทันทีไม่ต้องรอครบ 800s
-            MIN_COOLOFF = 300
+            # - MIN_COOLOFF = 360s (6 นาที) กันสลับถี่เกินไปจนอีมูฯ หลุดกลางการสุ่ม
+            # - Watchdog เช็คสถานะ VPN ทุก 15s + เช็คเชื่อมเข้าเกมจริงทุก 45s (กันซอมบี้ VPN)
+            MIN_COOLOFF = 360
             waited = 0
             trigger_fired = False
+            zombie_strikes = 0
             while waited < interval and self.is_running:
                 tf = self._find_trigger_file()
                 if tf:
@@ -792,6 +859,17 @@ class VPNRotatorApp:
                         watchdog_reconnect = True
                         trigger_fired = True
                         break
+                if waited > 0 and (waited % 45 == 0):
+                    if self.probe_game_reachable(timeout_sec=4.0):
+                        zombie_strikes = 0
+                    else:
+                        zombie_strikes += 1
+                        if zombie_strikes >= 2:
+                            self.log("[WATCHDOG] VPN ต่ออยู่แต่เข้า rangers-api:443 ไม่ได้ 2 รอบ (ซอมบี้) -> สลับเซิร์ฟเวอร์ทันที")
+                            if last:
+                                self.server_stats[last] = 9999
+                            trigger_fired = True
+                            break
                 time.sleep(1)
                 waited += 1
             if trigger_fired:
@@ -812,6 +890,9 @@ class VPNRotatorApp:
         self.is_running = True
         self.btn_start.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
+
+        if self.steady_asia_var.get():
+            self.ensure_lightway_protocol()
 
         # หา Physical Gateway โดยไม่ตัด ExpressVPN ที่เชื่อมต่อดีอยู่แล้ว (เว้นแต่หา Gateway ไม่เจอจริงๆ)
         gw, ifidx = self.get_physical_gateway()
