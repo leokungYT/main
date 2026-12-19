@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.93"
+BOT_VERSION = "5.9.94"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -832,16 +832,6 @@ class _WebshareProxyBridge:
             pass
         return lbl
 
-    def get_proxy_stats(self):
-        import time as _t
-        total = len(self.pool)
-        used = len(self.bridges)
-        now = _t.time()
-        with self.bad_lock:
-            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
-        spare = max(0, total - used - bad)
-        return {"total": total, "used": used, "bad": bad, "spare": spare}
-
     def stop(self):
         self._stop_evt.set()
         self._release_in_use()
@@ -1423,16 +1413,6 @@ class _WebshareProxyManager:
                 pass
             _t.sleep(0.5)
 
-    def get_proxy_stats(self):
-        import time as _t
-        total = len(self.pool)
-        used = len(self.bridges)
-        now = _t.time()
-        with self.bad_lock:
-            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
-        spare = max(0, total - used - bad)
-        return {"total": total, "used": used, "bad": bad, "spare": spare}
-
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
         if _ACTIVE_WEBSHARE_MANAGER is self:
@@ -1601,16 +1581,6 @@ class _RustWebshareProxyManager:
                 _r.read(64)
         except Exception:
             pass
-
-    def get_proxy_stats(self):
-        import time as _t
-        total = len(self.pool)
-        used = len(self.bridges)
-        now = _t.time()
-        with self.bad_lock:
-            bad = sum(1 for exp in self.bad_proxies.values() if exp > now)
-        spare = max(0, total - used - bad)
-        return {"total": total, "used": used, "bad": bad, "spare": spare}
 
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
