@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.99"
+BOT_VERSION = "5.9.100"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10630,8 +10630,24 @@ class RangerGearBot(threading.Thread):
             sleep(1)
         
         _no_img = 0
+        swap_shop_deadline = time.time() + float(config.get("swap_shop_timeout_sec", 900) or 900)
         while running:
             try:
+                if getattr(device, "_need_restart", False) or device._app_is_gone():
+                    device._need_restart = False
+                    kept = keep_low_if_any("เกมเด้งออกระหว่าง swap_shop")
+                    if kept:
+                        return kept
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [{device.device_id}] ⚠️ เกมเด้งออก/ถูกปิดระหว่าง swap_shop -> รีสตาร์ทใหม่")
+                    device._need_restart = True
+                    return "restart"
+                if time.time() > swap_shop_deadline:
+                    kept = keep_low_if_any("swap_shop หมดเวลา 900s")
+                    if kept:
+                        return kept
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [{device.device_id}] ⚠️ swap_shop ค้างเกินกำหนด -> รีสตาร์ทใหม่")
+                    device._need_restart = True
+                    return "restart"
                 device.capture_screen()
                 adb_img = device._screen_color
                 if adb_img is None:
@@ -10930,6 +10946,9 @@ class RangerGearBot(threading.Thread):
                         found_waitgacha = False
                         while True:
                             try:
+                                if getattr(device, "_need_restart", False) or device._app_is_gone():
+                                    device._need_restart = True
+                                    return "restart"
                                 device.capture_screen()
                                 # เช็คป๊อปอัพ fixgems / fixnewgacha ทันทีหลังกด gacha.png (ไม่ต้องรอ waitgacha.png ก่อน)
                                 _bn = find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')
@@ -13276,6 +13295,8 @@ class RangerGearBot(threading.Thread):
         def check_task_available(img_name, timeout=8):
             start = time.time()
             while time.time() - start < timeout:
+                if getattr(self, "_need_restart", False) or self._app_is_gone():
+                    return "restart"
                 self.capture_screen()
                 if self.exists_in_cache(img_name): return True
                 sleep(1)
@@ -13286,6 +13307,10 @@ class RangerGearBot(threading.Thread):
         lobby_ready = False
         lobby_start = time.time()
         while time.time() - lobby_start < 20:
+            if getattr(self, "_need_restart", False) or self._app_is_gone():
+                print(f"[{self.device_id}] ⚠️ เกมเด้งออกระหว่างรอ Lobby -> รีสตาร์ทใหม่")
+                self._need_restart = True
+                return "restart"
             self.capture_screen()
             # เช็คว่าเจอไอคอนหลักๆ ในหน้า Lobby หรือยัง (เช่น กล่อง หรือ กาชา หรือ 7วัน)
             if self.exists_in_cache("img/box1.png") or self.exists_in_cache("img/gacha.png") or self.exists_in_cache("img/7day.png"):
@@ -13295,6 +13320,9 @@ class RangerGearBot(threading.Thread):
             sleep(1.5)
         
         if not lobby_ready:
+            if self._app_is_gone():
+                self._need_restart = True
+                return "restart"
             print(f"[{self.device_id}] [WARN] Lobby icons not found after 20s wait. Proceeding anyway...")
         # -----------------------------------------------------------
 
@@ -13335,7 +13363,11 @@ class RangerGearBot(threading.Thread):
             self._swap_shop_backed_up = False
             # We check for gacha.png as entry point for the new process_swap_shop
             # รอนานขึ้น (15 วิ) เผื่อเพิ่งกลับจาก shopgacha (back→cancel) แล้ว Lobby ยังโหลดไม่เสร็จ
-            if check_task_available("img/gacha.png", timeout=15):
+            _gacha_avail = check_task_available("img/gacha.png", timeout=15)
+            if _gacha_avail == "restart":
+                self._need_restart = True
+                return "restart"
+            if _gacha_avail:
                 res = self.process_swap_shop()
                 if res == "random-Fail" and getattr(self, "_swap_shop_backed_up", False):
                     res = "backup_complete"
