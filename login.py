@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.104"
+BOT_VERSION = "5.9.105"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -611,16 +611,52 @@ def _emu_clear_proxy(adb_cmd, device_id):
 #   เปิด local proxy forwarder ต่อ 1 จอ (127.0.0.1:<port>)
 #   เพื่อเติม Proxy-Authorization ให้อีมู Android ที่ไม่รองรับ user:pass โดยตรง
 # ============================================================
-def load_proxy_pool(path=None):
-    """อ่านรายการ proxy จาก proxy.txt (รองรับ ip:port:user:pass, user:pass@ip:port, http://..., ip:port)
-    คืนค่า list ของ dict: {"host", "port", "user", "password", "raw"}"""
-    import urllib.parse as _up
+def resolve_proxy_file(path=None):
+    """ค้นหาไฟล์ proxy ที่จะใช้ (คืน full path หรือ None)
+    ลำดับความสำคัญ:
+      1) path ที่ระบุมาตรงๆ (ถ้ามี)
+      2) pc_proxy1.txt .. pc_proxy99.txt (หรือ pc_proxy1 .. pc_proxy99 ไม่มีนามสกุล) ในโฟลเดอร์เดียวกับ login.py
+         -> แค่โยนไฟล์ pc_proxyX ลงโฟลเดอร์หลัก login.py จะเลือกใช้แทน proxy.txt ให้อัตโนมัติ
+      3) proxy.txt ในโฟลเดอร์เดียวกับ login.py
+      4) bin/proxy.txt
+    """
+    if path and os.path.isfile(path):
+        return path
     _script_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [path] if path else [
+    # ตรวจจับ pc_proxy1 .. pc_proxy99 (รองรับทั้ง .txt และไม่มีนามสกุล, ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+    try:
+        pc_matches = []
+        _pat = re.compile(r"^pc_proxy([1-9]|[1-9]\d)(\.txt)?$", re.IGNORECASE)
+        for name in os.listdir(_script_dir):
+            m = _pat.match(name)
+            if not m:
+                continue
+            full = os.path.join(_script_dir, name)
+            if os.path.isfile(full):
+                try:
+                    if os.path.getsize(full) > 0:
+                        pc_matches.append((int(m.group(1)), 0 if (m.group(2) or "").lower() == ".txt" else 1, full))
+                except OSError:
+                    pass
+        if pc_matches:
+            pc_matches.sort()
+            return pc_matches[0][2]
+    except OSError:
+        pass
+    for cand in (
         os.path.join(_script_dir, "proxy.txt"),
         os.path.join(_script_dir, "bin", "proxy.txt"),
-    ]
-    chosen = next((p for p in candidates if p and os.path.isfile(p)), None)
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def load_proxy_pool(path=None):
+    """อ่านรายการ proxy จาก pc_proxy1..99 / proxy.txt (รองรับ ip:port:user:pass, user:pass@ip:port, http://..., ip:port)
+    คืนค่า list ของ dict: {"host", "port", "user", "password", "raw"}"""
+    import urllib.parse as _up
+    chosen = resolve_proxy_file(path)
     if not chosen:
         return []
     try:
@@ -1542,15 +1578,9 @@ class _RustWebshareProxyManager:
         self._stdin_pipe = None
 
         if not proxy_file:
-            for cand in (
-                os.path.join(self._script_dir, "proxy.txt"),
-                os.path.join(self._script_dir, "bin", "proxy.txt"),
-            ):
-                if os.path.isfile(cand):
-                    proxy_file = cand
-                    break
+            proxy_file = resolve_proxy_file()
         if not proxy_file or not os.path.isfile(proxy_file):
-            raise FileNotFoundError("proxy.txt not found")
+            raise FileNotFoundError("proxy.txt / pc_proxy1..99 not found")
 
         if os.name == "nt":
             try:
@@ -18404,22 +18434,24 @@ if __name__ == "__main__":
     print_startup_banner()
     _ensure_img_assets_present()
 
-    # === สลับโหมดอัตโนมัติตามไฟล์ proxy.txt: เจอ proxy.txt = Webshare (2), ไม่เจอ = ExpressVPN (1) ===
+    # === สลับโหมดอัตโนมัติตามไฟล์ proxy (pc_proxy1..99 หรือ proxy.txt): เจอ = Webshare (2), ไม่เจอ = ExpressVPN (1) ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
+    _detected_proxy_path = resolve_proxy_file()
+    _detected_proxy_name = os.path.basename(_detected_proxy_path) if _detected_proxy_path else "proxy.txt"
     if _net_mode not in ("1", "2", "3"):
-        _auto_pool = load_proxy_pool()
+        _auto_pool = load_proxy_pool(_detected_proxy_path)
         _net_mode = "2" if _auto_pool else "1"
         if _auto_pool:
-            print(f"[NET-MODE] พบ proxy.txt ({len(_auto_pool)} รายการ) -> ใช้โหมด 2 = Proxy Webshare")
+            print(f"[NET-MODE] พบ {_detected_proxy_name} ({len(_auto_pool)} รายการ) -> ใช้โหมด 2 = Proxy Webshare")
         else:
-            print("[NET-MODE] ไม่พบ proxy.txt (หรือไฟล์ว่าง) -> สลับกลับไปใช้โหมด 1 = ExpressVPN")
+            print("[NET-MODE] ไม่พบ pc_proxy1..99 / proxy.txt (หรือไฟล์ว่าง) -> สลับกลับไปใช้โหมด 1 = ExpressVPN")
     os.environ["LGR_NET_MODE"] = _net_mode
     if _net_mode == "1":
         print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
         _ensure_swap_bot_running()
         _wait_for_host_vpn_ready(timeout_sec=35)
     elif _net_mode == "2":
-        print("[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ proxy.txt ล้วน)")
+        print(f"[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ {_detected_proxy_name} ล้วน)")
         # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
         if os.name == "nt":
             try:
@@ -18569,7 +18601,7 @@ if __name__ == "__main__":
                 config["no_proxy_mode"] = 1
                 config["wg_enabled"] = 0
                 config["use_host_vpn"] = 0
-            print(f"[WEBSHARE] โหลด proxy.txt สำเร็จ: {len(_ws_pool)} รายการ")
+            print(f"[WEBSHARE] โหลด {_detected_proxy_name} สำเร็จ: {len(_ws_pool)} รายการ")
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
