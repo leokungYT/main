@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.113"
+BOT_VERSION = "5.9.114"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -10634,6 +10634,7 @@ class RangerGearBot(threading.Thread):
             swap_shopevent_enabled = 0
         
         found_initial_swap_shop = False
+        channel_selected = False
         entry_miss_count = 0
         loop_beat = 0
         checked_waitgacha = False
@@ -11258,7 +11259,7 @@ class RangerGearBot(threading.Thread):
                     sleep(2)
                     if check_gachaout_after_click(timeout=5): return "random-Fail"
                     continue
-                stopgacha4_pos = find_btn2('img/stopgacha4.png')
+                stopgacha4_pos = find_btn2('img/stopgacha4.png') if channel_selected else None
                 if stopgacha4_pos:
                     stopgacha4_prev = True
                     stopgacha4_streak += 1
@@ -11290,7 +11291,7 @@ class RangerGearBot(threading.Thread):
                         sleep(2)
                         return "random-Fail"
                     continue
-                gachafix_pos = find_btn2('img/gachafix.png')
+                gachafix_pos = find_btn2('img/gachafix.png') if channel_selected else None
                 if gachafix_pos:
                     if priority_check_gachaout("stopgacha6", 0.1): return "random-Fail"
                     stopgacha6_pos = find_btn2('img/stopgacha6.png')
@@ -11409,13 +11410,32 @@ class RangerGearBot(threading.Thread):
                         channel_pos = get_channel_position()
                         if channel_pos and len(channel_pos) == 2:
                             device.tap(channel_pos[0], channel_pos[1])
+                            channel_selected = True
+                            sleep(1.0)
                             if check_gachaout_after_click(): return "random-Fail"
                             if swap_shopevent_enabled:
                                 _real_sleep(0.8)
                                 return "swap_shopevent"
                         elif swap_shopevent_enabled:
                             return "stopped"
+                        else:
+                            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [LOCK] ยังไม่ได้เลือก gachaslot -> ห้ามกดสุ่ม วนหาใหม่")
+                            found_initial_swap_shop = False
                         continue
+                # HARD LOCK: ถ้ายังไม่ได้กดเลือก gachaslot ห้ามกดปุ่มสุ่ม (stopgacha*) โดยเด็ดขาด!
+                if not channel_selected:
+                    if find_btn2('img/stopgacha.png') or find_btn2('img/waitgacha.png'):
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [LOCK] อยู่ในหน้า Gacha แต่ยังไม่กด gachaslot -> บังคับหา gachaslot ก่อน (ห้ามสุ่มตู้มั่ว)")
+                        channel_pos = get_channel_position()
+                        if channel_pos and len(channel_pos) == 2:
+                            device.tap(channel_pos[0], channel_pos[1])
+                            found_initial_swap_shop = True
+                            checked_waitgacha = True
+                            channel_selected = True
+                            sleep(1.0)
+                            if check_gachaout_after_click(): return "random-Fail"
+                    sleep(0.5)
+                    continue
                 if not checked_waitgacha:
                     if find_btn2('img/waitgacha.png'):
                         checked_waitgacha = True
