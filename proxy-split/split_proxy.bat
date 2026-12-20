@@ -1,6 +1,8 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
-python split_proxy.py %*
-echo.
-pause
+where pythonw >nul 2>&1
+if %errorlevel%==0 (
+    start "" pythonw split_proxy.py %*
+) else (
+    python split_proxy.py %*
+)
