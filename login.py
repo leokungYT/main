@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.107"
+BOT_VERSION = "5.9.111"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11016,7 +11016,7 @@ class RangerGearBot(threading.Thread):
                     return search_gachaslot_image(device, ev_slot, until_found=True)
                 channels_img_enabled = config.get('channels_img', 0)
                 if channels_img_enabled == 1:
-                    return search_gachaslot_image(device)
+                    return search_gachaslot_image(device, 'img/gachaslot.png', until_found=True)
                 else:
                     selected_channel = config.get('channel', 'ch2')
                     if 'channels' not in config or selected_channel not in config['channels']: return None
