@@ -567,14 +567,12 @@ fn search_gachaslot_image(
     img_name: &str,
     until_found: bool,
 ) -> Option<(i32, i32)> {
-    let max_swipes = 7u32;
+    let max_swipes = 5u32;
     let mut swipe_count = 0u32;
-    let mut dir_down = true;
-    let mut cycles = 0u32;
     let mut gems_clears = 0u32;
 
     while state.running.load(Ordering::Relaxed) {
-        if !until_found && cycles >= 2 {
+        if !until_found && swipe_count > max_swipes {
             return None;
         }
         let Some(f) = adb.capture_screen(dev) else {
@@ -608,27 +606,17 @@ fn search_gachaslot_image(
                 return Some((sx, sy));
             }
         }
-        // Swipe inside right-hand banner list (x=790, y=180..420) without touching RANGERS/GEAR tabs
-        if dir_down {
+        if until_found || swipe_count < max_swipes {
+            swipe_count += 1;
             state.log(format!(
-                "[{}] [SLOT] หา {} - เลื่อนลงรอบ {}/{}",
-                dev, img_name, swipe_count + 1, max_swipes
+                "[{}] [SLOT] หา {} - เลื่อนหน้าจอครั้งที่ {}",
+                dev, img_name, swipe_count
             ));
             adb.swipe(dev, 790, 420, 790, 180, 650);
+            sleep_interruptible(state, 900);
         } else {
-            state.log(format!(
-                "[{}] [SLOT] หา {} - เลื่อนขึ้นรอบ {}/{}",
-                dev, img_name, swipe_count + 1, max_swipes
-            ));
-            adb.swipe(dev, 790, 180, 790, 420, 650);
+            return None;
         }
-        swipe_count += 1;
-        if swipe_count >= max_swipes {
-            swipe_count = 0;
-            dir_down = !dir_down;
-            cycles += 1;
-        }
-        sleep_interruptible(state, 850);
     }
     None
 }

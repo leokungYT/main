@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.108"
+BOT_VERSION = "5.9.109"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7294,14 +7294,12 @@ def find_hero_low_images(bot, adb_img, already_found):
     return found
 
 def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False):
-    """Search for gacha slot/banner image with swiping logic from mainLG.py.
-    หาก until_found=True (เช่น gachaslot-event.bmp) จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ
+    """Search for gacha slot/banner image — เลื่อนตำแหน่งเดิม (790,420 -> 790,180)
+    หาก until_found=True จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ ไม่ยอมแพ้
     พร้อมกดเคลียร์ป๊อปอัพ fixgems/fixnewgacha อัตโนมัติทุกครั้งที่เจอ"""
     img_name = os.path.basename(img_path)
-    max_swipes = 7
+    max_swipes = 5
     swipe_count = 0
-    direction = "down"  # down = เลื่อนลง (790,420 -> 790,180), up = เลื่อนกลับขึ้นบน (790,180 -> 790,420)
-    cycles = 0
 
     def _clear_fixgems_popup(adb_img):
         if adb_img is None:
@@ -7327,7 +7325,7 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
         return True
 
     while getattr(bot, "_running", True):
-        if not until_found and cycles >= 2:
+        if not until_found and swipe_count > max_swipes:
             return None
         bot.capture_screen()
         adb_img = bot._screen_color
@@ -7350,18 +7348,13 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
             if right_hits:
                 print(f"[{bot.device_id}] พบ {img_name} (score {score:.2f}, x{_sc:.2f}) ที่ {right_hits[0]}")
                 return right_hits[0]
-        swipe_count += 1
-        dir_th = "ลง" if direction == "down" else "ขึ้น"
-        print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count}/{max_swipes}")
-        if direction == "down":
+        if until_found or swipe_count < max_swipes:
+            swipe_count += 1
+            print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
             bot._adb_swipe(790, 420, 790, 180, 650)
+            sleep(0.9)
         else:
-            bot._adb_swipe(790, 180, 790, 420, 650)
-        sleep(0.85)
-        if swipe_count >= max_swipes:
-            swipe_count = 0
-            direction = "up" if direction == "down" else "down"
-            cycles += 1
+            return None
     return None
 
 def get_next_backup_id():
