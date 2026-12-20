@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.112"
+BOT_VERSION = "5.9.113"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7351,15 +7351,15 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
                 dir_th = "ลง" if direction == "down" else "ขึ้น"
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count} (ไม่มี timeout)")
                 if direction == "down":
-                    bot.adb_shell("input swipe 824 240 808 109 5000")
+                    bot._adb_swipe(824, 240, 808, 109, 5000)
                 else:
-                    bot.adb_shell("input swipe 808 109 824 240 5000")
+                    bot._adb_swipe(808, 109, 824, 240, 5000)
                 sleep(1)
                 if swipe_count % max_swipes == 0:
                     direction = "up" if direction == "down" else "down"
             else:
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
-                bot.adb_shell("input swipe 824 240 808 109 5000")
+                bot._adb_swipe(824, 240, 808, 109, 5000)
                 sleep(1)
         else:
             return None
@@ -11032,16 +11032,22 @@ class RangerGearBot(threading.Thread):
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] Error config: {e}")
                 return None
 
-        device.capture_screen()
-        adb_img = device._screen_color
-        event_pos = find_btn2('img/event.png')
-        if event_pos:
-            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] กด event")
-            device.tap(event_pos[0][0], event_pos[0][1])
-            last_click_position = event_pos[0]
-            sleep(2)
-            if check_gachaout_after_click(): return "random-Fail"
-            sleep(1)
+        _ev_dl = time.time() + 3.0
+        while time.time() < _ev_dl:
+            device.capture_screen()
+            adb_img = device._screen_color
+            event_pos = find_btn2('img/event.png')
+            if event_pos:
+                print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] กด event")
+                device.tap(event_pos[0][0], event_pos[0][1])
+                last_click_position = event_pos[0]
+                sleep(2)
+                if check_gachaout_after_click(): return "random-Fail"
+                sleep(1)
+                break
+            if find_btn2('img/gacha.png'):
+                break
+            sleep(0.4)
         
         _no_img = 0
         swap_shop_deadline = time.time() + float(config.get("swap_shop_timeout_sec", 900) or 900)
@@ -11364,13 +11370,13 @@ class RangerGearBot(threading.Thread):
                                     device._need_restart = True
                                     return "restart"
                                 device.capture_screen()
-                                # เช็คป๊อปอัพ fixgems / fixnewgacha ทันทีหลังกด gacha.png (ไม่ต้องรอ waitgacha.png ก่อน)
-                                _bn = find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')
+                                # เช็คป๊อปอัพ fixgems / fixnewgacha ทันทีหลังกด gacha.png (ใช้ threshold 0.80 เหมือน shopgacha)
+                                _bn = find_btn2('img/fixnewgacha.png') or find_btn2('img/fixgems.png')
                                 if _bn:
                                     for _try in range(5):
-                                        _ok = find_cond('img/fixgems1.png')
-                                        if _ok and len(_ok) >= 2:
-                                            _tx, _ty = _ok[0], _ok[1]
+                                        _ok = find_btn2('img/fixgems1.png')
+                                        if _ok and len(_ok) > 0:
+                                            _tx, _ty = _ok[0][0], _ok[0][1]
                                             print(f"[{device.device_id}] fixnewgacha/fixgems - กด fixgems1 ที่ ({_tx},{_ty}) [try {_try+1}/5]")
                                         else:
                                             _tx, _ty = 476, 394
@@ -11378,9 +11384,10 @@ class RangerGearBot(threading.Thread):
                                         device.tap(_tx, _ty)
                                         sleep(1)
                                         device.capture_screen()
-                                        if not (find_cond('img/fixnewgacha.png') or find_cond('img/fixgems.png')):
+                                        if not (find_btn2('img/fixnewgacha.png') or find_btn2('img/fixgems.png')):
                                             print(f"[{device.device_id}] fixnewgacha/fixgems - หายแล้วหลังกด {_try+1} ครั้ง")
                                             break
+                                    sleep(0.8)
                                     checked_waitgacha = True
                                     if check_gachaout_after_click(): return "random-Fail"
                                     break
