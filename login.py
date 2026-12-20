@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.111"
+BOT_VERSION = "5.9.112"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7348,19 +7348,19 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
         if until_found or swipe_count < max_swipes:
             swipe_count += 1
             if until_found:
-                dir_th = "ขึ้น" if direction == "down" else "ลง"
+                dir_th = "ลง" if direction == "down" else "ขึ้น"
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count} (ไม่มี timeout)")
                 if direction == "down":
-                    bot._adb_swipe(790, 420, 790, 180, 650)
+                    bot.adb_shell("input swipe 824 240 808 109 5000")
                 else:
-                    bot._adb_swipe(790, 180, 790, 420, 650)
-                sleep(0.9)
+                    bot.adb_shell("input swipe 808 109 824 240 5000")
+                sleep(1)
                 if swipe_count % max_swipes == 0:
                     direction = "up" if direction == "down" else "down"
             else:
                 print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
-                bot._adb_swipe(790, 420, 790, 180, 650)
-                sleep(0.9)
+                bot.adb_shell("input swipe 824 240 808 109 5000")
+                sleep(1)
         else:
             return None
     return None
