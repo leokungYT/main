@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 3;
+const BRIDGE_VERSION: u32 = 4;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -210,6 +210,16 @@ impl SharedState {
         }
     }
 
+    #[inline]
+    fn low_water_spare(tot: usize, in_use_n: usize) -> usize {
+        let non_active = tot.saturating_sub(in_use_n);
+        if non_active <= 1 {
+            0
+        } else {
+            (non_active / 10).clamp(1, 5)
+        }
+    }
+
     fn prune_and_auto_reset(&self) -> (usize, usize, usize) {
         let now = Instant::now();
         let in_use_keys: HashSet<String> = self
@@ -219,11 +229,13 @@ impl SharedState {
             .unwrap_or_default();
         let in_use_n = in_use_keys.len();
         let tot = self.total_pool.load(Ordering::Relaxed);
+        let low_water = Self::low_water_spare(tot, in_use_n);
         let mut cleared = 0usize;
         let mut bad_n = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
             g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
-            if !g.is_empty() && tot > in_use_n && in_use_n + g.len() >= tot {
+            let spare = tot.saturating_sub(in_use_n + g.len());
+            if !g.is_empty() && tot > in_use_n && spare <= low_water {
                 cleared = g.len();
                 g.clear();
             }
@@ -231,8 +243,8 @@ impl SharedState {
         }
         if cleared > 0 {
             self.log_line(&format!(
-                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาใช้ใหม่ทันที!",
-                cleared
+                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองใกล้หมด (<= {}) -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาเวียนใช้ใหม่ทันที!",
+                low_water, cleared
             ));
         }
         (in_use_n, bad_n, cleared)
@@ -265,21 +277,23 @@ impl SharedState {
             .unwrap_or_default();
         let in_use_n = in_use_keys.len();
         let tot = self.total_pool.load(Ordering::Relaxed);
+        let low_water = Self::low_water_spare(tot, in_use_n);
         let mut cleared = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
             g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
             if !in_use_keys.contains(raw) {
                 g.insert(raw.to_string(), now + ttl);
             }
-            if !g.is_empty() && tot > in_use_n && in_use_n + g.len() >= tot {
+            let spare = tot.saturating_sub(in_use_n + g.len());
+            if !g.is_empty() && tot > in_use_n && spare <= low_water {
                 cleared = g.len();
                 g.clear();
             }
         }
         if cleared > 0 {
             self.log_line(&format!(
-                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองเหลือ 0 -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาใช้ใหม่ทันที!",
-                cleared
+                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองใกล้หมด (<= {}) -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาเวียนใช้ใหม่ทันที!",
+                low_water, cleared
             ));
         }
     }
@@ -375,6 +389,11 @@ impl DeviceBridge {
     ) -> ProxyEntry {
         let mut pc = pool_cursor.lock().unwrap();
         let n = pc.pool.len();
+        let (_, _, auto_cleared) = shared.prune_and_auto_reset();
+        if auto_cleared > 0 {
+            pc.pool.shuffle(&mut thread_rng());
+            pc.cursor = 0;
+        }
         let now = Instant::now();
         let mut fallback_free: Option<ProxyEntry> = None;
         let mut fallback_any: Option<ProxyEntry> = None;
@@ -993,11 +1012,11 @@ fn rotate_for(bridges: &HashMap<String, Arc<DeviceBridge>>, reason: &str) {
         || low.contains("login-failed");
     let cd = if is_hard { Duration::from_secs(2) } else { Duration::from_secs(12) };
     let bad_ttl = if is_hard && !low.contains("reroll") {
-        Duration::from_secs(90)
+        Duration::from_secs(45)
     } else if low.contains("reroll") {
         Duration::ZERO
     } else {
-        Duration::from_secs(45)
+        Duration::from_secs(25)
     };
     let mut matched = false;
     for (dev, br) in bridges {
