@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.106"
+BOT_VERSION = "5.9.107"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -615,15 +615,37 @@ def resolve_proxy_file(path=None):
     """ค้นหาไฟล์ proxy ที่จะใช้ (คืน full path หรือ None)
     ลำดับความสำคัญ:
       1) path ที่ระบุมาตรงๆ (ถ้ามี)
-      2) pc_proxy1.txt .. pc_proxy99.txt (หรือ pc_proxy1 .. pc_proxy99 ไม่มีนามสกุล) ในโฟลเดอร์เดียวกับ login.py
-         -> แค่โยนไฟล์ pc_proxyX ลงโฟลเดอร์หลัก login.py จะเลือกใช้แทน proxy.txt ให้อัตโนมัติ
-      3) proxy.txt ในโฟลเดอร์เดียวกับ login.py
-      4) bin/proxy.txt
+      2) proxy-selected/selected.txt (จำถาวรจากเมนูเลือกครั้งแรก — ลบโฟลเดอร์ proxy-selected เพื่อเลือกใหม่)
+         - ถ้าเขียนว่า NONE -> คืน None (ไม่ใช้ Proxy / ไป ExpressVPN)
+         - ถ้าเขียนชื่อไฟล์ เช่น pc_proxy3.txt -> หาใน proxy-split/pc_proxy3.txt ก่อน แล้วค่อยหาในโฟลเดอร์หลัก
+      3) pc_proxy1.txt .. pc_proxy99.txt (หรือ pc_proxy1 .. pc_proxy99 ไม่มีนามสกุล) ในโฟลเดอร์เดียวกับ login.py
+      4) proxy.txt ในโฟลเดอร์เดียวกับ login.py
+      5) bin/proxy.txt
     """
     if path and os.path.isfile(path):
         return path
     _script_dir = os.path.dirname(os.path.abspath(__file__))
-    # ตรวจจับ pc_proxy1 .. pc_proxy99 (รองรับทั้ง .txt และไม่มีนามสกุล, ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+
+    # 2) เช็คค่าที่จำไว้ใน proxy-selected/selected.txt
+    _sel_file = os.path.join(_script_dir, "proxy-selected", "selected.txt")
+    if os.path.isfile(_sel_file):
+        try:
+            with open(_sel_file, "r", encoding="utf-8", errors="replace") as _sf:
+                _saved = _sf.readline().strip()
+            if _saved.upper() == "NONE":
+                return None
+            if _saved:
+                for _cand in (
+                    os.path.join(_script_dir, "proxy-split", _saved),
+                    os.path.join(_script_dir, _saved),
+                    _saved,
+                ):
+                    if os.path.isfile(_cand) and os.path.getsize(_cand) > 0:
+                        return _cand
+        except OSError:
+            pass
+
+    # 3) ตรวจจับ pc_proxy1 .. pc_proxy99 ในโฟลเดอร์หลัก (รองรับทั้ง .txt และไม่มีนามสกุล, ไม่สนตัวพิมพ์เล็ก/ใหญ่)
     try:
         pc_matches = []
         _pat = re.compile(r"^pc_proxy([1-9]|[1-9]\d)(\.txt)?$", re.IGNORECASE)

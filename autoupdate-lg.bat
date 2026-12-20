@@ -156,9 +156,10 @@ echo [3/5] Verified extracted img\ assets OK...
 :: 5. Secure local backups + Copy new files from extracted zip 
 echo [4/5] Copying new files to %TARGET_FOLDER%\...
 echo ============================================
-:: ลบโฟลเดอร์ backup จากไฟล์ที่โหลดมาก่อน เพื่อป้องกันไม่ให้เขียนทับของเก่า
+:: ลบโฟลเดอร์ backup และ proxy-selected จากไฟล์ที่โหลดมาก่อน เพื่อป้องกันไม่ให้เขียนทับของเก่า
 if exist "%SOURCE_FOLDER%\backup" rd /s /q "%SOURCE_FOLDER%\backup"
 if exist "%SOURCE_FOLDER%\backup-id" rd /s /q "%SOURCE_FOLDER%\backup-id"
+if exist "%SOURCE_FOLDER%\proxy-selected" rd /s /q "%SOURCE_FOLDER%\proxy-selected"
 
 :: adb\adb.exe มักโดนโปรแกรมจำลองล็อกไว้ (Sharing violation) - ถ้าเครื่องมี adb อยู่แล้ว
 :: ข้ามไปเลย ไม่งั้นการก๊อปจะพังกลางทางแล้วไฟล์ที่เหลือ (เช่น img\) ไม่ถูกอัปเดต
@@ -208,12 +209,15 @@ for %%D in ("%USERPROFILE%\Desktop\pes" "%USERPROFILE%\Desktop\main") do (
         echo   Auto-sync %TARGET_FOLDER% -^> %%~D
         echo ============================================
         robocopy "%TARGET_FOLDER%" "%%~D" *.py *.bat /E ^
-            /XD backup backup-id input-id logs login-success login-failed wg api .git __pycache__ old Tesseract-OCR ^
+            /XD backup backup-id proxy-selected input-id logs login-success login-failed wg api .git __pycache__ old Tesseract-OCR ^
             /XF evpn_creds.txt creds.json ranger-gear_config.json ^
             /NJH /NJS /NP /R:2 /W:1 >nul
-        :: configmain.json + proxy.txt + Rust exe sync แยก (robocopy แรก filter *.py *.bat เลยไม่ shipped โดยตัวเอง)
+        :: configmain.json + proxy.txt + proxy-split + Rust exe sync แยก (robocopy แรก filter *.py *.bat เลยไม่ shipped โดยตัวเอง)
         if exist "%TARGET_FOLDER%\configmain.json" copy /Y "%TARGET_FOLDER%\configmain.json" "%%~D\configmain.json" >nul
         if exist "%TARGET_FOLDER%\proxy.txt" copy /Y "%TARGET_FOLDER%\proxy.txt" "%%~D\proxy.txt" >nul
+        if exist "%TARGET_FOLDER%\proxy-split" (
+            robocopy "%TARGET_FOLDER%\proxy-split" "%%~D\proxy-split" /E /IS /NJH /NJS /NP /R:2 /W:1 >nul
+        )
         if exist "%TARGET_FOLDER%\lgr_login.exe" copy /Y "%TARGET_FOLDER%\lgr_login.exe" "%%~D\lgr_login.exe" >nul
         if exist "%TARGET_FOLDER%\bin\ws_proxy_bridge.exe" (
             if not exist "%%~D\bin" mkdir "%%~D\bin"

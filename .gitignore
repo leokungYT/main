@@ -56,6 +56,7 @@ creds.json.bak
 
 # per-device working folder (runtime)
 _processing/
+proxy-selected/
 
 # WireGuard config à¸•à¹ˆà¸­à¸ˆà¸­ (à¸¡à¸µà¸à¸¸à¸à¹à¸ˆà¸šà¸±à¸à¸Šà¸µ Windscribe) + à¹„à¸Ÿà¸¥à¹Œà¹à¸­à¸› - à¸«à¹‰à¸²à¸¡à¸‚à¸¶à¹‰à¸™ git
 wg/*
