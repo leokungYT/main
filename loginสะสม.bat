@@ -43,10 +43,21 @@ if !UPDATE_COUNT! GTR 0 (
 )
 
 :start_program
-if exist "%~dp0proxy.txt" (
+set "FOUND_PROXY="
+for /L %%I in (1,1,99) do (
+    if "!FOUND_PROXY!"=="" (
+        if exist "%~dp0pc_proxy%%I.txt" set "FOUND_PROXY=pc_proxy%%I.txt"
+    )
+    if "!FOUND_PROXY!"=="" (
+        if exist "%~dp0pc_proxy%%I" set "FOUND_PROXY=pc_proxy%%I"
+    )
+)
+if "!FOUND_PROXY!"=="" if exist "%~dp0proxy.txt" set "FOUND_PROXY=proxy.txt"
+
+if not "!FOUND_PROXY!"=="" (
     echo.
     echo =========================================
-    echo       Found proxy.txt -^> Proxy Webshare Mode
+    echo       Found !FOUND_PROXY! -^> Proxy Webshare Mode
     echo =========================================
     echo.
     taskkill /F /IM swap_bot.exe >nul 2>&1
@@ -57,7 +68,7 @@ if exist "%~dp0proxy.txt" (
 ) else (
     echo.
     echo =========================================
-    echo       No proxy.txt -^> Launching ExpressVPN + swap_bot.py
+    echo       No proxy.txt / pc_proxy1..99 -^> Launching ExpressVPN + swap_bot.py
     echo =========================================
     echo.
     set "EVPN_EXE="
