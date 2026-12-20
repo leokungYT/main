@@ -25,6 +25,7 @@ taskkill /f /im ld_adb.exe >nul 2>&1
 taskkill /f /im adb_server.exe >nul 2>&1
 taskkill /f /im lgr_login.exe >nul 2>&1
 taskkill /f /im ws_proxy_bridge.exe >nul 2>&1
+taskkill /f /im ws_proxy_bridge_v3.exe >nul 2>&1
 taskkill /f /im python.exe >nul 2>&1
 taskkill /f /im pythonw.exe >nul 2>&1
 timeout /t 3 /nobreak >nul
@@ -118,13 +119,22 @@ if !DOWNLOAD_OK! EQU 0 (
     exit /b 1
 )
 
-:: 3. Extract files
+:: 3. Extract files (prefer fast native tar.exe on Win10/11, fallback to .NET ZipFile / Expand-Archive)
 echo [2/5] Extracting files...
 if exist "%EXTRACT_DIR%" rd /s /q "%EXTRACT_DIR%"
-powershell -Command "Expand-Archive -Path '%ZIP_NAME%' -DestinationPath '%EXTRACT_DIR%' -Force"
-
-:: Identify the source directory (GitHub zips name files like 'main-main')
+mkdir "%EXTRACT_DIR%" >nul 2>&1
+if exist "%SystemRoot%\System32\tar.exe" (
+    "%SystemRoot%\System32\tar.exe" -xf "%ZIP_NAME%" -C "%EXTRACT_DIR%" >nul 2>&1
+)
 for /d %%f in ("%EXTRACT_DIR%\*") do set "SOURCE_FOLDER=%%f"
+if not defined SOURCE_FOLDER (
+    powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('%ZIP_NAME%', '%EXTRACT_DIR%')" >nul 2>&1
+    for /d %%f in ("%EXTRACT_DIR%\*") do set "SOURCE_FOLDER=%%f"
+)
+if not defined SOURCE_FOLDER (
+    powershell -NoProfile -Command "Expand-Archive -Path '%ZIP_NAME%' -DestinationPath '%EXTRACT_DIR%' -Force"
+    for /d %%f in ("%EXTRACT_DIR%\*") do set "SOURCE_FOLDER=%%f"
+)
 
 if not defined SOURCE_FOLDER (
     echo.
@@ -133,9 +143,15 @@ if not defined SOURCE_FOLDER (
     exit /b 1
 )
 
-:: 4. Cleanup old img folder
-echo [3/5] Cleaning old img folder (if needed)...
-if exist "%TARGET_FOLDER%\img" rd /s /q "%TARGET_FOLDER%\img"
+if not exist "%SOURCE_FOLDER%\img\event.png" (
+    echo.
+    echo [ERROR] Extracted archive is incomplete ^(missing img\event.png^)! Aborting so existing img\ is preserved.
+    pause
+    exit /b 1
+)
+
+:: 4. Preserve existing custom images in img\ while overwriting updated repo images via robocopy
+echo [3/5] Verified extracted img\ assets OK...
 
 :: 5. Secure local backups + Copy new files from extracted zip 
 echo [4/5] Copying new files to %TARGET_FOLDER%\...
@@ -203,11 +219,22 @@ for %%D in ("%USERPROFILE%\Desktop\pes" "%USERPROFILE%\Desktop\main") do (
             if not exist "%%~D\bin" mkdir "%%~D\bin"
             copy /Y "%TARGET_FOLDER%\bin\ws_proxy_bridge.exe" "%%~D\bin\ws_proxy_bridge.exe" >nul
         )
+        if exist "%TARGET_FOLDER%\img" (
+            robocopy "%TARGET_FOLDER%\img" "%%~D\img" /E /IS /NJH /NJS /NP /R:2 /W:1 >nul
+        )
         if exist "%TARGET_FOLDER%\swap_bot" (
             if not exist "%%~D\swap_bot" mkdir "%%~D\swap_bot"
             robocopy "%TARGET_FOLDER%\swap_bot" "%%~D\swap_bot" *.py /NJH /NJS /NP /R:2 /W:1 >nul
         )
         echo [OK] sync %%~D เสร็จ
+    )
+)
+:: อัปเดตไฟล์ autoupdate*.bat ตัวเก่าบน Desktop ให้เป็นเวอร์ชันใหม่ที่ไม่ลบโฟลเดอร์ img\ ทิ้ง
+if exist "%TARGET_FOLDER%\autoupdate-lg.bat" (
+    for %%A in ("%USERPROFILE%\Desktop\autoupdate*.bat") do (
+        if exist "%%~fA" if /I not "%%~fA"=="%~f0" (
+            copy /Y "%TARGET_FOLDER%\autoupdate-lg.bat" "%%~fA" >nul 2>&1
+        )
     )
 )
 echo.

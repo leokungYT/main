@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.103"
+BOT_VERSION = "5.9.104"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -6775,6 +6775,164 @@ def ImgSearchADB(adb_img, find_img_path, threshold=0.95, method=cv2.TM_CCOEFF_NO
             _imgsearch_err_seen.add(key)
             print(f"[ImgSearchADB] ERROR {find_img_path}: {type(e).__name__}: {e}")
         return []
+
+
+_REQUIRED_IMG_MARKERS = (
+    "img/event.png",
+    "img/stoplogin.png",
+    "img/alert2.png",
+    "img/fixok.png",
+    "img/fixokk.png",
+    "img/refresh.png",
+    "img/check.png",
+    "img/cancel.png",
+    "img/gacha.png",
+    "img/misson.png",
+    "img/box1.png",
+    "img/gachaslotnew2.png",
+    "img/gachaslotnew3.png",
+)
+_LAST_IMG_HEAL_TS = 0.0
+
+
+def _ensure_img_assets_present():
+    """ตรวจสอบว่าโฟลเดอร์ img/ มีรูปหลักครบหรือไม่ (แก้ปัญหา autoupdate ลบ/ข้ามโฟลเดอร์ img/ จนบอทตาบอดไม่กดอะไรเลย)
+    ถ้าหายไป จะกู้คืนจากโฟลเดอร์ข้างเคียงในเครื่องก่อน แล้วค่อยดึงเฉพาะโฟลเดอร์ img/ จาก GitHub อัตโนมัติ"""
+    global _LAST_IMG_HEAL_TS
+    import shutil as _shutil
+    import tempfile as _tmpf
+    import time as _t
+    import zipfile as _zf
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    missing = [m for m in _REQUIRED_IMG_MARKERS if not os.path.isfile(os.path.join(base_dir, m))]
+    if not missing:
+        return True
+
+    now = _t.time()
+    if now - _LAST_IMG_HEAL_TS < 20.0:
+        return False
+    _LAST_IMG_HEAL_TS = now
+
+    print(f"[AUTO-HEAL] ⚠️ พบว่าไฟล์รูปหายไป ({len(missing)} รูป เช่น {missing[0]}) -> กำลังกู้คืนโฟลเดอร์ img/ อัตโนมัติ...")
+    target_img_dir = os.path.join(base_dir, "img")
+    os.makedirs(target_img_dir, exist_ok=True)
+
+    # 1) ลองกู้จากโฟลเดอร์ข้างเคียงในเครื่องก่อน (เร็ว 0.1s ไม่ต้องง้อเน็ต)
+    home = os.path.expanduser("~")
+    donor_candidates = [
+        os.path.join(base_dir, "main", "img"),
+        os.path.join(os.path.dirname(base_dir), "main", "img"),
+        os.path.join(os.path.dirname(base_dir), "img"),
+        os.path.join(home, "Desktop", "main", "img"),
+        os.path.join(home, "Desktop", "pes", "img"),
+        os.path.join(home, "Downloads", "main", "img"),
+    ]
+    local_restored = 0
+    for donor in donor_candidates:
+        try:
+            if not os.path.isdir(donor):
+                continue
+            if os.path.normcase(os.path.abspath(donor)) == os.path.normcase(os.path.abspath(target_img_dir)):
+                continue
+            if not os.path.isfile(os.path.join(donor, "event.png")):
+                continue
+            for root, _dirs, files in os.walk(donor):
+                rel_dir = os.path.relpath(root, donor)
+                dst_dir = target_img_dir if rel_dir == "." else os.path.join(target_img_dir, rel_dir)
+                os.makedirs(dst_dir, exist_ok=True)
+                for fn in files:
+                    dst_f = os.path.join(dst_dir, fn)
+                    if not os.path.isfile(dst_f):
+                        _shutil.copy2(os.path.join(root, fn), dst_f)
+                        local_restored += 1
+        except Exception:
+            pass
+
+    missing = [m for m in _REQUIRED_IMG_MARKERS if not os.path.isfile(os.path.join(base_dir, m))]
+    if not missing:
+        _IMG_SEARCH_CACHE.clear()
+        _MULTISCALE_IMG_CACHE.clear()
+        print(f"[AUTO-HEAL] ✓ กู้คืนโฟลเดอร์ img/ จากในเครื่องสำเร็จ (+{local_restored} ไฟล์)")
+        return True
+
+    # 2) ดึงโฟลเดอร์ img/ ล่าสุดจาก GitHub zip อัตโนมัติ
+    urls = (
+        "https://codeload.github.com/leokungYT/main/zip/refs/heads/main",
+        "https://github.com/leokungYT/main/archive/refs/heads/main.zip",
+    )
+    tmp_zip = os.path.join(_tmpf.gettempdir(), f"lgr_img_heal_{os.getpid()}.zip")
+    downloaded = False
+    for url in urls:
+        try:
+            import ssl as _ssl
+            import urllib.request as _ur
+            ctx = _ssl._create_unverified_context()
+            req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0 LGR-AutoHeal"})
+            with _ur.urlopen(req, timeout=45, context=ctx) as resp, open(tmp_zip, "wb") as fw:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    fw.write(chunk)
+            if os.path.isfile(tmp_zip) and os.path.getsize(tmp_zip) > 50000:
+                downloaded = True
+                break
+        except Exception as _e:
+            print(f"[AUTO-HEAL] urllib download skip ({url}): {_e}")
+
+    if not downloaded:
+        for url in urls:
+            try:
+                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+                subprocess.run(
+                    ["curl", "-k", "-L", "--connect-timeout", "15", "--max-time", "60", url, "-o", tmp_zip],
+                    capture_output=True, timeout=65, check=False, **_kw,
+                )
+                if os.path.isfile(tmp_zip) and os.path.getsize(tmp_zip) > 50000:
+                    downloaded = True
+                    break
+            except Exception:
+                pass
+
+    restored = 0
+    if downloaded:
+        try:
+            force_overwrite = {"img/gachaslotnew2.png", "img/gachaslotnew3.png"}
+            with _zf.ZipFile(tmp_zip, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    norm_name = info.filename.replace("\\", "/")
+                    parts = norm_name.split("/", 1)
+                    if len(parts) < 2:
+                        continue
+                    rel_path = parts[1]
+                    if not rel_path.startswith("img/"):
+                        continue
+                    dst_path = os.path.join(base_dir, *rel_path.split("/"))
+                    if os.path.isfile(dst_path) and rel_path not in force_overwrite:
+                        continue
+                    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+                    with zf.open(info, "r") as src_f, open(dst_path, "wb") as dst_f:
+                        _shutil.copyfileobj(src_f, dst_f)
+                    restored += 1
+        except Exception as _ze:
+            print(f"[AUTO-HEAL] แตกไฟล์ img/ ไม่สำเร็จ: {_ze}")
+    try:
+        if os.path.exists(tmp_zip):
+            os.remove(tmp_zip)
+    except OSError:
+        pass
+
+    _IMG_SEARCH_CACHE.clear()
+    _MULTISCALE_IMG_CACHE.clear()
+    still_missing = [m for m in _REQUIRED_IMG_MARKERS if not os.path.isfile(os.path.join(base_dir, m))]
+    if not still_missing:
+        print(f"[AUTO-HEAL] ✓ กู้คืนโฟลเดอร์ img/ จาก GitHub สำเร็จ (+{restored} ไฟล์) พร้อมทำงานต่อทันที!")
+        return True
+    print(f"[AUTO-HEAL] ❌ ยังขาดไฟล์รูป {len(still_missing)} ไฟล์ (เช่น {still_missing[0]}) กรุณาเช็คอินเทอร์เน็ตแล้วรัน UPDATE.bat")
+    return False
 
 
 _MULTISCALE_IMG_CACHE = {}
@@ -15349,6 +15507,16 @@ class RangerGearBot(threading.Thread):
             for path in self.LOGIN_WATCH_IMAGES:
                 if os.path.exists(path):
                     scores.append((self._match_score(path), os.path.basename(path)))
+            if not scores:
+                print(f"[{self.device_id}] [WATCH] ⚠️ ไม่พบโฟลเดอร์ img/ (เช่น img/event.png หายไป) -> สั่งกู้คืนอัตโนมัติ!")
+                if _ensure_img_assets_present():
+                    try:
+                        self._tmpl_cache.clear()
+                    except Exception:
+                        pass
+                    for path in self.LOGIN_WATCH_IMAGES:
+                        if os.path.exists(path):
+                            scores.append((self._match_score(path), os.path.basename(path)))
             scores.sort(reverse=True)
             top = "  ".join(f"{n}={sc:.2f}" for sc, n in scores[:5])
             print(f"[{self.device_id}] [WATCH] วน {idle_n} รอบแล้วไม่มีอะไรให้กด | {top}")
@@ -18234,6 +18402,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     print_startup_banner()
+    _ensure_img_assets_present()
 
     # === สลับโหมดอัตโนมัติตามไฟล์ proxy.txt: เจอ proxy.txt = Webshare (2), ไม่เจอ = ExpressVPN (1) ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
