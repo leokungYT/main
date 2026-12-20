@@ -263,6 +263,7 @@ impl Template {
         let path_low = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
         let wants_color = name.starts_with("fixkaibynew")
             || name.starts_with("kaibyslowlv")
+            || name.starts_with("gachaslot")
             || path_low.contains("/raid-boss/")
             || path_low.contains("/ranger-gacha/")
             || path_low.contains("/hero-event/")

@@ -567,13 +567,14 @@ fn search_gachaslot_image(
     img_name: &str,
     until_found: bool,
 ) -> Option<(i32, i32)> {
-    let max_swipes = 5u32;
+    let max_swipes = 7u32;
     let mut swipe_count = 0u32;
     let mut dir_down = true;
+    let mut cycles = 0u32;
     let mut gems_clears = 0u32;
 
     while state.running.load(Ordering::Relaxed) {
-        if !until_found && swipe_count > max_swipes {
+        if !until_found && cycles >= 2 {
             return None;
         }
         let Some(f) = adb.capture_screen(dev) else {
@@ -586,39 +587,48 @@ fn search_gachaslot_image(
         if clear_floating_net_and_gems(dev, adb, templates, pos_mem, state, &f) {
             continue;
         }
-        if until_found {
-            if let Some((gx, gy, _)) = find_tmpl(&f, templates, pos_mem, "gacha.png", 0.90) {
-                state.log(format!(
-                    "[{}] [SLOT] Back in Lobby while searching {} -> re-tap gacha.png",
-                    dev, img_name
-                ));
-                adb.tap(dev, gx, gy);
-                sleep_interruptible(state, 2000);
-                continue;
-            }
-        }
-        if let Some((sx, sy, sc)) = find_tmpl(&f, templates, pos_mem, img_name, 0.80) {
+        if let Some((gx, gy, _)) = find_tmpl(&f, templates, pos_mem, "gacha.png", 0.90) {
             state.log(format!(
-                "[{}] [SLOT] Found {} ({:.2}) at ({},{})",
-                dev, img_name, sc, sx, sy
+                "[{}] [SLOT] Back in Lobby while searching {} -> re-tap gacha.png",
+                dev, img_name
             ));
-            return Some((sx, sy));
+            adb.tap(dev, gx, gy);
+            sleep_interruptible(state, 2000);
+            continue;
         }
-        if until_found || swipe_count < max_swipes {
-            if dir_down {
-                adb.swipe(dev, 824, 240, 808, 109, 800);
-            } else {
-                adb.swipe(dev, 808, 109, 824, 240, 800);
+        // Match gachaslot banner in the right-hand banner list (x >= 550) so we never false-match the left preview
+        let hit = find_tmpl(&f, templates, pos_mem, img_name, 0.80)
+            .or_else(|| find_tmpl(&f, templates, pos_mem, img_name, 0.74));
+        if let Some((sx, sy, sc)) = hit {
+            if sx >= 550 {
+                state.log(format!(
+                    "[{}] [SLOT] Found {} ({:.2}) at ({},{})",
+                    dev, img_name, sc, sx, sy
+                ));
+                return Some((sx, sy));
             }
-            swipe_count += 1;
-            if until_found && swipe_count >= max_swipes {
-                swipe_count = 0;
-                dir_down = !dir_down;
-            }
-            sleep_interruptible(state, 1000);
+        }
+        // Swipe inside right-hand banner list (x=790, y=180..420) without touching RANGERS/GEAR tabs
+        if dir_down {
+            state.log(format!(
+                "[{}] [SLOT] หา {} - เลื่อนลงรอบ {}/{}",
+                dev, img_name, swipe_count + 1, max_swipes
+            ));
+            adb.swipe(dev, 790, 420, 790, 180, 650);
         } else {
-            return None;
+            state.log(format!(
+                "[{}] [SLOT] หา {} - เลื่อนขึ้นรอบ {}/{}",
+                dev, img_name, swipe_count + 1, max_swipes
+            ));
+            adb.swipe(dev, 790, 180, 790, 420, 650);
         }
+        swipe_count += 1;
+        if swipe_count >= max_swipes {
+            swipe_count = 0;
+            dir_down = !dir_down;
+            cycles += 1;
+        }
+        sleep_interruptible(state, 850);
     }
     None
 }
@@ -650,6 +660,7 @@ pub fn process_swap_shop(
     ));
 
     let mut found_initial_swap_shop = false;
+    let mut channel_selected = false;
     let mut checked_waitgacha = false;
     let mut first_seq_pos: usize = 0;
     let mut second_seq_pos: usize = 0;
@@ -1082,10 +1093,11 @@ pub fn process_swap_shop(
                     }
                 } else if cfg.channels_img {
                     if let Some((sx, sy)) =
-                        search_gachaslot_image(dev, adb, templates, pos_mem, state, "gachaslot.png", false)
+                        search_gachaslot_image(dev, adb, templates, pos_mem, state, "gachaslot.png", true)
                     {
                         adb.tap(dev, sx, sy);
-                        sleep_interruptible(state, 1000);
+                        sleep_interruptible(state, 1200);
+                        channel_selected = true;
                     }
                 } else if let Some(&(cx, cy)) = cfg.channels.get(&cfg.channel) {
                     if cfg.channel == "ch4" || cfg.channel == "ch5" {
@@ -1097,8 +1109,43 @@ pub fn process_swap_shop(
                     state.log(format!("[{}] [SWAP] Channel {} -> tap ({},{})", dev, cfg.channel, cx, cy));
                     adb.tap(dev, cx, cy);
                     sleep_interruptible(state, 1000);
+                    channel_selected = true;
                 }
                 continue;
+            }
+        }
+
+        // Guard: if we are already inside the Gacha screen (e.g. stopgacha visible) without having selected the banner yet,
+        // force banner selection first so we NEVER roll a random/default banner!
+        if !channel_selected && !do_event {
+            if find_tmpl(&f, templates, pos_mem, "stopgacha.png", 0.82).is_some()
+                || find_tmpl(&f, templates, pos_mem, "waitgacha.png", 0.80).is_some()
+            {
+                found_initial_swap_shop = true;
+                checked_waitgacha = true;
+                if cfg.channels_img {
+                    state.log(format!("[{}] [SWAP] อยู่ในหน้า Gacha แต่ยังไม่เลือกตู้ -> ค้นหา gachaslot.png ก่อนสุ่ม", dev));
+                    if let Some((sx, sy)) =
+                        search_gachaslot_image(dev, adb, templates, pos_mem, state, "gachaslot.png", true)
+                    {
+                        adb.tap(dev, sx, sy);
+                        sleep_interruptible(state, 1200);
+                        channel_selected = true;
+                    }
+                    continue;
+                } else if let Some(&(cx, cy)) = cfg.channels.get(&cfg.channel) {
+                    if cfg.channel == "ch4" || cfg.channel == "ch5" {
+                        for _ in 0..2 {
+                            adb.swipe(dev, 852, 316, 855, 116, 1800);
+                            sleep_interruptible(state, 200);
+                        }
+                    }
+                    state.log(format!("[{}] [SWAP] Channel {} -> tap ({},{})", dev, cfg.channel, cx, cy));
+                    adb.tap(dev, cx, cy);
+                    sleep_interruptible(state, 1000);
+                    channel_selected = true;
+                    continue;
+                }
             }
         }
 
