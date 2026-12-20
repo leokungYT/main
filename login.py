@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.109"
+BOT_VERSION = "5.9.110"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7294,12 +7294,13 @@ def find_hero_low_images(bot, adb_img, already_found):
     return found
 
 def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False):
-    """Search for gacha slot/banner image — เลื่อนตำแหน่งเดิม (790,420 -> 790,180)
-    หาก until_found=True จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ ไม่ยอมแพ้
+    """Search for gacha slot/banner image with swiping logic from mainLG.py.
+    หาก until_found=True (เช่น gachaslot-event.bmp) จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ
     พร้อมกดเคลียร์ป๊อปอัพ fixgems/fixnewgacha อัตโนมัติทุกครั้งที่เจอ"""
     img_name = os.path.basename(img_path)
-    max_swipes = 5
+    max_swipes = 10
     swipe_count = 0
+    direction = "down"  # down = เลื่อนลง (824,240 -> 808,109), up = เลื่อนกลับขึ้นบน
 
     def _clear_fixgems_popup(adb_img):
         if adb_img is None:
@@ -7333,26 +7334,33 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
         if _clear_fixgems_popup(adb_img):
             continue
         # ถ้ายังอยู่หน้า Lobby (gacha.png ยังอยู่) ให้กดเข้า gacha ซ้ำก่อนหา slot
-        _g_pos = ImgSearchADB(adb_img, 'img/gacha.png', threshold=0.9)
-        if _g_pos:
-            print(f"[{bot.device_id}] ยังอยู่หน้า Lobby (พบ gacha.png) ระหว่างหา {img_name} -> กด gacha.png ซ้ำที่ {_g_pos[0]}")
-            bot.tap(_g_pos[0][0], _g_pos[0][1])
-            sleep(2)
-            continue
+        if until_found:
+            _g_pos = ImgSearchADB(adb_img, 'img/gacha.png', threshold=0.9)
+            if _g_pos:
+                print(f"[{bot.device_id}] ยังอยู่หน้า Lobby (พบ gacha.png) ระหว่างหา {img_name} -> กด gacha.png ซ้ำที่ {_g_pos[0]}")
+                bot.tap(_g_pos[0][0], _g_pos[0][1])
+                sleep(2)
+                continue
         gachaslot_pos, score, _sc = ImgSearchMultiScale(adb_img, img_path, threshold=0.80)
-        if not gachaslot_pos:
-            gachaslot_pos, score, _sc = ImgSearchMultiScale(adb_img, img_path, threshold=0.74)
-        # บังคับ match เฉพาะรายการตู้ฝั่งขวา (x >= 550) กันจับภาพพรีวิวฝั่งซ้ายผิด
         if gachaslot_pos:
-            right_hits = [pt for pt in gachaslot_pos if pt[0] >= 550]
-            if right_hits:
-                print(f"[{bot.device_id}] พบ {img_name} (score {score:.2f}, x{_sc:.2f}) ที่ {right_hits[0]}")
-                return right_hits[0]
+            print(f"[{bot.device_id}] พบ {img_name} (score {score:.2f}, x{_sc:.2f}) ที่ {gachaslot_pos[0]}")
+            return gachaslot_pos[0]
         if until_found or swipe_count < max_swipes:
             swipe_count += 1
-            print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
-            bot._adb_swipe(790, 420, 790, 180, 650)
-            sleep(0.9)
+            if until_found:
+                dir_th = "ขึ้น" if direction == "down" else "ลง"
+                print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อน{dir_th}ครั้งที่ {swipe_count} (ไม่มี timeout)")
+                if direction == "down":
+                    bot._adb_swipe(790, 420, 790, 180, 650)
+                else:
+                    bot._adb_swipe(790, 180, 790, 420, 650)
+                sleep(0.9)
+                if swipe_count % max_swipes == 0:
+                    direction = "up" if direction == "down" else "down"
+            else:
+                print(f"[{bot.device_id}] ไม่พบ {img_name} (match สี {score:.2f}) - เลื่อนหน้าจอครั้งที่ {swipe_count}")
+                bot._adb_swipe(790, 420, 790, 180, 650)
+                sleep(0.9)
         else:
             return None
     return None
@@ -10626,7 +10634,6 @@ class RangerGearBot(threading.Thread):
             swap_shopevent_enabled = 0
         
         found_initial_swap_shop = False
-        channel_selected = False
         entry_miss_count = 0
         loop_beat = 0
         checked_waitgacha = False
@@ -11395,27 +11402,12 @@ class RangerGearBot(threading.Thread):
                         channel_pos = get_channel_position()
                         if channel_pos and len(channel_pos) == 2:
                             device.tap(channel_pos[0], channel_pos[1])
-                            channel_selected = True
-                            sleep(1.2)
                             if check_gachaout_after_click(): return "random-Fail"
                             if swap_shopevent_enabled:
                                 _real_sleep(0.8)
                                 return "swap_shopevent"
                         elif swap_shopevent_enabled:
                             return "stopped"
-                        continue
-                # Guard: ถ้าเข้ามาอยู่ในหน้า Gacha อยู่แล้วแต่ยังไม่ได้เลือกตู้ -> บังคับเลือก gachaslot ก่อนสุ่มเสมอ!
-                if not channel_selected and not swap_shopevent_enabled:
-                    if find_btn2('img/stopgacha.png') or find_btn2('img/waitgacha.png'):
-                        found_initial_swap_shop = True
-                        checked_waitgacha = True
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP] อยู่ในหน้า Gacha แต่ยังไม่เลือกตู้ -> ค้นหา gachaslot ก่อนสุ่ม")
-                        channel_pos = get_channel_position()
-                        if channel_pos and len(channel_pos) == 2:
-                            device.tap(channel_pos[0], channel_pos[1])
-                            channel_selected = True
-                            sleep(1.2)
-                            if check_gachaout_after_click(): return "random-Fail"
                         continue
                 if not checked_waitgacha:
                     if find_btn2('img/waitgacha.png'):
