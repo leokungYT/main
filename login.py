@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.116"
+BOT_VERSION = "5.9.117"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7301,11 +7301,37 @@ def _resolve_hero_low_path(img_name):
     return None
 
 
+def _is_gacha_banner_screen(adb_img):
+    """คืน True ถ้าตอนนี้อยู่หน้าเลือกตู้ GACHA (waitgacha) — ห้ามจับรูปฮีโร่จากป้ายโฆษณาตู้เด็ดขาด"""
+    if adb_img is None:
+        return True
+    try:
+        if ImgSearchADB(adb_img, "img/waitgacha.png", threshold=0.82):
+            return True
+        if ImgSearchADB(adb_img, "img/waitgacha1.png", threshold=0.82):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _hero_in_reveal_roi(pts):
+    """กรองเฉพาะจุดที่อยู่บนแท่นโชว์ตัวละครตอนสุ่มออกจริง (ซ้าย-กลางจอ 160..600, 80..430)
+    กันจับรูปตัวละครจากป้ายตู้ฝั่งขวา (x > 620) หรือแถบเมนู"""
+    for pt in (pts or []):
+        hx, hy = int(pt[0]), int(pt[1])
+        if 160 <= hx <= 600 and 80 <= hy <= 430:
+            return (hx, hy)
+    return None
+
+
 def find_hero_low_images(bot, adb_img, already_found):
     """หา low ทุกตัวบนจอ คืนเฉพาะ 'ชื่อ' ที่ยังไม่เคยเจอมาก่อน (เรียงตามที่เจอ)
 
-    หาไฟล์รูปจาก img/ranger-gacha/ ก่อน แล้วค่อย img/ เผื่อวางไว้คนละที่
+    ใช้ 1:1 exact match (threshold 0.93) + กรองหน้าเลือกตู้ + กรองพิกัดแท่นโชว์ตัวละครเท่านั้น
     """
+    if adb_img is None or _is_gacha_banner_screen(adb_img):
+        return []
     found = []
     for img_name, display in load_hero_low():
         if display in already_found or display in found:
@@ -7316,9 +7342,10 @@ def find_hero_low_images(bot, adb_img, already_found):
                   f"(.bmp/.png ก็ได้ วางที่ img/ranger-gacha/ หรือ img/)")
             continue
         try:
-            _pts_low, _, _ = ImgSearchMultiScale(adb_img, path, threshold=0.86)
-            if _pts_low:
-                print(f"[{bot.device_id}] 🔸 พบตัวรอง {os.path.basename(path)} -> {display} (จดไว้ ทำงานต่อ)")
+            _pts_low = ImgSearchADB(adb_img, path, threshold=0.93)
+            _hit = _hero_in_reveal_roi(_pts_low)
+            if _hit:
+                print(f"[{bot.device_id}] 🔸 พบตัวรอง {os.path.basename(path)} -> {display} ที่ {_hit} (จดไว้ ทำงานต่อ)")
                 found.append(display)
         except Exception:
             pass
@@ -10899,7 +10926,10 @@ class RangerGearBot(threading.Thread):
                 return False
         
         def check_hero_images(adb_img):
-            # ค้นหาจาก img/ranger-gacha/ ก่อน (gachahero1..8 รองรับ .png/.jpg/.bmp)
+            # ห้ามจดฮีโร่เด็ดขาดถ้ายังไม่ได้เลือกตู้สุ่ม หรือกำลังอยู่หน้าเลือกตู้ (กันจับหน้าตัวละครบนแบนเนอร์ตู้มั่ว)
+            if adb_img is None or not channel_selected or _is_gacha_banner_screen(adb_img):
+                return None
+            # ค้นหาจาก img/ranger-gacha/ แบบ 1:1 strict (threshold 0.93) + ต้องอยู่บนแท่นโชว์ตัวละครจริงเท่านั้น
             for idx in range(1, 9):
                 key = f"gachahero{idx}"
                 if not _is_hero_enabled(key):
@@ -10909,9 +10939,10 @@ class RangerGearBot(threading.Thread):
                     fpath = f"img/ranger-gacha/{fname}"
                     if not os.path.exists(fpath):
                         continue
-                    hero_pos, _hsc, _hscale = ImgSearchMultiScale(adb_img, fpath, threshold=0.86)
-                    if hero_pos:
-                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha, score {_hsc:.2f} x{_hscale:.2f})")
+                    hero_pos = ImgSearchADB(adb_img, fpath, threshold=0.93)
+                    hit_pt = _hero_in_reveal_roi(hero_pos)
+                    if hit_pt:
+                        print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger-gacha, strict 1:1 ที่ {hit_pt})")
                         return fname
             # Fallback: ค้นหาจาก img/ranger/ (heroo1-8.png)
             for idx in range(1, 9):
@@ -10921,9 +10952,10 @@ class RangerGearBot(threading.Thread):
                 fpath = f"img/ranger/{fname}"
                 if not os.path.exists(fpath):
                     continue
-                hero_pos = ImgSearchADB(adb_img, fpath)
-                if hero_pos:
-                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger)")
+                hero_pos = ImgSearchADB(adb_img, fpath, threshold=0.93)
+                hit_pt = _hero_in_reveal_roi(hero_pos)
+                if hit_pt:
+                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] พบ {fname} (ranger, strict 1:1 ที่ {hit_pt})")
                     return fname
             return None
 
@@ -11126,8 +11158,8 @@ class RangerGearBot(threading.Thread):
                     hb = color_score('img/gacha.png')
                     print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [HB] ลูป swap_shop รอบ {loop_beat} | เข้าห้องสุ่มแล้ว: {found_initial_swap_shop} | seq {first_sequence_position}/{second_sequence_position} | match gacha(สี) {hb:.2f}")
 
-                # Hero_low: หาตัวรองทุกรอบ ก่อนเช็คเงื่อนไขออกทุกตัว
-                if hero_low_entries:
+                # Hero_low: หาตัวรองทุกรอบเฉพาะหลังเข้าตู้สุ่มแล้วเท่านั้น (กันจับรูปบนหน้าเลือกตู้)
+                if hero_low_entries and channel_selected:
                     new_lows = find_hero_low_images(device, adb_img, found_low_names)
                     if new_lows:
                         found_low_names.extend(new_lows)
