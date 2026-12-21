@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.121"
+BOT_VERSION = "5.9.122"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -60,13 +60,30 @@ def _signal_host_vpn_rotate(reason=""):
         import os as _os
         _script_dir = _os.path.dirname(_os.path.abspath(__file__))
         if _webshare_mode():
+            reason_s = str(reason)[:200]
             mgr = _ACTIVE_WEBSHARE_MANAGER
             if mgr is not None:
-                mgr.rotate_for(str(reason)[:200])
+                mgr.rotate_for(reason_s)
                 return
+            # Worker subprocess: ยิง HTTP /rotate ตรงไปที่ ws_proxy_bridge (0ms ไม่มีดีเลย์/ไม่ชนไฟล์ trigger)
+            try:
+                import json as _j
+                import urllib.parse as _up
+                import urllib.request as _ur
+                _pf = _os.path.join(_script_dir, ".webshare_ports.json")
+                if _os.path.isfile(_pf):
+                    with open(_pf, "r", encoding="utf-8", errors="replace") as _fh:
+                        _ctrl_port = int((_j.load(_fh) or {}).get("__control_port__", 0) or 0)
+                    if _ctrl_port > 0:
+                        _url = f"http://127.0.0.1:{_ctrl_port}/rotate?reason={_up.quote_plus(reason_s)}"
+                        with _ur.urlopen(_url, timeout=1.2) as _resp:
+                            _resp.read(64)
+                        return
+            except Exception:
+                pass
             _ws_trig = _os.path.join(_script_dir, ".webshare_rotate_trigger")
             with open(_ws_trig, "a", encoding="utf-8") as f:
-                f.write(str(reason)[:200] + "\n")
+                f.write(reason_s + "\n")
             return
         _trigger = _os.path.join(_script_dir, ".host_wg_trigger")
         with open(_trigger, "w", encoding="utf-8") as f:
@@ -8910,7 +8927,9 @@ class RangerGearBot(threading.Thread):
         if _webshare_mode():
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+            # ใช้ prefix alert2-clear เพื่อให้ ws_proxy_bridge สลับทันที (cooldown 2s + ตัด socket ค้างเก่า)
+            # พอกด RETRY เกมจะยิงออกผ่าน IP ใหม่ทันทีโดยไม่ต้องออกเกม
+            _signal_host_vpn_rotate(f"alert2-clear-{tag} {self.device_id}")
             return
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
@@ -13394,9 +13413,14 @@ class RangerGearBot(threading.Thread):
             return os.path.basename(path)
         # จงใจไม่ให้การกดนี้นับเป็น activity (เหมือน bot-tiket): ถ้าเน็ตหลุดวนไม่จบ
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
+        # สลับ Proxy + ตัด socket เก่าที่ค้างก่อนกด RETRY เพื่อให้อีมูฯ ยิงออก IP ใหม่ทันที
+        if _webshare_mode():
+            self._maybe_rotate_on_net_popup("fixnet")
+            time.sleep(0.15)
         self._adb_tap(cx, cy)
-        print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        self._maybe_rotate_on_net_popup("fixnet")
+        print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> สลับ Proxy + adb tap ทันที ({cx}, {cy})")
+        if not _webshare_mode():
+            self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
 
     def _popup_monitor_loop(self):
