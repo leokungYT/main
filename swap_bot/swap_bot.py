@@ -15,25 +15,24 @@ import hashlib
 import socket
 
 LOG_FILE = Path("vpn_rotator.log")
-# ประเทศ/เมืองที่ใกล้เซิร์ฟเวอร์ LINE Rangers (Tokyo) และเสถียรสุดสำหรับเกม (ping ต่ำ, ไม่ค่อย timeout)
+# โซนเอเชียใกล้ไทย + ใกล้เซิร์ฟเวอร์ LINE Rangers (Tokyo) เท่านั้น — ping ต่ำ 30-90ms เชื่อมง่ายและนิ่งสุด
 GAME_STABLE_KEYWORDS = [
+    "singapore", "jurong", "marina-bay", "cbd",
     "japan", "tokyo", "shibuya", "yokohama", "osaka",
-    "south korea", "korea", "seoul",
+    "hong-kong", "hong kong",
     "taiwan", "taipei",
-    "hong kong",
-    "singapore", "jurong", "marina bay", "cbd",
+    "south-korea", "south korea", "korea", "seoul",
+    "malaysia", "kuala-lumpur",
     "thailand", "bangkok",
-    "malaysia", "kuala lumpur",
-    "vietnam", "ho chi minh", "hanoi",
+    "vietnam", "ho-chi-minh", "hanoi",
     "indonesia", "jakarta",
     "philippines", "manila",
-    "cambodia", "laos", "macau", "brunei", "mongolia",
-    "sri lanka", "nepal", "bhutan", "bangladesh",
-    "india", "mumbai", "chennai",
-    "australia", "sydney", "melbourne", "brisbane", "perth", "adelaide",
-    "new zealand", "auckland",
-    "kazakhstan", "uzbekistan", "kyrgyzstan",
+    "cambodia", "laos", "macau", "brunei", "myanmar",
+    "india-(via-singapore)",
 ]
+GAME_EXCLUDE_KEYWORDS = (
+    "usa-", "uk", "via-uk", "australia", "new-zealand", "kazakhstan", "uzbekistan", "kyrgyzstan",
+)
 # เน้นประเทศที่คนใช้น้อย (1 location, ไม่มี endpoint count หรือ <= 100)
 # ตัดประเทศยอดนิยม (US/UK/SG/JP/DE/NL/FR/CA ฯลฯ) ออก
 RARE_COUNTRIES = [
@@ -242,12 +241,15 @@ class VPNRotatorApp:
         if steady:
             for loc in locations:
                 low = loc.lower()
-                if any(kw in low for kw in GAME_STABLE_KEYWORDS):
+                low_norm = low.replace("-", " ")
+                if any(ex in low for ex in GAME_EXCLUDE_KEYWORDS):
+                    continue
+                if any((kw in low or kw.replace("-", " ") in low_norm) for kw in GAME_STABLE_KEYWORDS):
                     picked.add(loc)
             if not picked:
-                picked = {"Japan", "Singapore", "Taiwan", "Hong Kong", "South Korea", "Malaysia", "Thailand", "Vietnam", "Australia"}
+                picked = {"singapore-jurong", "singapore-cbd", "japan-tokyo", "japan-osaka", "hong-kong-1", "taiwan-3", "south-korea-2", "malaysia", "thailand", "vietnam", "indonesia", "philippines"}
             self.locations = sorted(picked)
-            mode_lbl = "เอเชีย/เกมนิ่ง"
+            mode_lbl = "เอเชียใกล้ไทย (Fast Asia)"
         else:
             rare_lower = {c.lower() for c in RARE_COUNTRIES}
             for loc in locations:
