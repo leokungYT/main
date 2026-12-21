@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.120"
+BOT_VERSION = "5.9.121"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -642,7 +642,18 @@ def _resolve_webshare_backbone_ips():
 def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, ip_count=None):
     """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password (Backbone IPv4:80 ไม่ต้องพึ่ง DNS ระหว่างรัน)
     คืน path ของไฟล์ถ้ามี Username+Password ครบ หรือ None ถ้าไม่ได้ตั้งค่า"""
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
     cfg = globals().get("config") or {}
+    if not (cfg.get("webshare_username") and cfg.get("webshare_password")):
+        try:
+            _cfg_p = os.path.join(_script_dir, "configmain.json")
+            if os.path.isfile(_cfg_p):
+                with open(_cfg_p, "r", encoding="utf-8", errors="replace") as _cf:
+                    _disk_cfg = _json.load(_cf)
+                if isinstance(_disk_cfg, dict):
+                    cfg = _disk_cfg
+        except Exception:
+            pass
     u = _clean_webshare_base_user(username if username is not None else cfg.get("webshare_username", ""))
     p = str(password if password is not None else cfg.get("webshare_password", "") or "").strip()
     if not u or not p:
@@ -655,7 +666,6 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    _script_dir = os.path.dirname(os.path.abspath(__file__))
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = [f"{bb_ips[(i - st) % len(bb_ips)]}:80:{u}-{i}:{p}\n" for i in range(st, st + cnt)]
@@ -19001,15 +19011,22 @@ if __name__ == "__main__":
                 config["no_proxy_mode"] = 1
                 config["wg_enabled"] = 0
                 config["use_host_vpn"] = 0
-            print(f"[WEBSHARE] โหลด {_detected_proxy_name} สำเร็จ: {len(_ws_pool)} รายการ")
+            _ws_cfg_u = _clean_webshare_base_user(config.get("webshare_username", ""))
+            _ws_cfg_p = str(config.get("webshare_password", "") or "").strip()
+            if _ws_cfg_u and _ws_cfg_p:
+                print(f"[WEBSHARE] ใช้รหัส Webshare จาก configmain.json ตรงๆ (user={_ws_cfg_u}, {len(_ws_pool)} IP, ข้าม proxy.txt)")
+            else:
+                print(f"[WEBSHARE] โหลด {_detected_proxy_name} สำเร็จ: {len(_ws_pool)} รายการ")
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
-            # ติดตั้ง gost + iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมทั้ง Java HTTP + C++ socket ของเกม)
+            # ติดตั้ง iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมเฉพาะ UID แอปเกมถ้าเปิด proxy_game_uid_only=1)
             import threading as _ws_thr
             _ws_threads = []
+            _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 1) if config.get("proxy_game_uid_only", 1) is not None else 1))
             for _d in devices:
-                _webshare_apply_proxy(adb_path, _d)
+                if not _uid_only_mode:
+                    _webshare_apply_proxy(adb_path, _d)
                 _p = _webshare_port_for_device(_d)
                 if _p:
                     _t = _ws_thr.Thread(target=_webshare_setup_tproxy, args=(adb_path, _d, _p), daemon=True)

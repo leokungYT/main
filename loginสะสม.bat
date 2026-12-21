@@ -49,9 +49,19 @@ set "SPLIT_DIR=%~dp0proxy-split"
 set "FOUND_PROXY="
 set "FORCE_VPN=0"
 
+:: 0) ถ้าใส่ webshare_username + webshare_password ไว้ใน configmain.json แล้ว -> ใช้รหัสจาก Config ตรงๆ (ข้าม proxy.txt / proxy-selected)
+if exist "%~dp0configmain.json" (
+    for /f "usebackq delims=" %%U in (`python -c "import json; c=json.load(open('configmain.json',encoding='utf-8')); u=str(c.get('webshare_username','') or '').strip(); p=str(c.get('webshare_password','') or '').strip(); print(u if (u and p) else '')" 2^>nul`) do (
+        if not "%%U"=="" (
+            set "FOUND_PROXY=configmain.json (user=%%U)"
+            echo [PROXY-CONFIG] พบรหัส Webshare ใน configmain.json ^(user=%%U^) -^> ใช้จาก Config ตรงๆ ข้าม proxy.txt
+        )
+    )
+)
+
 :: 1) ถ้าเคยเลือกไว้ใน proxy-selected\selected.txt แล้ว -> จำตลอด ไม่ถามซ้ำ!
 ::    (อยากเปลี่ยนเครื่องนี้ไปใช้ไฟล์อื่น -> ลบโฟลเดอร์ proxy-selected ทิ้งแล้วเปิดใหม่)
-if exist "!SEL_FILE!" (
+if "!FOUND_PROXY!"=="" if exist "!SEL_FILE!" (
     set "SAVED_CHOICE="
     set /p SAVED_CHOICE=<"!SEL_FILE!"
     set "SAVED_CHOICE=!SAVED_CHOICE: =!"
