@@ -568,14 +568,22 @@ class VPNRotatorApp:
                 pass
         self.protected_ips = []
 
+    def _connection_state(self):
+        """คืนสถานะ ExpressVPN (lowercase เช่น 'connected', 'connecting', 'disconnected')"""
+        rc, out = self.run_cli(["get", "connectionstate"], timeout=15)
+        txt = (out or "").strip()
+        if rc == 0 and txt and "unknown" not in txt.lower() and "usage:" not in txt.lower():
+            return txt.splitlines()[0].strip().lower()
+        rc, out = self.run_cli(["status"], timeout=20)
+        if rc != 0 or not out:
+            return "error"
+        return out.strip().splitlines()[0].strip().lower()
+
     def is_connected(self):
-        rc, out = self.run_cli(["status"], timeout=30)
-        low = out.lower()
-        if rc != 0:
+        st = self._connection_state()
+        if any(bad in st for bad in ("not connected", "disconnected", "disconnecting", "connecting", "reconnecting", "interrupted", "unable", "failed", "error")):
             return False
-        if any(bad in low for bad in ("not connected", "disconnected", "disconnecting", "connecting", "reconnecting", "unable", "failed", "error")):
-            return False
-        return "connected" in low
+        return "connected" in st
 
     def measure_latency(self, host="rangers-api.line-apps.com", count=3):
         """วัด latency จริงเข้าเซิร์ฟเวอร์ LINE Rangers (TCP 443) ถ้าต่อไม่ได้ค่อย fallback ping 1.1.1.1"""
@@ -680,15 +688,35 @@ class VPNRotatorApp:
 
     def connect_vpn(self, location, retries=4):
         current = location
+        if not getattr(self, "_bg_enabled", False):
+            self.run_cli(["background", "enable"], timeout=15)
+            self._bg_enabled = True
         for attempt in range(1, retries + 1):
             if not self.is_running: return False
             self.log(f"กำลังเชื่อมต่อ -> {current} (ครั้งที่ {attempt})")
             rc, out = self.run_cli(["connect", current], timeout=180)
+            # ExpressVPN v14: `connect` คืน rc=0 ทันทีขณะที่ตัวแอปยัง Connecting... อยู่เบื้องหลัง
+            # ต้องรอ poll สถานะสูงสุด 25 วิ (ไม่รีบตัดว่าล้มเหลวตั้งแต่ 0.5 วิแรก!)
+            st = self._connection_state()
+            if rc == 0 and not self.is_connected():
+                wait_dl = time.time() + 25.0
+                disconn_streak = 0
+                while time.time() < wait_dl and self.is_running:
+                    time.sleep(1.5)
+                    st = self._connection_state()
+                    if "connected" in st and not any(b in st for b in ("not connected", "disconnected", "disconnecting", "connecting", "reconnecting")):
+                        break
+                    if any(w in st for w in ("connecting", "reconnecting", "disconnecting")):
+                        disconn_streak = 0
+                    elif "disconnected" in st or "not connected" in st:
+                        disconn_streak += 1
+                        if disconn_streak >= 4:
+                            break
             if rc == 0 and self.is_connected():
                 self.log(f"เชื่อมต่อสำเร็จ: {current}")
                 time.sleep(2)
                 return True
-            msg = (out or "").strip()
+            msg = ((out or "").strip() or f"state={st}").strip()
             low = msg.lower()
             # ตรวจว่าเป็น "connect limit" / "server full" ไหม - ถ้าใช่สลับ server ใหม่ทันที
             is_limit = any(h in low for h in self._CONNECT_LIMIT_HINTS)
