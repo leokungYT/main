@@ -985,6 +985,18 @@ pub fn process_swap_shop(
                 current_img_start = Instant::now();
                 continue;
             }
+            // Pause before tapping ONCE MORE so hero reveal glow settles and gachahero is not rolled over
+            if stopgacha4_streak == 1 {
+                sleep_interruptible(state, 1200);
+                if let Some(sf) = adb.capture_screen(dev) {
+                    if scan_main_heroes(&sf, templates, pos_mem, state).is_some()
+                        || (!cfg.hero_low_enabled && !scan_low_heroes(&sf, templates, pos_mem, state, &found_low).is_empty())
+                    {
+                        stopgacha4_streak = 0;
+                        continue;
+                    }
+                }
+            }
             stopgacha4_clicked = true;
             state.log(format!("[{}] [SWAP] stopgacha4 -> double tap ({},{})", dev, x, y));
             adb.tap(dev, x, y);
@@ -1150,6 +1162,16 @@ pub fn process_swap_shop(
             }
             let cur = second_seq[second_seq_pos];
             if let Some((x, y, _)) = find_tmpl(&f, templates, pos_mem, cur, 0.82) {
+                if cur == "stopgacha4.png" {
+                    sleep_interruptible(state, 1200);
+                    if let Some(sf) = adb.capture_screen(dev) {
+                        if scan_main_heroes(&sf, templates, pos_mem, state).is_some()
+                            || (!cfg.hero_low_enabled && !scan_low_heroes(&sf, templates, pos_mem, state, &found_low).is_empty())
+                        {
+                            continue;
+                        }
+                    }
+                }
                 state.log(format!("[{}] [SWAP] Seq2 {} -> tap ({},{})", dev, cur, x, y));
                 adb.tap(dev, x, y);
                 second_seq_pos = (second_seq_pos + 1) % second_seq.len();

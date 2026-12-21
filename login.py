@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.114"
+BOT_VERSION = "5.9.115"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11279,6 +11279,35 @@ class RangerGearBot(threading.Thread):
                         gacha3_start_time = None
                         current_image_start_time = time.time()
                         continue
+                    # เว้นระยะให้เอฟเฟกต์เปิดตัวฮีโร่หายก่อนเช็ค gachahero ซ้ำ (กันกด ONCE MORE ทับตัวที่เพิ่งออก)
+                    if stopgacha4_streak == 1:
+                        _hero_delay = float(config.get("gacha_hero_check_delay", 1.2) or 1.2)
+                        if _hero_delay > 0:
+                            _real_sleep(_hero_delay)
+                        device.capture_screen()
+                        adb_img = device._screen_color
+                        if adb_img is not None:
+                            if hero_low_entries:
+                                new_lows = find_hero_low_images(device, adb_img, found_low_names)
+                                if new_lows:
+                                    found_low_names.extend(new_lows)
+                                    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] ตัวรองสะสม (ก่อนกด ONCE MORE): {''.join(found_low_names)}")
+                                    if not hero_low_continue:
+                                        main_hero = check_hero_images(adb_img)
+                                        main_name = _hero_display_name(main_hero) if main_hero else None
+                                        prefix = build_prefix(main_name)
+                                        if device.backup_game_data(prefix):
+                                            device._swap_shop_backed_up = True
+                                        ui_stats.update_hero(main_name or prefix)
+                                        device.clear_and_restart()
+                                        sleep(2)
+                                        return "backup_complete"
+                            found_hero = check_hero_images(adb_img)
+                            if found_hero:
+                                slot_res = handle_slot_hero_found(found_hero)
+                                if slot_res == "continue":
+                                    continue
+                                return slot_res
                     stopgacha4_clicked = True
                     stopgacha4_last_position = stopgacha4_pos[0]
                     stopgacha4_last_seen = current_time
@@ -11467,6 +11496,33 @@ class RangerGearBot(threading.Thread):
                         continue
                     pos = find_btn2(f'img/{current_img}')
                     if pos:
+                        if current_img == 'stopgacha4.png':
+                            _hero_delay = float(config.get("gacha_hero_check_delay", 1.2) or 1.2)
+                            if _hero_delay > 0:
+                                _real_sleep(_hero_delay)
+                            device.capture_screen()
+                            adb_img = device._screen_color
+                            if adb_img is not None:
+                                if hero_low_entries:
+                                    new_lows = find_hero_low_images(device, adb_img, found_low_names)
+                                    if new_lows:
+                                        found_low_names.extend(new_lows)
+                                        if not hero_low_continue:
+                                            main_hero = check_hero_images(adb_img)
+                                            main_name = _hero_display_name(main_hero) if main_hero else None
+                                            prefix = build_prefix(main_name)
+                                            if device.backup_game_data(prefix):
+                                                device._swap_shop_backed_up = True
+                                            ui_stats.update_hero(main_name or prefix)
+                                            device.clear_and_restart()
+                                            sleep(2)
+                                            return "backup_complete"
+                                found_hero = check_hero_images(adb_img)
+                                if found_hero:
+                                    slot_res = handle_slot_hero_found(found_hero)
+                                    if slot_res == "continue":
+                                        continue
+                                    return slot_res
                         last_click_position = pos[0]
                         second_sequence_position = (second_sequence_position + 1) % len(second_sequence)
                         current_image_start_time = current_time
