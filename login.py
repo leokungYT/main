@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.119"
+BOT_VERSION = "5.9.120"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -620,8 +620,27 @@ def _clean_webshare_base_user(user):
     return u.strip()
 
 
+_WEBSHARE_FALLBACK_IPS = (
+    "23.81.42.155", "23.81.44.13", "72.46.86.41", "72.46.86.5",
+    "23.106.231.9", "173.234.67.227", "23.81.44.12", "180.149.230.245",
+)
+
+
+def _resolve_webshare_backbone_ips():
+    import socket as _sock
+    ips = []
+    try:
+        for info in _sock.getaddrinfo("p.webshare.io", 80, _sock.AF_INET, _sock.SOCK_STREAM):
+            ip = info[4][0]
+            if ip and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips if ips else list(_WEBSHARE_FALLBACK_IPS)
+
+
 def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, ip_count=None):
-    """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password (Backbone p.webshare.io:80)
+    """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password (Backbone IPv4:80 ไม่ต้องพึ่ง DNS ระหว่างรัน)
     คืน path ของไฟล์ถ้ามี Username+Password ครบ หรือ None ถ้าไม่ได้ตั้งค่า"""
     cfg = globals().get("config") or {}
     u = _clean_webshare_base_user(username if username is not None else cfg.get("webshare_username", ""))
@@ -638,7 +657,8 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = 1000
     _script_dir = os.path.dirname(os.path.abspath(__file__))
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
-    lines = [f"p.webshare.io:80:{u}-{i}:{p}\n" for i in range(st, st + cnt)]
+    bb_ips = _resolve_webshare_backbone_ips()
+    lines = [f"{bb_ips[(i - st) % len(bb_ips)]}:80:{u}-{i}:{p}\n" for i in range(st, st + cnt)]
     content = "".join(lines)
     try:
         if os.path.isfile(out_path):
@@ -1976,6 +1996,31 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
         endpoint = f"{host_ip}:{int(local_port)}"
         uid_only_pref = bool(int(config.get("proxy_game_uid_only", 1) if config.get("proxy_game_uid_only", 1) is not None else 1))
 
+        # หา UID ของ com.linecorp.LGRGS ฝั่ง Python ล่วงหน้า (ไม่ใช้ single-quote ซ้อนใน su -c)
+        lgr_uid = 0
+        if uid_only_pref:
+            try:
+                _ru = subprocess.run(
+                    [*prefix, "shell", "su -c 'stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null'"],
+                    capture_output=True, text=True, timeout=6, check=False, **kw
+                )
+                _s = (_ru.stdout or "").strip().splitlines()
+                if _s and _s[0].strip().isdigit() and int(_s[0].strip()) > 0:
+                    lgr_uid = int(_s[0].strip())
+            except Exception:
+                pass
+            if not lgr_uid:
+                try:
+                    _rp = subprocess.run(
+                        [*prefix, "shell", "dumpsys package com.linecorp.LGRGS"],
+                        capture_output=True, text=True, timeout=8, check=False, **kw
+                    )
+                    _m = re.search(r"userId=(\d+)", _rp.stdout or "")
+                    if _m and int(_m.group(1)) > 0:
+                        lgr_uid = int(_m.group(1))
+                except Exception:
+                    pass
+
         if use_reverse:
             target_act = f"-j REDIRECT --to-ports {int(local_port)}"
             masq_cmd = ""
@@ -1986,34 +2031,32 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
                 f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
             )
 
-        # ถ้าเปิด proxy_game_uid_only=1 -> ฉีดเฉพาะ UID ของแอปเกม com.linecorp.LGRGS
-        # (ไม่ตั้ง global http_proxy ให้ Google Play / ระบบ Android กิน GB Proxy ฟรี!)
-        uid_filter_block = (
-            f"LGR_UID=$(stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null || dumpsys package com.linecorp.LGRGS 2>/dev/null | grep -m1 'userId=' | sed 's/.*userId=\\([0-9]*\\).*/\\1/'); "
-            f"UID_OK=0; "
-            f"if [ -n \"$LGR_UID\" ] && [ \"$LGR_UID\" -gt 0 ] 2>/dev/null; then "
-            f"  if iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 443 {target_act} 2>/dev/null; then "
-            f"    iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 80 {target_act}; "
-            f"    UID_OK=1; "
-            f"  fi; "
-            f"fi; "
-            f"if [ \"$UID_OK\" -eq 0 ]; then "
-            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
-            f"fi; "
-        ) if uid_only_pref else (
-            f"UID_OK=0; LGR_UID=0; "
-            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
-        )
-
-        udp_block = (
-            f"if [ \"$UID_OK\" -eq 1 ]; then "
-            f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner $LGR_UID -p udp --dport 443 -j DROP; "
-            f"else "
-            f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
-            f"fi; "
-        )
+        if lgr_uid > 0:
+            uid_filter_block = (
+                f"UID_OK=0; "
+                f"if iptables -t nat -A LGR_TPROXY -m owner --uid-owner {lgr_uid} -p tcp --dport 443 {target_act} 2>/dev/null; then "
+                f"  iptables -t nat -A LGR_TPROXY -m owner --uid-owner {lgr_uid} -p tcp --dport 80 {target_act}; "
+                f"  UID_OK=1; "
+                f"else "
+                f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+                f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+                f"fi; "
+            )
+            udp_block = (
+                f"if [ $UID_OK -eq 1 ]; then "
+                f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner {lgr_uid} -p udp --dport 443 -j DROP; "
+                f"else "
+                f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+                f"fi; "
+            )
+            end_echo = f"if [ $UID_OK -eq 1 ]; then echo TPROXY_UID_OK:{lgr_uid}; else echo TPROXY_OK; fi"
+        else:
+            uid_filter_block = (
+                f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+                f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            )
+            udp_block = "iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            end_echo = "echo TPROXY_OK"
 
         tproxy_script = (
             f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
@@ -2040,7 +2083,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
             f"{udp_block}"
             f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
-            f"if [ \"$UID_OK\" -eq 1 ]; then echo TPROXY_UID_OK:$LGR_UID; else echo TPROXY_OK; fi"
+            f"{end_echo}"
         )
         res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
                              capture_output=True, text=True, timeout=15, **kw)

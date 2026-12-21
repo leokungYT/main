@@ -234,6 +234,24 @@ def clean_webshare_user(user):
     return re.sub(r"-(?:rotate|\d+)$", "", u, flags=re.IGNORECASE).strip()
 
 
+WEBSHARE_FALLBACK_IPS = (
+    "23.81.42.155", "23.81.44.13", "72.46.86.41", "72.46.86.5",
+    "23.106.231.9", "173.234.67.227", "23.81.44.12", "180.149.230.245",
+)
+
+
+def resolve_webshare_backbone_ips():
+    ips = []
+    try:
+        for info in socket.getaddrinfo("p.webshare.io", 80, socket.AF_INET, socket.SOCK_STREAM):
+            ip = info[4][0]
+            if ip and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips if ips else list(WEBSHARE_FALLBACK_IPS)
+
+
 def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000):
     u = clean_webshare_user(username)
     p = str(password or "").strip()
@@ -241,10 +259,11 @@ def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000):
         return None
     st = max(1, int(ip_start or 1))
     cnt = max(1, min(5000, int(ip_count or 1000)))
+    bb_ips = resolve_webshare_backbone_ips()
     out_path = os.path.join(BASE_DIR, ".webshare_backbone_pool.txt")
     with open(out_path, "w", encoding="utf-8", newline="\n") as fw:
         for i in range(st, st + cnt):
-            fw.write(f"p.webshare.io:80:{u}-{i}:{p}\n")
+            fw.write(f"{bb_ips[(i - st) % len(bb_ips)]}:80:{u}-{i}:{p}\n")
     return out_path
 
 
@@ -314,6 +333,24 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port, uid_only=True):
     host_ip, use_reverse = detect_host_ip(adb_cmd, device_id, local_port)
     endpoint = f"{host_ip}:{int(local_port)}"
 
+    lgr_uid = 0
+    if uid_only:
+        try:
+            ru = adb_run(adb_cmd, device_id, ["shell", "su -c 'stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null'"], timeout=6)
+            lines = (ru.stdout or "").strip().splitlines()
+            if lines and lines[0].strip().isdigit() and int(lines[0].strip()) > 0:
+                lgr_uid = int(lines[0].strip())
+        except Exception:
+            pass
+        if not lgr_uid:
+            try:
+                rp = adb_run(adb_cmd, device_id, ["shell", "dumpsys package com.linecorp.LGRGS"], timeout=8)
+                m = re.search(r"userId=(\d+)", rp.stdout or "")
+                if m and int(m.group(1)) > 0:
+                    lgr_uid = int(m.group(1))
+            except Exception:
+                pass
+
     if use_reverse:
         target_act = f"-j REDIRECT --to-ports {int(local_port)}"
         masq_cmd = ""
@@ -324,32 +361,32 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port, uid_only=True):
             f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
         )
 
-    uid_filter_block = (
-        f"LGR_UID=$(stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null || dumpsys package com.linecorp.LGRGS 2>/dev/null | grep -m1 'userId=' | sed 's/.*userId=\\([0-9]*\\).*/\\1/'); "
-        f"UID_OK=0; "
-        f"if [ -n \"$LGR_UID\" ] && [ \"$LGR_UID\" -gt 0 ] 2>/dev/null; then "
-        f"  if iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 443 {target_act} 2>/dev/null; then "
-        f"    iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 80 {target_act}; "
-        f"    UID_OK=1; "
-        f"  fi; "
-        f"fi; "
-        f"if [ \"$UID_OK\" -eq 0 ]; then "
-        f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-        f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
-        f"fi; "
-    ) if uid_only else (
-        f"UID_OK=0; LGR_UID=0; "
-        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
-    )
-
-    udp_block = (
-        f"if [ \"$UID_OK\" -eq 1 ]; then "
-        f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner $LGR_UID -p udp --dport 443 -j DROP; "
-        f"else "
-        f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
-        f"fi; "
-    )
+    if lgr_uid > 0:
+        uid_filter_block = (
+            f"UID_OK=0; "
+            f"if iptables -t nat -A LGR_TPROXY -m owner --uid-owner {lgr_uid} -p tcp --dport 443 {target_act} 2>/dev/null; then "
+            f"  iptables -t nat -A LGR_TPROXY -m owner --uid-owner {lgr_uid} -p tcp --dport 80 {target_act}; "
+            f"  UID_OK=1; "
+            f"else "
+            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            f"fi; "
+        )
+        udp_block = (
+            f"if [ $UID_OK -eq 1 ]; then "
+            f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner {lgr_uid} -p udp --dport 443 -j DROP; "
+            f"else "
+            f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            f"fi; "
+        )
+        end_echo = f"if [ $UID_OK -eq 1 ]; then echo TPROXY_UID_OK:{lgr_uid}; else echo TPROXY_OK; fi"
+    else:
+        uid_filter_block = (
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+        )
+        udp_block = "iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+        end_echo = "echo TPROXY_OK"
 
     script = (
         f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
@@ -376,7 +413,7 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port, uid_only=True):
         f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
         f"{udp_block}"
         f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
-        f"if [ \"$UID_OK\" -eq 1 ]; then echo TPROXY_UID_OK:$LGR_UID; else echo TPROXY_OK; fi"
+        f"{end_echo}"
     )
     r = adb_run(adb_cmd, device_id, ["shell", f"su -c '{script}'"], timeout=15)
     out_s = r.stdout or ""
