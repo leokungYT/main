@@ -348,8 +348,6 @@ class BridgeController:
             "--ports-file", ports_file,
             "--trigger-file", trig_file,
         ]
-        if not split_tunnel:
-            cmd.append("--no-split-tunnel")
 
         if os.name == "nt":
             subprocess.run(
@@ -533,7 +531,7 @@ class ProxyInjectorApp(tk.Tk):
         self.busy = False
 
         self.proxy_file_var = tk.StringVar(value=auto_find_proxy_file())
-        self.split_tunnel_var = tk.BooleanVar(value=True)
+        self.split_tunnel_var = tk.BooleanVar(value=False)
         self.pool_info_var = tk.StringVar(value="● Proxy: ยังไม่เริ่ม")
 
         self._build_ui()
