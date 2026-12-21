@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.115"
+BOT_VERSION = "5.9.116"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1007,13 +1007,24 @@ class _WebshareProxyBridge:
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "app-measurement.com", "firebaselogging-pa.googleapis.com",
         "firebaseinstallations.googleapis.com", "firebaseremoteconfig.googleapis.com",
-        "mtalk.google.com",
         "unityads.unity3d.com", "vungle.com", "applovin.com", "ironsrc.com",
         "admob.com", "mopub.com", "scorecardresearch.com",
+        "flurry.com", "branch.io", "braze.com", "amplitude.com", "mixpanel.com",
+        "sentry.io", "bugsnag.com", "facebook.com", "fbcdn.net", "fbsbx.com", "tfbnw.net",
+        "mtalk.google.com", "gvt1.com", "gvt2.com", "gvt3.com", "dl.google.com",
+        "update.googleapis.com", "play-fe.googleapis.com", "play-lh.googleusercontent.com",
+        "android.clients.google.com", "ota.googlezip.net",
+    )
+
+    _DIRECT_CDN_HOST_SUFFIXES = (
+        "line-scdn.net", "obs.line-apps.com", "scdn.line-apps.com",
+        "dl.stickershop.line.naver.jp", "cloudfront.net", "akamaized.net",
+        "akamaihd.net", "fastly.net", "edgekey.net", "edgesuite.net",
+        "gstatic.com", "googleusercontent.com", "googleapis.com", "google.com",
     )
 
     _CRITICAL_GAME_HOST_SUFFIXES = (
-        "line-apps.com", "line.me", "line-scdn.net", "linecorp.com",
+        "line-apps.com", "line.me", "linecorp.com",
         "naver.jp", "naver.com",
     )
 
@@ -1023,6 +1034,17 @@ class _WebshareProxyBridge:
         if not h:
             return False
         return any(h == s or h.endswith("." + s) for s in cls._JUNK_HOST_SUFFIXES)
+
+    @classmethod
+    def _is_direct_bypass_host(cls, host):
+        h = (host or "").lower().rstrip(".")
+        if not h:
+            return False
+        if (h.endswith("line-apps.com") or h.endswith("line.me") or h.endswith("linecorp.com")
+                or h.endswith("naver.jp") or h.endswith("naver.com")):
+            if any(k in h for k in ("rangers", "login", "auth", "api", "legy", "gd2")):
+                return False
+        return any(h == s or h.endswith("." + s) for s in cls._DIRECT_CDN_HOST_SUFFIXES)
 
     @classmethod
     def _is_critical_game_host(cls, host):
@@ -1089,6 +1111,13 @@ class _WebshareProxyBridge:
         import base64 as _b64
         if self._is_junk_host(host) or int(port) not in (80, 443, 8080, 8443):
             raise OSError(f"blocked junk/non-web host {host}:{port}")
+        if int(config.get("proxy_split_tunnel", 1) or 0) and self._is_direct_bypass_host(host):
+            try:
+                _du = _sock.create_connection((host, int(port)), timeout=5.0)
+                self._tune_sock(_du)
+                return _du, b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            except Exception:
+                pass
         critical_host = self._is_critical_game_host(host)
         if not critical_host and self._is_target_dead(host, port):
             raise OSError(f"target {host}:{port} recently unreachable")
@@ -1107,11 +1136,11 @@ class _WebshareProxyBridge:
             up = None
             phase = "tcp"
             try:
-                # ขั้นที่ 1: เชื่อม TCP ไปที่ตัว Proxy เอง (timeout 7s กันพังตอน 15 จอเปิดพร้อมกัน)
-                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=7.0)
+                # ขั้นที่ 1: เชื่อม TCP ไปที่ตัว Proxy เอง (fast failover 4s)
+                up = _sock.create_connection((proxy_cfg["host"], proxy_cfg["port"]), timeout=4.0)
                 phase = "connect"
-                # ขั้นที่ 2: สั่ง Proxy CONNECT ไปยังปลายทาง host:port
-                up.settimeout(12.0)
+                # ขั้นที่ 2: สั่ง Proxy CONNECT ไปยังปลายทาง host:port (fast failover 7s)
+                up.settimeout(7.0)
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
@@ -1529,7 +1558,7 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
-    MIN_BRIDGE_VERSION = 4
+    MIN_BRIDGE_VERSION = 5
 
     @staticmethod
     def _kill_running_bridges():
@@ -1630,6 +1659,8 @@ class _RustWebshareProxyManager:
             "--ports-file", self._ports_path,
             "--trigger-file", self._trigger_path,
         ]
+        if not int(config.get("proxy_split_tunnel", 1) or 0):
+            cmd.append("--no-split-tunnel")
         shard_spec = (os.environ.get("LGR_PROXY_SHARD", "") or str(config.get("proxy_shard", "") or "")).strip()
         if shard_spec:
             cmd.extend(["--shard", shard_spec])

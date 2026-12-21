@@ -16,14 +16,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 4;
+const BRIDGE_VERSION: u32 = 5;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
+    // MuMu / NetEase bloatware
     "mumu.163.com",
     "netease.com",
     "163.com",
     "easebar.com",
     "nie.netease.com",
+    // Ads / Telemetry / Crash / Social SDKs
     "appsflyer.com",
     "appsflyersdk.com",
     "adjust.com",
@@ -35,7 +37,6 @@ const JUNK_HOST_SUFFIXES: &[&str] = &[
     "firebaselogging-pa.googleapis.com",
     "firebaseinstallations.googleapis.com",
     "firebaseremoteconfig.googleapis.com",
-    "mtalk.google.com",
     "unityads.unity3d.com",
     "vungle.com",
     "applovin.com",
@@ -43,12 +44,51 @@ const JUNK_HOST_SUFFIXES: &[&str] = &[
     "admob.com",
     "mopub.com",
     "scorecardresearch.com",
+    "flurry.com",
+    "branch.io",
+    "braze.com",
+    "amplitude.com",
+    "mixpanel.com",
+    "sentry.io",
+    "bugsnag.com",
+    "facebook.com",
+    "fbcdn.net",
+    "fbsbx.com",
+    "tfbnw.net",
+    // Google Play / Android huge background APK/OTA downloads & FCM push
+    "mtalk.google.com",
+    "gvt1.com",
+    "gvt2.com",
+    "gvt3.com",
+    "dl.google.com",
+    "update.googleapis.com",
+    "play-fe.googleapis.com",
+    "play-lh.googleusercontent.com",
+    "android.clients.google.com",
+    "ota.googlezip.net",
+];
+
+// Static CDN / media / patch hosts -> connect DIRECTLY via host PC internet (0 GB on Proxy + faster loading)
+const DIRECT_CDN_HOST_SUFFIXES: &[&str] = &[
+    "line-scdn.net",
+    "obs.line-apps.com",
+    "scdn.line-apps.com",
+    "dl.stickershop.line.naver.jp",
+    "cloudfront.net",
+    "akamaized.net",
+    "akamaihd.net",
+    "fastly.net",
+    "edgekey.net",
+    "edgesuite.net",
+    "gstatic.com",
+    "googleusercontent.com",
+    "googleapis.com",
+    "google.com",
 ];
 
 const CRITICAL_GAME_HOST_SUFFIXES: &[&str] = &[
     "line-apps.com",
     "line.me",
-    "line-scdn.net",
     "linecorp.com",
     "naver.jp",
     "naver.com",
@@ -62,14 +102,35 @@ struct ProxyEntry {
     raw: String,
 }
 
+fn host_matches_suffixes(h: &str, suffixes: &[&str]) -> bool {
+    suffixes
+        .iter()
+        .any(|s| h == *s || (h.len() > s.len() && h.ends_with(s) && h.as_bytes()[h.len() - s.len() - 1] == b'.'))
+}
+
 fn is_junk_host(host: &str) -> bool {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if h.is_empty() {
         return false;
     }
-    JUNK_HOST_SUFFIXES
-        .iter()
-        .any(|s| h == *s || (h.len() > s.len() && h.ends_with(s) && h.as_bytes()[h.len() - s.len() - 1] == b'.'))
+    host_matches_suffixes(&h, JUNK_HOST_SUFFIXES)
+}
+
+fn is_direct_bypass_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    // Safety guard: NEVER bypass proxy for LINE/Naver game API or login/auth endpoints
+    if (h.ends_with("line-apps.com") || h.ends_with("line.me") || h.ends_with("linecorp.com") || h.ends_with("naver.jp") || h.ends_with("naver.com"))
+        && (h.contains("rangers") || h.contains("login") || h.contains("auth") || h.contains("api") || h.contains("legy") || h.contains("gd2"))
+    {
+        return false;
+    }
+    if host_matches_suffixes(&h, DIRECT_CDN_HOST_SUFFIXES) {
+        return true;
+    }
+    false
 }
 
 fn is_critical_game_host(host: &str) -> bool {
@@ -77,9 +138,7 @@ fn is_critical_game_host(host: &str) -> bool {
     if h.is_empty() {
         return false;
     }
-    CRITICAL_GAME_HOST_SUFFIXES
-        .iter()
-        .any(|s| h == *s || (h.len() > s.len() && h.ends_with(s) && h.as_bytes()[h.len() - s.len() - 1] == b'.'))
+    host_matches_suffixes(&h, CRITICAL_GAME_HOST_SUFFIXES)
 }
 
 fn fnv1a_32(data: &[u8]) -> u32 {
@@ -197,16 +256,24 @@ struct SharedState {
     in_use: Mutex<HashMap<String, String>>,
     print_lock: Mutex<()>,
     total_pool: AtomicUsize,
+    split_tunnel: bool,
+    blocked_conns: AtomicU64,
+    direct_conns: AtomicU64,
+    proxy_conns: AtomicU64,
 }
 
 impl SharedState {
-    fn new(total_pool: usize) -> Self {
+    fn new(total_pool: usize, split_tunnel: bool) -> Self {
         Self {
             bad_proxies: Mutex::new(HashMap::new()),
             dead_targets: Mutex::new(HashMap::new()),
             in_use: Mutex::new(HashMap::new()),
             print_lock: Mutex::new(()),
             total_pool: AtomicUsize::new(total_pool),
+            split_tunnel,
+            blocked_conns: AtomicU64::new(0),
+            direct_conns: AtomicU64::new(0),
+            proxy_conns: AtomicU64::new(0),
         }
     }
 
@@ -517,7 +584,7 @@ impl DeviceBridge {
         for attempt in 0..5 {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
-            let mut up = match timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
+            let mut up = match timeout(Duration::from_millis(3500), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 _ => {
                     if attempt < 4 {
@@ -537,7 +604,7 @@ impl DeviceBridge {
                 "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\nHost: rangers-api.line-apps.com:443\r\n{}Proxy-Connection: keep-alive\r\n\r\n",
                 proxy_cfg.auth_header
             );
-            let res = timeout(Duration::from_secs(6), async {
+            let res = timeout(Duration::from_millis(4500), async {
                 up.write_all(req.as_bytes()).await?;
                 let mut resp = Vec::with_capacity(256);
                 let mut buf = [0u8; 1024];
@@ -581,7 +648,17 @@ impl DeviceBridge {
 
     async fn open_upstream_connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
         if is_junk_host(host) || !matches!(port, 80 | 443 | 8080 | 8443) {
+            self.shared.blocked_conns.fetch_add(1, Ordering::Relaxed);
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "junk or non-web port"));
+        }
+        // Tier 2: Direct bypass for static CDN / media / patch hosts (0 GB on Proxy + faster loading!)
+        if self.shared.split_tunnel && is_direct_bypass_host(host) {
+            let direct_addr = format!("{}:{}", host, port);
+            if let Ok(Ok(s)) = timeout(Duration::from_secs(5), TcpStream::connect(&direct_addr)).await {
+                let _ = s.set_nodelay(true);
+                self.shared.direct_conns.fetch_add(1, Ordering::Relaxed);
+                return Ok(s);
+            }
         }
         let critical_host = is_critical_game_host(host);
         if !critical_host && self.shared.is_target_dead(host, port) {
@@ -596,8 +673,8 @@ impl DeviceBridge {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
-            // Phase 1: TCP connect to Webshare proxy itself
-            let mut up = match timeout(Duration::from_secs(7), TcpStream::connect(&addr)).await {
+            // Phase 1: TCP connect to Webshare proxy itself (fast 4s failover)
+            let mut up = match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
                     let kind_name = format!("{:?}", e.kind());
@@ -629,12 +706,12 @@ impl DeviceBridge {
             };
             let _ = up.set_nodelay(true);
 
-            // Phase 2: HTTP CONNECT to target host:port
+            // Phase 2: HTTP CONNECT to target host:port (fast 7s failover)
             let req = format!(
                 "CONNECT {0}:{1} HTTP/1.1\r\nHost: {0}:{1}\r\n{2}Proxy-Connection: keep-alive\r\n\r\n",
                 host, port, proxy_cfg.auth_header
             );
-            let connect_res = timeout(Duration::from_secs(12), async {
+            let connect_res = timeout(Duration::from_secs(7), async {
                 up.write_all(req.as_bytes()).await?;
                 let mut resp = Vec::with_capacity(512);
                 let mut buf = [0u8; 2048];
@@ -657,6 +734,7 @@ impl DeviceBridge {
                     let first_end = resp.windows(2).position(|w| w == b"\r\n").unwrap_or(resp.len());
                     let status_ln = String::from_utf8_lossy(&resp[..first_end]).to_string();
                     if status_ln.contains(" 200 ") {
+                        self.shared.proxy_conns.fetch_add(1, Ordering::Relaxed);
                         return Ok(up);
                     }
                     last_err = Some(io::Error::new(
@@ -847,7 +925,7 @@ async fn handle_client(bridge: Arc<DeviceBridge>, mut cli: TcpStream) {
     let _guard = ActiveGuard(Arc::clone(&bridge));
     let _ = cli.set_nodelay(true);
     let drop_rx = bridge.drop_tx.subscribe();
-    let idle = Duration::from_secs(120);
+    let idle = Duration::from_secs(75);
 
     let mut peek_buf = [0u8; 4096];
     let n = match timeout(Duration::from_secs(25), cli.peek(&mut peek_buf)).await {
@@ -1117,6 +1195,10 @@ async fn run_control_server(
                 m.insert("__bad_proxies__".into(), Value::from(bad_n));
                 m.insert("__total_pool__".into(), Value::from(shared_c.total_pool.load(Ordering::Relaxed)));
                 m.insert("__bridge_version__".into(), Value::from(BRIDGE_VERSION));
+                m.insert("__split_tunnel__".into(), Value::from(shared_c.split_tunnel));
+                m.insert("__blocked_conns__".into(), Value::from(shared_c.blocked_conns.load(Ordering::Relaxed)));
+                m.insert("__direct_conns__".into(), Value::from(shared_c.direct_conns.load(Ordering::Relaxed)));
+                m.insert("__proxy_conns__".into(), Value::from(shared_c.proxy_conns.load(Ordering::Relaxed)));
                 Value::Object(m).to_string()
             } else if path.starts_with("/shutdown") {
                 let _ = shutdown_c.send(true);
@@ -1144,6 +1226,7 @@ async fn main() {
     let mut trigger_file = PathBuf::from(".webshare_rotate_trigger");
     let mut shard_spec = env::var("LGR_PROXY_SHARD").unwrap_or_default();
     let mut watch_stdin = false;
+    let mut split_tunnel = true;
 
     let mut i = 1;
     while i < args.len() {
@@ -1154,6 +1237,10 @@ async fn main() {
             }
             "--watch-stdin" => {
                 watch_stdin = true;
+                i += 1;
+            }
+            "--no-split-tunnel" => {
+                split_tunnel = false;
                 i += 1;
             }
             "--proxy-file" if i + 1 < args.len() => {
@@ -1219,14 +1306,16 @@ async fn main() {
         shard_label = format!("host={} offset={}/{}", hn, off, base_pool.len());
     }
 
-    let shared = Arc::new(SharedState::new(base_pool.len()));
+    let shared = Arc::new(SharedState::new(base_pool.len(), split_tunnel));
     let n_dev = devices.len();
     base_pool.shuffle(&mut thread_rng());
+    let mode_tag = if split_tunnel { "Split-Tunnel ลดกิน GB ON" } else { "Full-Proxy" };
     shared.log_line(&format!(
-        "[WEBSHARE-RS] Rust Async Bridge v{} พร้อม | พูลรวม {} IP ({} จอ, in_use lock + auto-reset เมื่อสำรอง=0 | {})",
+        "[WEBSHARE-RS] Rust Async Bridge v{} พร้อม | พูลรวม {} IP ({} จอ, {}, Fast-Fail 4s/7s | {})",
         BRIDGE_VERSION,
         base_pool.len(),
         n_dev,
+        mode_tag,
         shard_label
     ));
 
