@@ -1,12 +1,12 @@
 use base64::Engine as _;
 use rand::seq::SliceRandom;
-use rand::thread_rng;
+use rand::{thread_rng, Rng};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 4;
+const BRIDGE_VERSION: u32 = 5;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -397,13 +397,12 @@ impl DeviceBridge {
         let now = Instant::now();
         let mut fallback_free: Option<ProxyEntry> = None;
         let mut fallback_any: Option<ProxyEntry> = None;
+        // True random start offset every pick so devices pick randomly across the full pool
+        // (while still strictly enforcing in_use lock = zero collisions between devices)
+        let start_idx = if n > 1 { thread_rng().gen_range(0..n) } else { 0 };
 
-        for _ in 0..n {
-            if pc.cursor > 0 && pc.cursor % n == 0 {
-                pc.pool.shuffle(&mut thread_rng());
-            }
-            let idx = pc.cursor % n;
-            pc.cursor += 1;
+        for step in 0..n {
+            let idx = (start_idx + step) % n;
             let cand = pc.pool[idx].clone();
             if let Some(ex) = exclude_raw {
                 if n > 1 && cand.raw == ex {
@@ -427,6 +426,7 @@ impl DeviceBridge {
                 fallback_free = Some(cand.clone());
             }
             if !shared.is_bad(&cand.raw, now) {
+                pc.cursor = (idx + 1) % n;
                 Self::claim_in_use(device_id, shared, &cand.raw, exclude_raw);
                 return cand;
             }
@@ -434,7 +434,9 @@ impl DeviceBridge {
         shared.clear_all_bad(&format!("pick-exhausted {}", device_id));
         pc.pool.shuffle(&mut thread_rng());
         pc.cursor = 0;
-        for idx in 0..n {
+        let start2 = if n > 1 { thread_rng().gen_range(0..n) } else { 0 };
+        for step in 0..n {
+            let idx = (start2 + step) % n;
             let cand = pc.pool[idx].clone();
             if let Some(ex) = exclude_raw {
                 if n > 1 && cand.raw == ex {
@@ -449,7 +451,7 @@ impl DeviceBridge {
                 .map(|owner| owner != device_id)
                 .unwrap_or(false);
             if !owned_by_other {
-                pc.cursor = idx + 1;
+                pc.cursor = (idx + 1) % n;
                 Self::claim_in_use(device_id, shared, &cand.raw, exclude_raw);
                 return cand;
             }
@@ -596,8 +598,8 @@ impl DeviceBridge {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
-            // Phase 1: TCP connect to Webshare proxy itself
-            let mut up = match timeout(Duration::from_secs(7), TcpStream::connect(&addr)).await {
+            // Phase 1: TCP connect to Webshare proxy itself (fast 3.5s timeout so failover finishes before WebView times out)
+            let mut up = match timeout(Duration::from_millis(3500), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
                     let kind_name = format!("{:?}", e.kind());
@@ -634,7 +636,7 @@ impl DeviceBridge {
                 "CONNECT {0}:{1} HTTP/1.1\r\nHost: {0}:{1}\r\n{2}Proxy-Connection: keep-alive\r\n\r\n",
                 host, port, proxy_cfg.auth_header
             );
-            let connect_res = timeout(Duration::from_secs(12), async {
+            let connect_res = timeout(Duration::from_millis(5500), async {
                 up.write_all(req.as_bytes()).await?;
                 let mut resp = Vec::with_capacity(512);
                 let mut buf = [0u8; 2048];
@@ -811,8 +813,8 @@ async fn relay_with_idle_and_drop(
     let (mut ur, mut uw) = up.split();
 
     let copy_both = async {
-        let mut b1 = [0u8; 16384];
-        let mut b2 = [0u8; 16384];
+        let mut b1 = [0u8; 32768];
+        let mut b2 = [0u8; 32768];
         loop {
             tokio::select! {
                 r1 = timeout(idle_timeout, cr.read(&mut b1)) => {
@@ -1219,11 +1221,28 @@ async fn main() {
         shard_label = format!("host={} offset={}/{}", hn, off, base_pool.len());
     }
 
+    // Pre-resolve any proxy hostnames (e.g. p.webshare.io) to IPv4 ONCE at startup
+    // so every TCP connect has 0ms DNS overhead across all 17+ emulators!
+    let mut dns_cache: HashMap<String, String> = HashMap::new();
+    for entry in &mut base_pool {
+        if entry.host.parse::<IpAddr>().is_err() {
+            if let Some(cached_ip) = dns_cache.get(&entry.host) {
+                entry.host = cached_ip.clone();
+            } else if let Ok(addrs) = (entry.host.as_str(), entry.port).to_socket_addrs() {
+                if let Some(v4) = addrs.into_iter().find(|a| a.is_ipv4()) {
+                    let ip_s = v4.ip().to_string();
+                    dns_cache.insert(entry.host.clone(), ip_s.clone());
+                    entry.host = ip_s;
+                }
+            }
+        }
+    }
+
     let shared = Arc::new(SharedState::new(base_pool.len()));
     let n_dev = devices.len();
     base_pool.shuffle(&mut thread_rng());
     shared.log_line(&format!(
-        "[WEBSHARE-RS] Rust Async Bridge v{} พร้อม | พูลรวม {} IP ({} จอ, in_use lock + auto-reset เมื่อสำรอง=0 | {})",
+        "[WEBSHARE-RS] Rust Async Bridge v{} พร้อม | สุ่มหยิบเต็มพูล {} IP ({} จอ, 0ms DNS + 3.5s/5.5s fast-failover + auto-reset | {})",
         BRIDGE_VERSION,
         base_pool.len(),
         n_dev,
