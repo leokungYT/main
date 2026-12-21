@@ -281,5 +281,10 @@
     "_ip_meter_force_hint": "1 = เปิด ip_meter แม้ไม่ no_proxy_mode (ใช้ตอน VPN เพื่อตัด cap ต่อ IP ขาออก)",
     "login_min_gap_sec": 0,
     "_login_min_gap_sec_hint": "เว้นระยะระหว่าง login บนบอตเดียวกัน (วินาที) - 0 = ไม่หน่วง (เปิดเกมทันที)",
-    "wg_auto_gen": 0
+    "wg_auto_gen": 0,
+    "webshare_username": "leonardxz",
+    "webshare_password": "iw2sgbk6t6xh",
+    "webshare_ip_start": 1,
+    "webshare_ip_count": 1000,
+    "proxy_game_uid_only": 1
 }
