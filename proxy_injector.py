@@ -7,11 +7,13 @@ LGR Proxy Injector & Rotator (Standalone Test Tool)
 - มี UI ดู IP ปัจจุบันของแต่ละจอ + ปุ่มสลับ Proxy รายจอ / สลับทุกจอ / เช็ค IP / ล้าง Proxy
 """
 
+import base64
 import concurrent.futures
 import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -225,8 +227,74 @@ def detect_host_ip(adb_cmd, device_id, local_port):
         return "10.0.2.2", False
 
 
-def inject_tproxy_on_device(adb_cmd, device_id, local_port):
-    """ฉีด Hybrid Proxy (iptables DNAT 443/80 + drop UDP 443 + http_proxy) ลง 1 จอ"""
+def clean_webshare_user(user):
+    u = str(user or "").strip()
+    if not u:
+        return ""
+    return re.sub(r"-(?:rotate|\d+)$", "", u, flags=re.IGNORECASE).strip()
+
+
+def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000):
+    u = clean_webshare_user(username)
+    p = str(password or "").strip()
+    if not u or not p:
+        return None
+    st = max(1, int(ip_start or 1))
+    cnt = max(1, min(5000, int(ip_count or 1000)))
+    out_path = os.path.join(BASE_DIR, ".webshare_backbone_pool.txt")
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fw:
+        for i in range(st, st + cnt):
+            fw.write(f"p.webshare.io:80:{u}-{i}:{p}\n")
+    return out_path
+
+
+def test_webshare_creds(username, password, ip_index=1, timeout_sec=8.0):
+    u = clean_webshare_user(username)
+    p = str(password or "").strip()
+    if not u or not p:
+        return False, "กรุณากรอก Username และ Password", 0
+    t0 = time.monotonic()
+    s = None
+    try:
+        s = socket.create_connection(("p.webshare.io", 80), timeout=timeout_sec)
+        s.settimeout(timeout_sec)
+        tok = base64.b64encode(f"{u}-{int(ip_index)}:{p}".encode("utf-8")).decode("ascii")
+        req = (
+            "GET http://api.ipify.org/ HTTP/1.1\r\n"
+            "Host: api.ipify.org\r\n"
+            f"Proxy-Authorization: Basic {tok}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        s.sendall(req)
+        buf = b""
+        while len(buf) < 4096:
+            ch = s.recv(1024)
+            if not ch:
+                break
+            buf += ch
+        ms = int((time.monotonic() - t0) * 1000)
+        head, _, body = buf.partition(b"\r\n\r\n")
+        status_ln = head.split(b"\r\n", 1)[0].decode("latin-1", "ignore")
+        if " 200 " in status_ln:
+            ip = body.decode("utf-8", "replace").strip().splitlines()[0].strip()
+            return True, ip, ms
+        if " 407 " in status_ln:
+            return False, "Username หรือ Password ไม่ถูกต้อง (407)", ms
+        if " 402 " in status_ln:
+            return False, "โควต้า Bandwidth Webshare หมด (402)", ms
+        return False, f"ไม่ผ่าน ({status_ln[:40]})", ms
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000)
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def inject_tproxy_on_device(adb_cmd, device_id, local_port, uid_only=True):
+    """ฉีด Hybrid Proxy (รองรับเฉพาะ UID ของแอปเกม com.linecorp.LGRGS ประหยัด GB)"""
     if os.name == "nt":
         try:
             subprocess.run(
@@ -245,7 +313,6 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port):
 
     host_ip, use_reverse = detect_host_ip(adb_cmd, device_id, local_port)
     endpoint = f"{host_ip}:{int(local_port)}"
-    adb_run(adb_cmd, device_id, ["shell", "settings", "put", "global", "http_proxy", endpoint], timeout=6)
 
     if use_reverse:
         target_act = f"-j REDIRECT --to-ports {int(local_port)}"
@@ -256,6 +323,33 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port):
             f"iptables -t nat -C POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null "
             f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
         )
+
+    uid_filter_block = (
+        f"LGR_UID=$(stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null || dumpsys package com.linecorp.LGRGS 2>/dev/null | grep -m1 'userId=' | sed 's/.*userId=\\([0-9]*\\).*/\\1/'); "
+        f"UID_OK=0; "
+        f"if [ -n \"$LGR_UID\" ] && [ \"$LGR_UID\" -gt 0 ] 2>/dev/null; then "
+        f"  if iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 443 {target_act} 2>/dev/null; then "
+        f"    iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 80 {target_act}; "
+        f"    UID_OK=1; "
+        f"  fi; "
+        f"fi; "
+        f"if [ \"$UID_OK\" -eq 0 ]; then "
+        f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+        f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+        f"fi; "
+    ) if uid_only else (
+        f"UID_OK=0; LGR_UID=0; "
+        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+    )
+
+    udp_block = (
+        f"if [ \"$UID_OK\" -eq 1 ]; then "
+        f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner $LGR_UID -p udp --dport 443 -j DROP; "
+        f"else "
+        f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+        f"fi; "
+    )
 
     script = (
         f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
@@ -269,8 +363,7 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port):
         f"iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; "
         f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
         f"iptables -t nat -A LGR_TPROXY -d {host_ip} -j RETURN; "
-        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-        f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+        f"{uid_filter_block}"
         f"iptables -t nat -I OUTPUT 1 -j LGR_TPROXY; "
         f"{masq_cmd}"
         f"iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
@@ -281,15 +374,24 @@ def inject_tproxy_on_device(adb_cmd, device_id, local_port):
         f"iptables -A LGR_TPROXY_UDP -d 10.0.0.0/8 -j RETURN; "
         f"iptables -A LGR_TPROXY_UDP -d 172.16.0.0/12 -j RETURN; "
         f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
-        f"iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+        f"{udp_block}"
         f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
-        f"echo TPROXY_OK"
+        f"if [ \"$UID_OK\" -eq 1 ]; then echo TPROXY_UID_OK:$LGR_UID; else echo TPROXY_OK; fi"
     )
     r = adb_run(adb_cmd, device_id, ["shell", f"su -c '{script}'"], timeout=15)
-    ok = "TPROXY_OK" in (r.stdout or "")
-    mode_lbl = f"reverse:{local_port}" if use_reverse else f"DNAT->{endpoint}"
+    out_s = r.stdout or ""
+    if "TPROXY_UID_OK:" in out_s:
+        adb_run(adb_cmd, device_id, ["shell", "settings", "put", "global", "http_proxy", ":0"], timeout=6)
+        adb_run(adb_cmd, device_id, ["shell", "settings", "delete", "global", "http_proxy"], timeout=6)
+        uid_val = out_s.split("TPROXY_UID_OK:", 1)[1].strip().splitlines()[0]
+        mode_lbl = f"UID={uid_val} | {'rev' if use_reverse else 'DNAT'}:{local_port}"
+        return True, mode_lbl, ""
+    if "TPROXY_OK" in out_s:
+        adb_run(adb_cmd, device_id, ["shell", "settings", "put", "global", "http_proxy", endpoint], timeout=6)
+        mode_lbl = f"ALL | {'rev' if use_reverse else 'DNAT'}:{local_port}"
+        return True, mode_lbl, ""
     err = (r.stderr or r.stdout or "").strip()[:120]
-    return ok, mode_lbl, err
+    return False, "-", err
 
 
 def clear_tproxy_on_device(adb_cmd, device_id):
@@ -530,8 +632,19 @@ class ProxyInjectorApp(tk.Tk):
         self.injected_set = set()
         self.busy = False
 
+        _cfg_disk = {}
+        try:
+            _cp = os.path.join(BASE_DIR, "configmain.json")
+            if os.path.isfile(_cp):
+                _cfg_disk = json.load(open(_cp, "r", encoding="utf-8"))
+        except Exception:
+            pass
+        self.ws_user_var = tk.StringVar(value=str(_cfg_disk.get("webshare_username", "") or ""))
+        self.ws_pass_var = tk.StringVar(value=str(_cfg_disk.get("webshare_password", "") or ""))
+        self.ws_start_var = tk.StringVar(value=str(_cfg_disk.get("webshare_ip_start", 1) or 1))
+        self.ws_count_var = tk.StringVar(value=str(_cfg_disk.get("webshare_ip_count", 1000) or 1000))
+        self.uid_only_var = tk.BooleanVar(value=bool(int(_cfg_disk.get("proxy_game_uid_only", 1) if _cfg_disk.get("proxy_game_uid_only", 1) is not None else 1)))
         self.proxy_file_var = tk.StringVar(value=auto_find_proxy_file())
-        self.split_tunnel_var = tk.BooleanVar(value=False)
         self.pool_info_var = tk.StringVar(value="● Proxy: ยังไม่เริ่ม")
 
         self._build_ui()
@@ -591,11 +704,35 @@ class ProxyInjectorApp(tk.Tk):
         )
         self.lbl_pool.pack(side="right")
 
-        # --- Proxy file + Split-Tunnel row ---
-        cfg_row = tk.Frame(hdr, bg=self.CARD)
-        cfg_row.pack(fill="x", pady=(8, 0))
+        # --- Webshare Username / Password (p.webshare.io:80) row ---
+        ws_row = tk.Frame(hdr, bg=self.CARD)
+        ws_row.pack(fill="x", pady=(8, 0))
+        tk.Label(ws_row, text="Webshare User:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(ws_row, textvariable=self.ws_user_var, width=16, bg=self.BG, fg=self.FG, insertbackground=self.FG, relief="flat", font=("Consolas", 9)).pack(side="left", padx=(4, 8), ipady=4)
 
-        tk.Label(cfg_row, text="ไฟล์ Proxy:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(ws_row, text="Pass:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        self._pw_entry = tk.Entry(ws_row, textvariable=self.ws_pass_var, width=16, show="*", bg=self.BG, fg=self.FG, insertbackground=self.FG, relief="flat", font=("Consolas", 9))
+        self._pw_entry.pack(side="left", padx=(4, 4), ipady=4)
+        self._pw_shown = False
+        def _toggle_pw():
+            self._pw_shown = not self._pw_shown
+            self._pw_entry.configure(show="" if self._pw_shown else "*")
+        self._btn(ws_row, "👁", _toggle_pw, "#334155", padx=6, pady=3).pack(side="left", padx=(0, 8))
+
+        tk.Label(ws_row, text="เริ่ม:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(ws_row, textvariable=self.ws_start_var, width=5, bg=self.BG, fg=self.FG, insertbackground=self.FG, relief="flat", font=("Consolas", 9)).pack(side="left", padx=(3, 6), ipady=4)
+        tk.Label(ws_row, text="จำนวน:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(ws_row, textvariable=self.ws_count_var, width=6, bg=self.BG, fg=self.FG, insertbackground=self.FG, relief="flat", font=("Consolas", 9)).pack(side="left", padx=(3, 8), ipady=4)
+
+        self._btn(ws_row, "🔍 ทดสอบ Proxy", self.test_webshare_async, "#0284c7", padx=8, pady=4).pack(side="left", padx=(0, 8))
+        self.lbl_ws_test = tk.Label(ws_row, text="(ว่างไว้ = ใช้ไฟล์ด้านล่าง)", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 8))
+        self.lbl_ws_test.pack(side="left")
+
+        # --- Proxy file fallback + UID-only row ---
+        cfg_row = tk.Frame(hdr, bg=self.CARD)
+        cfg_row.pack(fill="x", pady=(6, 0))
+
+        tk.Label(cfg_row, text="ไฟล์สำรอง:", bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
         ent = tk.Entry(
             cfg_row,
             textvariable=self.proxy_file_var,
@@ -611,8 +748,8 @@ class ProxyInjectorApp(tk.Tk):
 
         chk = tk.Checkbutton(
             cfg_row,
-            text="Split-Tunnel ลดกิน GB (ไวสุด)",
-            variable=self.split_tunnel_var,
+            text="ประหยัด GB (ฉีดเฉพาะแอปเกม LGRGS)",
+            variable=self.uid_only_var,
             bg=self.CARD,
             fg=self.GREEN,
             selectcolor=self.BG,
@@ -796,6 +933,26 @@ class ProxyInjectorApp(tk.Tk):
 
         threading.Thread(target=_work, daemon=True).start()
 
+    def test_webshare_async(self):
+        u = self.ws_user_var.get().strip()
+        p = self.ws_pass_var.get().strip()
+        try:
+            idx = max(1, int(self.ws_start_var.get().strip() or 1))
+        except Exception:
+            idx = 1
+        self.lbl_ws_test.configure(text="กำลังทดสอบ...", fg=self.BLUE)
+
+        def _work():
+            ok, info, ms = test_webshare_creds(u, p, ip_index=idx)
+            if ok:
+                self.log(f"[TEST] ✓ p.webshare.io:80 ผ่าน! IP: {info} ({ms}ms)")
+                self.after(0, lambda: self.lbl_ws_test.configure(text=f"✓ IP: {info} ({ms}ms)", fg=self.GREEN))
+            else:
+                self.log(f"[TEST] ❌ Webshare ไม่ผ่าน: {info}")
+                self.after(0, lambda: self.lbl_ws_test.configure(text=f"❌ {info[:32]}", fg=self.RED))
+
+        threading.Thread(target=_work, daemon=True).start()
+
     def inject_selected_async(self):
         if self.busy:
             self.log("[WARN] กำลังทำงานอื่นอยู่ รอสักครู่...")
@@ -804,25 +961,37 @@ class ProxyInjectorApp(tk.Tk):
         if not selected:
             messagebox.showwarning("แจ้งเตือน", "กรุณาติ๊กเลือกอย่างน้อย 1 จอ")
             return
-        proxy_file = self.proxy_file_var.get().strip()
+
+        u = self.ws_user_var.get().strip()
+        p = self.ws_pass_var.get().strip()
+        if u and p:
+            try:
+                st = max(1, int(self.ws_start_var.get().strip() or 1))
+                cnt = max(1, min(5000, int(self.ws_count_var.get().strip() or 1000)))
+            except Exception:
+                st, cnt = 1, 1000
+            proxy_file = build_webshare_backbone_file(u, p, st, cnt)
+            self.log(f"[BACKBONE] สร้างพูล p.webshare.io:80 ({clean_webshare_user(u)}-{st}..{st+cnt-1}, {cnt} IP)")
+        else:
+            proxy_file = self.proxy_file_var.get().strip()
         if not proxy_file or not os.path.isfile(proxy_file):
-            messagebox.showerror("ไม่พบไฟล์ Proxy", "กรุณาเลือกไฟล์ proxy.txt ก่อน")
+            messagebox.showerror("ไม่พบ Proxy", "กรุณากรอก Webshare User/Pass หรือเลือกไฟล์ proxy.txt ก่อน")
             return
 
         self.busy = True
-        split_on = bool(self.split_tunnel_var.get())
-        self.log(f"[INJECT] เริ่มเปิด Bridge v5 ({'Split-Tunnel ON' if split_on else 'Full Proxy'}) และฉีด {len(selected)} จอ...")
+        uid_only = bool(self.uid_only_var.get())
+        self.log(f"[INJECT] เริ่มเปิด Bridge v4 ({'เฉพาะแอปเกม UID' if uid_only else 'ทั้งเครื่อง'}) และฉีด {len(selected)} จอ...")
 
         def _work():
             try:
-                ports_map = self.bridge.start(selected, proxy_file, split_tunnel=split_on)
+                ports_map = self.bridge.start(selected, proxy_file, split_tunnel=False)
                 self.log(f"[BRIDGE] เปิดสะพานสำเร็จ (v{self.bridge.bridge_version}, control={self.bridge.control_port})")
 
                 def _inject_one(dev):
-                    p = ports_map.get(dev)
-                    if not p:
+                    lp = ports_map.get(dev)
+                    if not lp:
                         return dev, False, "-", "no port"
-                    ok, mode_lbl, err = inject_tproxy_on_device(self.adb_cmd, dev, p)
+                    ok, mode_lbl, err = inject_tproxy_on_device(self.adb_cmd, dev, lp, uid_only=uid_only)
                     return dev, ok, mode_lbl, err
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(selected))) as ex:

@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.118"
+BOT_VERSION = "5.9.119"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -611,10 +611,102 @@ def _emu_clear_proxy(adb_cmd, device_id):
 #   เปิด local proxy forwarder ต่อ 1 จอ (127.0.0.1:<port>)
 #   เพื่อเติม Proxy-Authorization ให้อีมู Android ที่ไม่รองรับ user:pass โดยตรง
 # ============================================================
+def _clean_webshare_base_user(user):
+    """ตัด suffix -1..-99999 หรือ -rotate ออกจาก Webshare username เพื่อให้เติมเลข 1..N ได้ถูกต้อง"""
+    u = str(user or "").strip()
+    if not u:
+        return ""
+    u = re.sub(r"-(?:rotate|\d+)$", "", u, flags=re.IGNORECASE)
+    return u.strip()
+
+
+def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, ip_count=None):
+    """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password (Backbone p.webshare.io:80)
+    คืน path ของไฟล์ถ้ามี Username+Password ครบ หรือ None ถ้าไม่ได้ตั้งค่า"""
+    cfg = globals().get("config") or {}
+    u = _clean_webshare_base_user(username if username is not None else cfg.get("webshare_username", ""))
+    p = str(password if password is not None else cfg.get("webshare_password", "") or "").strip()
+    if not u or not p:
+        return None
+    try:
+        st = max(1, int(ip_start if ip_start is not None else (cfg.get("webshare_ip_start", 1) or 1)))
+    except Exception:
+        st = 1
+    try:
+        cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
+    except Exception:
+        cnt = 1000
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
+    lines = [f"p.webshare.io:80:{u}-{i}:{p}\n" for i in range(st, st + cnt)]
+    content = "".join(lines)
+    try:
+        if os.path.isfile(out_path):
+            with open(out_path, "r", encoding="utf-8", errors="replace") as _fr:
+                if _fr.read() == content:
+                    return out_path
+        with open(out_path, "w", encoding="utf-8", newline="\n") as _fw:
+            _fw.write(content)
+        return out_path
+    except OSError:
+        return None
+
+
+def test_webshare_credentials(username, password, ip_index=1, timeout_sec=8.0):
+    """ทดสอบ Webshare Username + Password ผ่าน p.webshare.io:80 (~1 KB) คืน (ok, ip_or_err, ms)"""
+    import base64 as _b64
+    import socket as _sock
+    import time as _t
+    u = _clean_webshare_base_user(username)
+    p = str(password or "").strip()
+    if not u or not p:
+        return False, "กรุณากรอก Username และ Password", 0
+    t0 = _t.monotonic()
+    s = None
+    try:
+        s = _sock.create_connection(("p.webshare.io", 80), timeout=timeout_sec)
+        s.settimeout(timeout_sec)
+        tok = _b64.b64encode(f"{u}-{int(ip_index)}:{p}".encode("utf-8")).decode("ascii")
+        req = (
+            "GET http://api.ipify.org/ HTTP/1.1\r\n"
+            "Host: api.ipify.org\r\n"
+            f"Proxy-Authorization: Basic {tok}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        s.sendall(req)
+        buf = b""
+        while len(buf) < 4096:
+            ch = s.recv(1024)
+            if not ch:
+                break
+            buf += ch
+        ms = int((_t.monotonic() - t0) * 1000)
+        head, _, body = buf.partition(b"\r\n\r\n")
+        status_ln = head.split(b"\r\n", 1)[0].decode("latin-1", "ignore")
+        if " 200 " in status_ln:
+            ip = body.decode("utf-8", "replace").strip().splitlines()[0].strip()
+            return True, ip, ms
+        if " 407 " in status_ln:
+            return False, "Username หรือ Password ไม่ถูกต้อง (407)", ms
+        if " 402 " in status_ln:
+            return False, "โควต้า Bandwidth Webshare หมด (402)", ms
+        return False, f"เชื่อมต่อไม่ผ่าน ({status_ln[:40]})", ms
+    except Exception as e:
+        ms = int((_t.monotonic() - t0) * 1000)
+        return False, f"{type(e).__name__}: {e}", ms
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
 def resolve_proxy_file(path=None):
     """ค้นหาไฟล์ proxy ที่จะใช้ (คืน full path หรือ None)
     ลำดับความสำคัญ:
       1) path ที่ระบุมาตรงๆ (ถ้ามี)
+      1b) webshare_username + webshare_password ใน configmain.json -> Backbone p.webshare.io:80
       2) proxy-selected/selected.txt (จำถาวรจากเมนูเลือกครั้งแรก — ลบโฟลเดอร์ proxy-selected เพื่อเลือกใหม่)
          - ถ้าเขียนว่า NONE -> คืน None (ไม่ใช้ Proxy / ไป ExpressVPN)
          - ถ้าเขียนชื่อไฟล์ เช่น pc_proxy3.txt -> หาใน proxy-split/pc_proxy3.txt ก่อน แล้วค่อยหาในโฟลเดอร์หลัก
@@ -624,6 +716,9 @@ def resolve_proxy_file(path=None):
     """
     if path and os.path.isfile(path):
         return path
+    _bb_file = ensure_webshare_backbone_file()
+    if _bb_file and os.path.isfile(_bb_file):
+        return _bb_file
     _script_dir = os.path.dirname(os.path.abspath(__file__))
 
     # 2) เช็คค่าที่จำไว้ใน proxy-selected/selected.txt
@@ -1879,8 +1974,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
         host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
         endpoint = f"{host_ip}:{int(local_port)}"
-        subprocess.run([*prefix, "shell", "settings", "put", "global", "http_proxy", endpoint],
-                       capture_output=True, timeout=6, check=False, **kw)
+        uid_only_pref = bool(int(config.get("proxy_game_uid_only", 1) if config.get("proxy_game_uid_only", 1) is not None else 1))
 
         if use_reverse:
             target_act = f"-j REDIRECT --to-ports {int(local_port)}"
@@ -1891,6 +1985,35 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
                 f"iptables -t nat -C POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null "
                 f"|| iptables -t nat -A POSTROUTING -p tcp -d {host_ip} --dport {int(local_port)} -j MASQUERADE 2>/dev/null || true; "
             )
+
+        # ถ้าเปิด proxy_game_uid_only=1 -> ฉีดเฉพาะ UID ของแอปเกม com.linecorp.LGRGS
+        # (ไม่ตั้ง global http_proxy ให้ Google Play / ระบบ Android กิน GB Proxy ฟรี!)
+        uid_filter_block = (
+            f"LGR_UID=$(stat -c %u /data/data/com.linecorp.LGRGS 2>/dev/null || dumpsys package com.linecorp.LGRGS 2>/dev/null | grep -m1 'userId=' | sed 's/.*userId=\\([0-9]*\\).*/\\1/'); "
+            f"UID_OK=0; "
+            f"if [ -n \"$LGR_UID\" ] && [ \"$LGR_UID\" -gt 0 ] 2>/dev/null; then "
+            f"  if iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 443 {target_act} 2>/dev/null; then "
+            f"    iptables -t nat -A LGR_TPROXY -m owner --uid-owner $LGR_UID -p tcp --dport 80 {target_act}; "
+            f"    UID_OK=1; "
+            f"  fi; "
+            f"fi; "
+            f"if [ \"$UID_OK\" -eq 0 ]; then "
+            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"  iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            f"fi; "
+        ) if uid_only_pref else (
+            f"UID_OK=0; LGR_UID=0; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
+            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+        )
+
+        udp_block = (
+            f"if [ \"$UID_OK\" -eq 1 ]; then "
+            f"  iptables -A LGR_TPROXY_UDP -m owner --uid-owner $LGR_UID -p udp --dport 443 -j DROP; "
+            f"else "
+            f"  iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            f"fi; "
+        )
 
         tproxy_script = (
             f"iptables -t nat -D OUTPUT -p tcp -j LGR_TPROXY 2>/dev/null || true; "
@@ -1904,8 +2027,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             f"iptables -t nat -A LGR_TPROXY -d 192.168.0.0/16 -j RETURN; "
             f"iptables -t nat -A LGR_TPROXY -d 169.254.0.0/16 -j RETURN; "
             f"iptables -t nat -A LGR_TPROXY -d {host_ip} -j RETURN; "
-            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 443 {target_act}; "
-            f"iptables -t nat -A LGR_TPROXY -p tcp --dport 80 {target_act}; "
+            f"{uid_filter_block}"
             f"iptables -t nat -I OUTPUT 1 -j LGR_TPROXY; "
             f"{masq_cmd}"
             f"iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
@@ -1916,13 +2038,25 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             f"iptables -A LGR_TPROXY_UDP -d 10.0.0.0/8 -j RETURN; "
             f"iptables -A LGR_TPROXY_UDP -d 172.16.0.0/12 -j RETURN; "
             f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
-            f"iptables -A LGR_TPROXY_UDP -p udp --dport 443 -j DROP; "
+            f"{udp_block}"
             f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
-            f"echo TPROXY_OK"
+            f"if [ \"$UID_OK\" -eq 1 ]; then echo TPROXY_UID_OK:$LGR_UID; else echo TPROXY_OK; fi"
         )
         res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
                              capture_output=True, text=True, timeout=15, **kw)
-        if "TPROXY_OK" in (res.stdout or ""):
+        out_s = res.stdout or ""
+        if "TPROXY_UID_OK:" in out_s:
+            # ล้าง global http_proxy ทิ้ง เพื่อไม่ให้ Google Play / ระบบ Android วิ่งผ่าน Proxy
+            subprocess.run([*prefix, "shell", "settings", "put", "global", "http_proxy", ":0"],
+                           capture_output=True, timeout=6, check=False, **kw)
+            subprocess.run([*prefix, "shell", "settings", "delete", "global", "http_proxy"],
+                           capture_output=True, timeout=6, check=False, **kw)
+            _uid_val = out_s.split("TPROXY_UID_OK:", 1)[1].strip().splitlines()[0]
+            mode_lbl = "adb-reverse" if use_reverse else f"DNAT->{endpoint}"
+            print(f"[WEBSHARE] [{device_id}] Hybrid Proxy (เฉพาะแอปเกม UID={_uid_val} ประหยัด GB | {mode_lbl}) พร้อมใช้งาน ✓")
+        elif "TPROXY_OK" in out_s:
+            subprocess.run([*prefix, "shell", "settings", "put", "global", "http_proxy", endpoint],
+                           capture_output=True, timeout=6, check=False, **kw)
             mode_lbl = "adb-reverse" if use_reverse else f"DNAT->{endpoint}"
             print(f"[WEBSHARE] [{device_id}] Hybrid Proxy ({mode_lbl}) พร้อมใช้งาน ✓")
         else:
@@ -3224,8 +3358,74 @@ if GUI_AVAILABLE:
             
             scroll_frame = ctk.CTkScrollableFrame(self, width=500, height=500)
             scroll_frame.pack(fill="both", expand=True, padx=20, pady=10)
-            
-            ctk.CTkLabel(scroll_frame, text="🎮 ฟีเจอร์เกม", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(10, 5), anchor="w")
+
+            # === Proxy (Webshare) Username / Password (Backbone p.webshare.io:80) ===
+            ctk.CTkLabel(scroll_frame, text="🌐 Proxy (Webshare) — ใส่ Username / Password", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(6, 4), anchor="w")
+            ws_box = ctk.CTkFrame(scroll_frame, fg_color="#1f232b", corner_radius=8)
+            ws_box.pack(fill="x", padx=6, pady=(0, 10))
+
+            ws_r1 = ctk.CTkFrame(ws_box, fg_color="transparent")
+            ws_r1.pack(fill="x", padx=12, pady=(10, 4))
+            ctk.CTkLabel(ws_r1, text="Username:", width=85, anchor="w").pack(side="left")
+            self.ws_user_entry = ctk.CTkEntry(ws_r1, placeholder_text="เช่น hhdiiqge (ว่างไว้ = ใช้ proxy.txt)")
+            self.ws_user_entry.insert(0, str(self.cfg.get("webshare_username", "") or ""))
+            self.ws_user_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+            ws_r2 = ctk.CTkFrame(ws_box, fg_color="transparent")
+            ws_r2.pack(fill="x", padx=12, pady=4)
+            ctk.CTkLabel(ws_r2, text="Password:", width=85, anchor="w").pack(side="left")
+            self.ws_pass_entry = ctk.CTkEntry(ws_r2, placeholder_text="password", show="*")
+            self.ws_pass_entry.insert(0, str(self.cfg.get("webshare_password", "") or ""))
+            self.ws_pass_entry.pack(side="left", fill="x", expand=True, padx=(4, 6))
+            self._ws_show_pw = False
+            def _toggle_ws_pw():
+                self._ws_show_pw = not self._ws_show_pw
+                self.ws_pass_entry.configure(show="" if self._ws_show_pw else "*")
+            ctk.CTkButton(ws_r2, text="👁", width=34, fg_color="#334155", command=_toggle_ws_pw).pack(side="left")
+
+            ws_r3 = ctk.CTkFrame(ws_box, fg_color="transparent")
+            ws_r3.pack(fill="x", padx=12, pady=4)
+            ctk.CTkLabel(ws_r3, text="ช่วง IP:", width=85, anchor="w").pack(side="left")
+            ctk.CTkLabel(ws_r3, text="เริ่ม").pack(side="left", padx=(4, 4))
+            self.ws_ip_start_entry = ctk.CTkEntry(ws_r3, width=65)
+            self.ws_ip_start_entry.insert(0, str(self.cfg.get("webshare_ip_start", 1) or 1))
+            self.ws_ip_start_entry.pack(side="left", padx=(0, 10))
+            ctk.CTkLabel(ws_r3, text="จำนวน").pack(side="left", padx=(0, 4))
+            self.ws_ip_count_entry = ctk.CTkEntry(ws_r3, width=75)
+            self.ws_ip_count_entry.insert(0, str(self.cfg.get("webshare_ip_count", 1000) or 1000))
+            self.ws_ip_count_entry.pack(side="left")
+            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:80)", font=ctk.CTkFont(size=11), text_color="gray").pack(side="left", padx=8)
+
+            self.ws_uid_only_var = ctk.BooleanVar(value=bool(int(self.cfg.get("proxy_game_uid_only", 1) if self.cfg.get("proxy_game_uid_only", 1) is not None else 1)))
+            ctk.CTkSwitch(
+                ws_box,
+                text="ประหยัด GB (ฉีด Proxy เฉพาะแอปเกม LGRGS — Google Play ใช้ 0 GB)",
+                variable=self.ws_uid_only_var,
+            ).pack(anchor="w", padx=14, pady=(4, 6))
+
+            ws_r4 = ctk.CTkFrame(ws_box, fg_color="transparent")
+            ws_r4.pack(fill="x", padx=12, pady=(2, 10))
+            self.ws_test_status = ctk.CTkLabel(ws_r4, text="ทดสอบจาก PC ใช้เน็ต proxy ~1 KB", font=ctk.CTkFont(size=11), text_color="gray")
+            def _run_ws_test():
+                _u = self.ws_user_entry.get().strip()
+                _p = self.ws_pass_entry.get().strip()
+                try:
+                    _idx = max(1, int(self.ws_ip_start_entry.get().strip() or 1))
+                except Exception:
+                    _idx = 1
+                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:80...", text_color="#38bdf8")
+                def _bg():
+                    ok, info, ms = test_webshare_credentials(_u, _p, ip_index=_idx)
+                    if ok:
+                        self.after(0, lambda: self.ws_test_status.configure(text=f"✓ สำเร็จ! IP: {info} ({ms}ms)", text_color="#22c55e"))
+                    else:
+                        self.after(0, lambda: self.ws_test_status.configure(text=f"❌ {info}", text_color="#ef4444"))
+                threading.Thread(target=_bg, daemon=True).start()
+            ctk.CTkButton(ws_r4, text="🔍 ทดสอบ Proxy", width=130, fg_color="#0284c7", command=_run_ws_test).pack(side="left")
+            self.ws_test_status.pack(side="left", padx=10)
+
+            ctk.CTkFrame(scroll_frame, height=2, fg_color="gray30").pack(fill="x", pady=6)
+            ctk.CTkLabel(scroll_frame, text="🎮 ฟีเจอร์เกม", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(6, 5), anchor="w")
             
             self.add_switch(scroll_frame, "Loop1 (เปิดเกมครั้งแรก)", "first_loop")
             
@@ -3686,6 +3886,19 @@ if GUI_AVAILABLE:
                 self.cfg["mumu_root"] = self.mumu_root_menu.get().strip()
                 self.cfg["mumu_renderer"] = self.mumu_renderer_menu.get().strip()
                 self.cfg["mumu_app_running"] = self.mumu_app_menu.get().strip()
+
+                # Save Webshare Username / Password Backbone settings
+                self.cfg["webshare_username"] = _clean_webshare_base_user(self.ws_user_entry.get())
+                self.cfg["webshare_password"] = self.ws_pass_entry.get().strip()
+                try:
+                    self.cfg["webshare_ip_start"] = max(1, int(self.ws_ip_start_entry.get().strip() or 1))
+                except Exception:
+                    self.cfg["webshare_ip_start"] = 1
+                try:
+                    self.cfg["webshare_ip_count"] = max(1, min(5000, int(self.ws_ip_count_entry.get().strip() or 1000)))
+                except Exception:
+                    self.cfg["webshare_ip_count"] = 1000
+                self.cfg["proxy_game_uid_only"] = 1 if self.ws_uid_only_var.get() else 0
 
                 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json"), 'w', encoding='utf-8') as f:
                     json.dump(self.cfg, f, indent=4, ensure_ascii=False)
