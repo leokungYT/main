@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.122"
+BOT_VERSION = "5.9.123"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -16210,6 +16210,54 @@ class RangerGearBot(threading.Thread):
                     continue
             else:
                 self._alert2_start_time = None
+
+            # === White WebView Error Check ("Webpage not available / net::ERR_TIMED_OUT") ===
+            # หน้า WebView โหลดไม่ขึ้นจะเป็นพื้นขาวล้วน >= 88% (ไม่ใช่ alert2.png และไม่ใช่ checkline.png)
+            # เดิมไม่มีตัวจับ -> ค้างหน้าขาวรอจนครบ 500 วิ!
+            # แก้: ค้างครบ 3 วิ -> สลับ Proxy + กด BACK 1 ครั้ง ; ค้างครบ 8 วิ -> สลับ Proxy + ปิดเปิดเกมใหม่ทันที (ไม่ลบ XML)
+            _is_white_err = False
+            if self._screen is not None and self._alert2_start_time is None:
+                try:
+                    _w_ratio = float(np.count_nonzero(self._screen >= 235)) / float(self._screen.size or 1)
+                    if _w_ratio >= 0.88 and not self.exists_in_cache("img/checkline.png", similarity=0.75):
+                        _is_white_err = True
+                except Exception:
+                    _is_white_err = False
+            if _is_white_err:
+                _w_now = time.time()
+                if not getattr(self, "_white_webview_start", None):
+                    self._white_webview_start = _w_now
+                    self._white_webview_backed = False
+                    print(f"[{self.device_id}] [WEBVIEW] พบหน้าขาว (Webpage not available / โหลดไม่ขึ้น) - จับเวลา 8 วิ...")
+                else:
+                    _w_dur = _w_now - self._white_webview_start
+                    if _w_dur >= 3.0 and not getattr(self, "_white_webview_backed", False):
+                        self._white_webview_backed = True
+                        if _webshare_mode():
+                            self._proxy_verified_ok = False
+                            self._proxy_had_fail = True
+                            _signal_host_vpn_rotate(f"alert2-clear-webview {self.device_id}")
+                        print(f"[{self.device_id}] [WEBVIEW] หน้าขาวค้าง 3 วิ -> สลับ Proxy + กด BACK เพื่อโหลดใหม่")
+                        self.adb_shell("input keyevent 4")
+                        sleep(1.0)
+                    elif _w_dur >= 8.0:
+                        print(f"[{self.device_id}] ⚠️ [WEBVIEW] หน้าขาว (Webpage not available) ค้างครบ 8 วิ -> สลับ Proxy + ปิดเปิดเกมใหม่!")
+                        if _webshare_mode():
+                            self._proxy_verified_ok = False
+                            self._proxy_had_fail = True
+                            _signal_host_vpn_rotate(f"alert2-clear-webview {self.device_id}")
+                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+                        sleep(1.5)
+                        _abort = self._open_app_or_abort("webview-white")
+                        if _abort:
+                            return _abort
+                        self._white_webview_start = None
+                        self._white_webview_backed = False
+                        sleep(3)
+                        continue
+            else:
+                self._white_webview_start = None
+                self._white_webview_backed = False
 
 
             # === fixid1.png → failed ทันที ===
