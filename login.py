@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.124"
+BOT_VERSION = "5.9.125"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8922,21 +8922,29 @@ class RangerGearBot(threading.Thread):
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
-        - โหมด Webshare: สลับ Proxy ของจอนั้นทันที (drop_active=False, ไม่ออกเกม) แล้วกด OK/RETRY เล่นต่อได้เลย
+        - โหมด Webshare (Steady Mode):
+          * เด้ง 1-2 ครั้งแรกภายใน 25 วิ -> ไม่ตัด socket และไม่ทิ้ง IP ดี (ให้กด RETRY ผ่านก่อน)
+          * เด้งติดกันครบ 3 ครั้ง -> สลับ Proxy แบบนุ่มนวล (drop_active=False, cooldown 12s) ไม่ฆ่าสายที่กำลังโหลดอยู่
+          * เด้งติดกันครบ 6 ครั้ง -> ค่อยตัด socket + สลับทันที (alert2-clear)
+          * ผลลัพธ์: ไม่เกิดวงจรตัดสายฆ่าตัวเองจนเด้ง Unstable network วนซ้ำ และรักษา Sticky Good Proxy ไว้ได้นานที่สุด!
         - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)"""
-        if _webshare_mode():
-            self._proxy_verified_ok = False
-            self._proxy_had_fail = True
-            # ใช้ prefix alert2-clear เพื่อให้ ws_proxy_bridge สลับทันที (cooldown 2s + ตัด socket ค้างเก่า)
-            # พอกด RETRY เกมจะยิงออกผ่าน IP ใหม่ทันทีโดยไม่ต้องออกเกม
-            _signal_host_vpn_rotate(f"alert2-clear-{tag} {self.device_id}")
-            return
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 35.0) else 1
+        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
         self._net_popup_streak = streak
         self._net_popup_streak_ts = now
+        if _webshare_mode():
+            if streak < 3:
+                return
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            if streak >= 6:
+                self._net_popup_streak = 0
+                _signal_host_vpn_rotate(f"alert2-clear-{tag} {self.device_id}")
+            else:
+                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
+            return
         need = 3 if getattr(self, "_wg_past_login", False) else 2
         if streak >= need:
             self._net_popup_streak = 0
@@ -13413,14 +13421,9 @@ class RangerGearBot(threading.Thread):
             return os.path.basename(path)
         # จงใจไม่ให้การกดนี้นับเป็น activity (เหมือน bot-tiket): ถ้าเน็ตหลุดวนไม่จบ
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
-        # สลับ Proxy + ตัด socket เก่าที่ค้างก่อนกด RETRY เพื่อให้อีมูฯ ยิงออก IP ใหม่ทันที
-        if _webshare_mode():
-            self._maybe_rotate_on_net_popup("fixnet")
-            time.sleep(0.15)
         self._adb_tap(cx, cy)
-        print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> สลับ Proxy + adb tap ทันที ({cx}, {cy})")
-        if not _webshare_mode():
-            self._maybe_rotate_on_net_popup("fixnet")
+        print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
+        self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
 
     def _popup_monitor_loop(self):
