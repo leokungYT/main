@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.129"
+BOT_VERSION = "5.9.130"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11047,7 +11047,7 @@ class RangerGearBot(threading.Thread):
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] "
                   f"{reason} - ได้ตัวสะสม {low_prefix} เก็บเข้า backup-id")
             device.backup_game_data(low_prefix)
-            ui_stats.update_hero(low_prefix)
+            ui_stats.update_hero((low_prefix or "").rstrip("+") or low_prefix)
             device._swap_shop_backed_up = True
             device.clear_and_restart()
             sleep(2)
@@ -11267,7 +11267,6 @@ class RangerGearBot(threading.Thread):
             hero_key = os.path.splitext(found_hero)[0].replace("heroo", "gachahero")
             display_name = _hero_display_name(found_hero)
             slot_found_names.append(display_name)
-            ui_stats.update_hero(display_name)
 
             if _is_swap_slot_on() and slot_round < slot_max_rounds and hero_key in ("gachahero1", "gachahero2", "gachahero5", "gachahero6"):
                 target_slot = "img/gachaslotnew2.png" if hero_key in ("gachahero1", "gachahero2") else "img/gachaslotnew3.png"
@@ -11367,6 +11366,8 @@ class RangerGearBot(threading.Thread):
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] จบงาน ({slot_round}/{slot_max_rounds}) บันทึกเข้า backup-id: {prefix}")
             if device.backup_game_data(prefix):
                 device._swap_shop_backed_up = True
+            ui_label = (prefix or display_name or "").rstrip("+") or display_name
+            ui_stats.update_hero(ui_label)
             device.clear_and_restart()
             sleep(2)
             return "backup_complete"
@@ -11480,7 +11481,8 @@ class RangerGearBot(threading.Thread):
                                   f"เจอตัวรอง -> จบเลย (Hero_low enabled=0) ส่งไฟล์ {prefix}")
                             if device.backup_game_data(prefix):
                                 device._swap_shop_backed_up = True
-                            ui_stats.update_hero(main_name or prefix)
+                            _lbl = (main_name or prefix or "").rstrip("+") or (main_name or prefix)
+                            ui_stats.update_hero(_lbl)
                             device.clear_and_restart()
                             sleep(2)
                             return "backup_complete"
