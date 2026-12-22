@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.131"
+BOT_VERSION = "5.9.132"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -657,20 +657,22 @@ def _resolve_webshare_backbone_ips():
 
 
 def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, ip_count=None):
-    """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password (Backbone IPv4:80 ไม่ต้องพึ่ง DNS ระหว่างรัน)
+    """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password ในรูปแบบเดียวกับ proxy.txt เป๊ะ
+    (s0001.<ip-dashes>.sslip.io:<port>:<user>-<i>:<pass>) และจำกัดช่วง IP จริงตาม webshare_ip_start / webshare_ip_count
     คืน path ของไฟล์ถ้ามี Username+Password ครบ หรือ None ถ้าไม่ได้ตั้งค่า"""
     _script_dir = os.path.dirname(os.path.abspath(__file__))
-    cfg = globals().get("config") or {}
-    if not (cfg.get("webshare_username") and cfg.get("webshare_password")):
-        try:
-            _cfg_p = os.path.join(_script_dir, "configmain.json")
-            if os.path.isfile(_cfg_p):
-                with open(_cfg_p, "r", encoding="utf-8", errors="replace") as _cf:
-                    _disk_cfg = _json.load(_cf)
-                if isinstance(_disk_cfg, dict):
-                    cfg = _disk_cfg
-        except Exception:
-            pass
+    # อ่านจาก configmain.json ล่าสุดบนดิสก์เสมอ เพื่อให้ค่า webshare_ip_start / webshare_ip_count มีผลจริงทุกครั้ง
+    cfg = dict(globals().get("config") or {})
+    try:
+        import json as _json
+        _cfg_p = os.path.join(_script_dir, "configmain.json")
+        if os.path.isfile(_cfg_p):
+            with open(_cfg_p, "r", encoding="utf-8", errors="replace") as _cf:
+                _disk_cfg = _json.load(_cf)
+            if isinstance(_disk_cfg, dict):
+                cfg.update(_disk_cfg)
+    except Exception:
+        pass
     u = _clean_webshare_base_user(username if username is not None else cfg.get("webshare_username", ""))
     p = str(password if password is not None else cfg.get("webshare_password", "") or "").strip()
     if not u or not p:
@@ -683,10 +685,13 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    bb_port = int(config.get("webshare_port", 9999) or 9999)
+    bb_port = int(cfg.get("webshare_port", 9999) or 9999)
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
-    lines = [f"{bb_ips[(i - st) % len(bb_ips)]}:{bb_port}:{u}-{i}:{p}\n" for i in range(st, st + cnt)]
+    lines = []
+    for i in range(st, st + cnt):
+        _ip_dash = bb_ips[(i - st) % len(bb_ips)].replace(".", "-")
+        lines.append(f"s{i:04d}.{_ip_dash}.sslip.io:{bb_port}:{u}-{i}:{p}\n")
     content = "".join(lines)
     try:
         if os.path.isfile(out_path):
@@ -3980,6 +3985,7 @@ if GUI_AVAILABLE:
                 try:
                     global load_config
                     load_config()
+                    ensure_webshare_backbone_file()
                 except Exception as ex:
                     print(ex)
                 self.parent.log("INFO", "✅ Config.json อัพเดทแล้ว")
@@ -4214,6 +4220,7 @@ if GUI_AVAILABLE:
                 try:
                     global load_config
                     load_config()
+                    ensure_webshare_backbone_file()
                 except Exception as ex:
                     print(ex)
                 self.parent.log("INFO", "✅ Ranger & Gear อัพเดทแล้ว")
@@ -19148,7 +19155,10 @@ if __name__ == "__main__":
             _ws_cfg_u = _clean_webshare_base_user(config.get("webshare_username", ""))
             _ws_cfg_p = str(config.get("webshare_password", "") or "").strip()
             if _ws_cfg_u and _ws_cfg_p:
-                print(f"[WEBSHARE] ใช้รหัส Webshare จาก configmain.json ตรงๆ (user={_ws_cfg_u}, {len(_ws_pool)} IP, ข้าม proxy.txt)")
+                _ws_st = max(1, int(config.get("webshare_ip_start", 1) or 1))
+                _ws_cnt = len(_ws_pool)
+                _ws_end = _ws_st + _ws_cnt - 1
+                print(f"[WEBSHARE] ใช้รหัส Webshare จาก configmain.json (user={_ws_cfg_u}, จำกัดช่วง IP #{_ws_st}..#{_ws_end} = {_ws_cnt} IP, รูปแบบเดียวกับ proxy.txt)")
             else:
                 print(f"[WEBSHARE] โหลด {_detected_proxy_name} สำเร็จ: {len(_ws_pool)} รายการ")
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
