@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.126"
+BOT_VERSION = "5.9.127"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8922,34 +8922,28 @@ class RangerGearBot(threading.Thread):
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
-        - โหมด Webshare (Steady Mode):
-          * เด้ง 1-2 ครั้งแรกภายใน 25 วิ -> ไม่ตัด socket และไม่ทิ้ง IP ดี (ให้กด RETRY ผ่านก่อน)
-          * เด้งติดกันครบ 3-5 ครั้ง -> สลับ Proxy แบบนุ่มนวล (drop_active=False, cooldown 12s) ไม่ฆ่าสายที่กำลังโหลดอยู่
-          * เด้งติดกันครบ 6 ครั้ง -> ตัด socket ค้าง + สลับ IP ทันที (alert2-clear) ก่อนกด RETRY
-          * ถ้าสลับแบบ hard-drop ไปแล้ว 2 รอบใน 90 วิแต่ยังติด fixnet วน (เซสชันในเกมตาย) -> force-stop เปิดแอปใหม่ทันที
+        - โหมด Webshare: ใช้หลักการเดียวกับปุ่ม 'สลับ IP' ใน proxy_injector.py เป๊ะๆ:
+          * ยิง HTTP /rotate?reason=alert2-clear+<device_id> ทันทีตั้งแต่เด้งครั้งแรก (cooldown 2s + ตัด socket ค้าง)
+          * หน่วง 0.15s แล้วค่อยกด RETRY เพื่อให้เกมยิงเข้า IP ใหม่ทันที
+          * ถ้าสลับไปครบ 5 รอบใน 60 วิแล้วยังติด fixnet วน (เซสชันเกมค้าง) -> force-stop เปิดแอปใหม่
         - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)
         คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วง 0.15s ก่อนกด RETRY"""
         now = time.time()
-        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
-        streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
-        self._net_popup_streak = streak
-        self._net_popup_streak_ts = now
         if _webshare_mode():
-            if streak < 3:
-                return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            if streak >= 6:
-                self._net_popup_streak = 0
+            last_rot = getattr(self, "_net_last_rot_ts", 0.0)
+            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
+            # นับเฉพาะรอบที่พ้น cooldown 2 วิของ Bridge แล้วเท่านั้น
+            if now - last_rot >= 2.2:
+                self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 60.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                _signal_host_vpn_rotate(f"alert2-clear-{tag} {self.device_id}")
-                if hard_cnt >= 2:
-                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบใน 90 วิ) -> เซสชันเกมค้าง เด้ง force-stop เปิดแอปใหม่!")
+                if hard_cnt >= 5:
+                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบใน 60 วิ) -> เซสชันเกมค้าง เด้ง force-stop เปิดแอปใหม่!")
                     self._net_hard_rotate_count = 0
                     self._need_restart = True
                     try:
@@ -8957,10 +8951,12 @@ class RangerGearBot(threading.Thread):
                                       "am", "force-stop", "com.linecorp.LGRGS"])
                     except Exception:
                         pass
-                return True
-            else:
-                _signal_host_vpn_rotate(f"{tag} {self.device_id}")
-                return False
+            return True
+        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
+        streak = getattr(self, "_net_popup_streak", 0)
+        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
+        self._net_popup_streak = streak
+        self._net_popup_streak_ts = now
         need = 3 if getattr(self, "_wg_past_login", False) else 2
         if streak >= need:
             self._net_popup_streak = 0
