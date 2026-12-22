@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.127"
+BOT_VERSION = "5.9.128"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7131,6 +7131,8 @@ _REQUIRED_IMG_MARKERS = (
     "img/gacha.png",
     "img/misson.png",
     "img/box1.png",
+    "img/gachaslot.png",
+    "img/gachaslotv2.png",
     "img/gachaslotnew2.png",
     "img/gachaslotnew3.png",
 )
@@ -7605,9 +7607,17 @@ def find_hero_low_images(bot, adb_img, already_found):
 
 def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False):
     """Search for gacha slot/banner image with swiping logic from mainLG.py.
+    รองรับส่ง img_path เป็น string เดียว หรือ list/tuple (เช่น ['img/gachaslot.png', 'img/gachaslotv2.png'])
+    เจอรูปไหนก่อนก็นับว่าเจอแล้วทำงานต่อทันที
     หาก until_found=True (เช่น gachaslot-event.bmp) จะไม่มี timeout และวนเลื่อนหาจนกว่าจะเจอ
     พร้อมกดเคลียร์ป๊อปอัพ fixgems/fixnewgacha อัตโนมัติทุกครั้งที่เจอ"""
-    img_name = os.path.basename(img_path)
+    if isinstance(img_path, (list, tuple)):
+        raw_paths = [p for p in img_path if p]
+    else:
+        raw_paths = [img_path]
+    existing_paths = [p for p in raw_paths if os.path.exists(p)]
+    img_paths = existing_paths if existing_paths else raw_paths
+    img_name = " / ".join(os.path.basename(p) for p in img_paths)
     max_swipes = 5
     swipe_count = 0
     direction = "down"  # down = เลื่อนลง (824,240 -> 808,109), up = เลื่อนกลับขึ้นบน
@@ -7651,10 +7661,15 @@ def search_gachaslot_image(bot, img_path='img/gachaslot.png', until_found=False)
                 bot.tap(_g_pos[0][0], _g_pos[0][1])
                 sleep(2)
                 continue
-        gachaslot_pos, score, _sc = ImgSearchMultiScale(adb_img, img_path, threshold=0.80)
-        if gachaslot_pos:
-            print(f"[{bot.device_id}] พบ {img_name} (score {score:.2f}, x{_sc:.2f}) ที่ {gachaslot_pos[0]}")
-            return gachaslot_pos[0]
+        best_score = 0.0
+        for _cand_path in img_paths:
+            gachaslot_pos, _cand_score, _sc = ImgSearchMultiScale(adb_img, _cand_path, threshold=0.80)
+            if _cand_score > best_score:
+                best_score = _cand_score
+            if gachaslot_pos:
+                print(f"[{bot.device_id}] พบ {os.path.basename(_cand_path)} (score {_cand_score:.2f}, x{_sc:.2f}) ที่ {gachaslot_pos[0]}")
+                return gachaslot_pos[0]
+        score = best_score
         if until_found or swipe_count < max_swipes:
             swipe_count += 1
             if until_found:
@@ -11355,7 +11370,7 @@ class RangerGearBot(threading.Thread):
                     return search_gachaslot_image(device, ev_slot, until_found=True)
                 channels_img_enabled = config.get('channels_img', 0)
                 if channels_img_enabled == 1:
-                    return search_gachaslot_image(device, 'img/gachaslot.png', until_found=True)
+                    return search_gachaslot_image(device, ['img/gachaslot.png', 'img/gachaslotv2.png'], until_found=True)
                 else:
                     selected_channel = config.get('channel', 'ch2')
                     if 'channels' not in config or selected_channel not in config['channels']: return None
