@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.125"
+BOT_VERSION = "5.9.126"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8924,10 +8924,11 @@ class RangerGearBot(threading.Thread):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
         - โหมด Webshare (Steady Mode):
           * เด้ง 1-2 ครั้งแรกภายใน 25 วิ -> ไม่ตัด socket และไม่ทิ้ง IP ดี (ให้กด RETRY ผ่านก่อน)
-          * เด้งติดกันครบ 3 ครั้ง -> สลับ Proxy แบบนุ่มนวล (drop_active=False, cooldown 12s) ไม่ฆ่าสายที่กำลังโหลดอยู่
-          * เด้งติดกันครบ 6 ครั้ง -> ค่อยตัด socket + สลับทันที (alert2-clear)
-          * ผลลัพธ์: ไม่เกิดวงจรตัดสายฆ่าตัวเองจนเด้ง Unstable network วนซ้ำ และรักษา Sticky Good Proxy ไว้ได้นานที่สุด!
-        - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)"""
+          * เด้งติดกันครบ 3-5 ครั้ง -> สลับ Proxy แบบนุ่มนวล (drop_active=False, cooldown 12s) ไม่ฆ่าสายที่กำลังโหลดอยู่
+          * เด้งติดกันครบ 6 ครั้ง -> ตัด socket ค้าง + สลับ IP ทันที (alert2-clear) ก่อนกด RETRY
+          * ถ้าสลับแบบ hard-drop ไปแล้ว 2 รอบใน 90 วิแต่ยังติด fixnet วน (เซสชันในเกมตาย) -> force-stop เปิดแอปใหม่ทันที
+        - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)
+        คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วง 0.15s ก่อนกด RETRY"""
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
@@ -8936,20 +8937,36 @@ class RangerGearBot(threading.Thread):
         self._net_popup_streak_ts = now
         if _webshare_mode():
             if streak < 3:
-                return
+                return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
             if streak >= 6:
                 self._net_popup_streak = 0
+                hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
+                hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
+                self._net_hard_rotate_count = hard_cnt
+                self._net_hard_rotate_ts = now
                 _signal_host_vpn_rotate(f"alert2-clear-{tag} {self.device_id}")
+                if hard_cnt >= 2:
+                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบใน 90 วิ) -> เซสชันเกมค้าง เด้ง force-stop เปิดแอปใหม่!")
+                    self._net_hard_rotate_count = 0
+                    self._need_restart = True
+                    try:
+                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
+                                      "am", "force-stop", "com.linecorp.LGRGS"])
+                    except Exception:
+                        pass
+                return True
             else:
                 _signal_host_vpn_rotate(f"{tag} {self.device_id}")
-            return
+                return False
         need = 3 if getattr(self, "_wg_past_login", False) else 2
         if streak >= need:
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
+        return False
 
     def open_app(self):
         self.last_activity_time = time.time()
@@ -13421,9 +13438,14 @@ class RangerGearBot(threading.Thread):
             return os.path.basename(path)
         # จงใจไม่ให้การกดนี้นับเป็น activity (เหมือน bot-tiket): ถ้าเน็ตหลุดวนไม่จบ
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
+        # เรียกสลับ Proxy ก่อนกด RETRY เสมอ เพื่อไม่ให้ drop_active ไปฆ่า socket ที่ RETRY เพิ่งยิงออกไป!
+        did_hard = self._maybe_rotate_on_net_popup("fixnet")
+        if getattr(self, "_need_restart", False):
+            return os.path.basename(path)
+        if did_hard:
+            time.sleep(0.15)
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
 
     def _popup_monitor_loop(self):
@@ -13467,6 +13489,7 @@ class RangerGearBot(threading.Thread):
                             self._in_net_check = False
                     if hit:
                         self._netpopup_count = getattr(self, "_netpopup_count", 0) + 1
+                        self._netpopup_last_seen_ts = time.time()
                         print(f"[{self.device_id}] [MONITOR] {hit} เด้ง (#{self._netpopup_count}) - กดปิดให้แล้ว")
                         if self._netpopup_count >= self.NET_POPUP_LIMIT:
                             print(f"[{self.device_id}] [MONITOR] {hit} กดไป {self.NET_POPUP_LIMIT} ครั้งแล้วยังไม่หาย - เด้งแอปใหม่")
@@ -13474,8 +13497,13 @@ class RangerGearBot(threading.Thread):
                             self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
                                           "am", "force-stop", "com.linecorp.LGRGS"])
                             self._netpopup_count = 0
+                        # กดปิดป๊อปอัพจากเฟรม mon_screen ไปแล้ว -> ข้ามเช็ค fixnetv3 บนภาพเก่านี้ (กันนับ streak เบิ้ล + กดซ้ำตอนป๊อปอัพหายแล้ว)
+                        time.sleep(3)
+                        continue
                     elif not skipped and getattr(self, "_netpopup_count", 0):
-                        self._netpopup_count = 0
+                        # รอให้เงียบเกิน 25 วิค่อยรีเซ็ตตัวนับ (ไม่งั้นตอนป๊อปอัพหาย 3 วิแล้วเด้งใหม่จะวน #1 ตลอดกาล)
+                        if time.time() - getattr(self, "_netpopup_last_seen_ts", 0.0) > 25.0:
+                            self._netpopup_count = 0
 
                     tmpl = self._get_template("img/fixnetv3.png")
                     if tmpl is not None:
@@ -13485,8 +13513,11 @@ class RangerGearBot(threading.Thread):
                         if max_val >= 0.8:
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-                            self._maybe_rotate_on_net_popup("fixnetv3")
-                            self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
+                            did_hard_v3 = self._maybe_rotate_on_net_popup("fixnetv3")
+                            if not getattr(self, "_need_restart", False):
+                                if did_hard_v3:
+                                    time.sleep(0.15)
+                                self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
                                 print(f"[{self.device_id}] [MONITOR] fixnetv3.png persists after 8 clicks! Force-stopping app...")
