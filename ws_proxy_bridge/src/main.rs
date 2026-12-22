@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 5;
+const BRIDGE_VERSION: u32 = 6;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -598,35 +598,55 @@ impl DeviceBridge {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
-            // Phase 1: TCP connect to Webshare proxy itself (fast 3.5s timeout so failover finishes before WebView times out)
-            let mut up = match timeout(Duration::from_millis(3500), TcpStream::connect(&addr)).await {
+            // Phase 1: TCP connect to Webshare proxy itself (5.0s timeout + auto port fallback 9999 -> 3128 -> 80)
+            let mut up = match timeout(Duration::from_millis(5000), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
-                Ok(Err(e)) => {
-                    let kind_name = format!("{:?}", e.kind());
-                    last_err = Some(e);
-                    if attempt + 1 < max_attempts {
-                        self.rotate(
-                            &format!("proxy-err:{}", kind_name),
-                            Duration::ZERO,
-                            Some(&proxy_cfg.raw),
-                            Duration::from_secs(75),
-                            false,
-                        );
+                first_err => {
+                    let mut fallback_stream: Option<TcpStream> = None;
+                    let is_ws_bb = proxy_cfg.raw.contains(".sslip.io:") || proxy_cfg.host.eq_ignore_ascii_case("p.webshare.io");
+                    if is_ws_bb && proxy_cfg.port == 9999 {
+                        for &alt_port in &[3128u16, 80u16] {
+                            let alt_addr = format!("{}:{}", proxy_cfg.host, alt_port);
+                            if let Ok(Ok(s)) = timeout(Duration::from_millis(3500), TcpStream::connect(&alt_addr)).await {
+                                fallback_stream = Some(s);
+                                break;
+                            }
+                        }
                     }
-                    continue;
-                }
-                Err(_) => {
-                    last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "proxy tcp timeout"));
-                    if attempt + 1 < max_attempts {
-                        self.rotate(
-                            "proxy-err:TimeoutError",
-                            Duration::ZERO,
-                            Some(&proxy_cfg.raw),
-                            Duration::from_secs(60),
-                            false,
-                        );
+                    if let Some(s) = fallback_stream {
+                        s
+                    } else {
+                        match first_err {
+                            Ok(Err(e)) => {
+                                let kind_name = format!("{:?}", e.kind());
+                                last_err = Some(e);
+                                if attempt + 1 < max_attempts {
+                                    self.rotate(
+                                        &format!("proxy-err:{}", kind_name),
+                                        Duration::ZERO,
+                                        Some(&proxy_cfg.raw),
+                                        Duration::from_secs(75),
+                                        false,
+                                    );
+                                }
+                                continue;
+                            }
+                            Err(_) => {
+                                last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "proxy tcp timeout"));
+                                if attempt + 1 < max_attempts {
+                                    self.rotate(
+                                        "proxy-err:TimeoutError",
+                                        Duration::ZERO,
+                                        Some(&proxy_cfg.raw),
+                                        Duration::from_secs(60),
+                                        false,
+                                    );
+                                }
+                                continue;
+                            }
+                            Ok(Ok(_)) => unreachable!(),
+                        }
                     }
-                    continue;
                 }
             };
             let _ = up.set_nodelay(true);
@@ -636,7 +656,7 @@ impl DeviceBridge {
                 "CONNECT {0}:{1} HTTP/1.1\r\nHost: {0}:{1}\r\n{2}Proxy-Connection: keep-alive\r\n\r\n",
                 host, port, proxy_cfg.auth_header
             );
-            let connect_res = timeout(Duration::from_millis(5500), async {
+            let connect_res = timeout(Duration::from_millis(7500), async {
                 up.write_all(req.as_bytes()).await?;
                 let mut resp = Vec::with_capacity(512);
                 let mut buf = [0u8; 2048];

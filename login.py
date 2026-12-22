@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.132"
+BOT_VERSION = "5.9.133"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -656,6 +656,74 @@ def _resolve_webshare_backbone_ips():
     return ips if ips else list(_WEBSHARE_FALLBACK_IPS)
 
 
+_WEBSHARE_BEST_PORT_CACHE = {}
+
+
+def _pick_best_webshare_port(username, password, ip_index=1, timeout_sec=3.5):
+    """ทดสอบพอร์ต Webshare Backbone (3128, 80, 9999) แบบขนานด้วย CONNECT จริง
+    เลือกพอร์ตที่ตอบ 200 OK เร็วสุดอัตโนมัติ (หลบทั้ง ISP บล็อก 9999 และ MDES 302 บนพอร์ต 80)"""
+    import base64 as _b64
+    import socket as _sock
+    import time as _t
+    import concurrent.futures as _cf
+
+    u = _clean_webshare_base_user(username)
+    p = str(password or "").strip()
+    cache_key = (u, p)
+    if cache_key in _WEBSHARE_BEST_PORT_CACHE:
+        return _WEBSHARE_BEST_PORT_CACHE[cache_key]
+
+    tok = _b64.b64encode(f"{u}-{int(ip_index)}:{p}".encode("utf-8")).decode("ascii")
+    req = (
+        "CONNECT rangers-api.line-apps.com:443 HTTP/1.1\r\n"
+        "Host: rangers-api.line-apps.com:443\r\n"
+        f"Proxy-Authorization: Basic {tok}\r\n\r\n"
+    ).encode("ascii")
+
+    def _probe(port):
+        t0 = _t.monotonic()
+        s = None
+        try:
+            s = _sock.create_connection(("p.webshare.io", port), timeout=timeout_sec)
+            s.settimeout(timeout_sec)
+            s.sendall(req)
+            resp = s.recv(512).decode("latin1", errors="replace")
+            first = resp.split("\r\n", 1)[0]
+            if " 200 " in first:
+                return (port, int((_t.monotonic() - t0) * 1000))
+        except Exception:
+            pass
+        finally:
+            if s:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        return None
+
+    results = []
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=3) as ex:
+            for r in ex.map(_probe, (3128, 80, 9999)):
+                if r:
+                    results.append(r)
+    except Exception:
+        pass
+
+    if results:
+        results.sort(key=lambda x: x[1])
+        best_port, best_ms = results[0]
+        _WEBSHARE_BEST_PORT_CACHE[cache_key] = best_port
+        try:
+            summary = ", ".join(f"{pt}({ms}ms)" for pt, ms in results)
+            print(f"[WEBSHARE] Auto-port: เลือกพอร์ต {best_port} ({best_ms}ms) | ที่ผ่าน: {summary}")
+        except Exception:
+            pass
+        return best_port
+
+    return 3128
+
+
 def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, ip_count=None):
     """สร้างไฟล์ .webshare_backbone_pool.txt จาก Username + Password ในรูปแบบเดียวกับ proxy.txt เป๊ะ
     (s0001.<ip-dashes>.sslip.io:<port>:<user>-<i>:<pass>) และจำกัดช่วง IP จริงตาม webshare_ip_start / webshare_ip_count
@@ -685,7 +753,12 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    bb_port = int(cfg.get("webshare_port", 9999) or 9999)
+    _raw_port = cfg.get("webshare_port", 0)
+    try:
+        _cfg_port = int(_raw_port or 0)
+    except Exception:
+        _cfg_port = 0
+    bb_port = _cfg_port if _cfg_port > 0 else _pick_best_webshare_port(u, p, ip_index=st)
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = []
@@ -714,7 +787,12 @@ def test_webshare_credentials(username, password, ip_index=1, timeout_sec=8.0):
     p = str(password or "").strip()
     if not u or not p:
         return False, "กรุณากรอก Username และ Password", 0
-    bb_port = int(config.get("webshare_port", 9999) or 9999)
+    _raw_port = config.get("webshare_port", 0)
+    try:
+        _cfg_port = int(_raw_port or 0)
+    except Exception:
+        _cfg_port = 0
+    bb_port = _cfg_port if _cfg_port > 0 else _pick_best_webshare_port(u, p, ip_index=ip_index)
     t0 = _t.monotonic()
     s = None
     try:
@@ -1678,7 +1756,7 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
-    MIN_BRIDGE_VERSION = 5
+    MIN_BRIDGE_VERSION = 6
 
     @staticmethod
     def _kill_running_bridges():
