@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.135"
+BOT_VERSION = "5.9.136"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7035,24 +7035,17 @@ def get_connected_devices():
         if not raw_devices:
             return []
                 
-        # กรองซ้ำ: ถ้ามี emulator-5556 อยู่แล้ว ไม่ต้องเอา 127.0.0.1:5557 อีก
-        emulator_adb_ports = set()  # เก็บพอร์ต ADB (คี่) ที่ emulator-xxx ครอง
-        for d in raw_devices:
-            if d.startswith("emulator-"):
-                adb_port = _device_adb_port(d)
-                if adb_port is not None:
-                    emulator_adb_ports.add(adb_port)  # emulator-5556 -> ADB port 5557
-        
+        # เลือกใช้แค่รูปแบบเดียว (ห้ามปน emulator-xxxx กับ 127.0.0.1:xxxx ป้องกันจอซ้ำ/จอลอยกิน IP ทิ้ง)
+        # - ถ้ามี emulator-* อยู่ -> ใช้เฉพาะ emulator-* ทั้งหมด (ตัด 127.0.0.1:* ออก)
+        # - ถ้าไม่มี emulator-* เลย -> ใช้เฉพาะ 127.0.0.1:*
+        has_emulator_fmt = any(d.startswith("emulator-") for d in raw_devices)
         final_devices = []
         seen = set()
         for d in raw_devices:
             if d in seen:
                 continue
-            # ถ้าเป็น 127.0.0.1:port แล้วมี emulator- ครองอยู่แล้ว -> ข้าม
-            if d.startswith("127.0.0.1:"):
-                port = _device_adb_port(d)
-                if port in emulator_adb_ports:
-                    continue  # ซ้ำกับ emulator-xxxx
+            if has_emulator_fmt and d.startswith("127.0.0.1:"):
+                continue
             seen.add(d)
             final_devices.append(d)
         

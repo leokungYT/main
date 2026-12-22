@@ -107,6 +107,9 @@ def scan_mumu_devices(adb_cmd):
         parts = ln.strip().split()
         if len(parts) >= 2 and parts[1] == "device":
             devs.append(parts[0])
+    # เลือกใช้แค่รูปแบบเดียว: ถ้ามี emulator-* ให้ใช้เฉพาะ emulator-* (ไม่ปน 127.0.0.1:*)
+    if any(d.startswith("emulator-") for d in devs):
+        devs = [d for d in devs if not d.startswith("127.0.0.1:")]
     # จัดเรียงตามหมายเลขพอร์ต
     def _sort_key(d):
         digits = "".join(ch for ch in d if ch.isdigit())
