@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.128"
+BOT_VERSION = "5.9.129"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -11009,7 +11009,20 @@ class RangerGearBot(threading.Thread):
                   f"({', '.join(n for _, n in hero_low_entries)}) | "
                   f"เจอแล้ว: {'สุ่มต่อ' if hero_low_continue else 'จบเลย'}")
 
-        swap_slot_enabled = bool(int(config.get("swap_slot", 0) or 0))
+        def _is_swap_slot_on():
+            """อ่านค่า swap_slot สดจาก configmain.json เสมอ (ปิดในหน้า Config แล้วมีผลทันทีไม่ต้องรีบอท)"""
+            try:
+                _cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
+                if os.path.exists(_cfg_path):
+                    with open(_cfg_path, "r", encoding="utf-8") as _f:
+                        _live = json.load(_f)
+                    if "swap_slot" in _live:
+                        return bool(int(_live.get("swap_slot", 0) or 0))
+            except Exception:
+                pass
+            return bool(int(config.get("swap_slot", 0) or 0))
+
+        swap_slot_enabled = _is_swap_slot_on()
         slot_round = 1
         slot_max_rounds = 3
         slot_found_names = []
@@ -11256,7 +11269,7 @@ class RangerGearBot(threading.Thread):
             slot_found_names.append(display_name)
             ui_stats.update_hero(display_name)
 
-            if swap_slot_enabled and slot_round < slot_max_rounds and hero_key in ("gachahero1", "gachahero2", "gachahero5", "gachahero6"):
+            if _is_swap_slot_on() and slot_round < slot_max_rounds and hero_key in ("gachahero1", "gachahero2", "gachahero5", "gachahero6"):
                 target_slot = "img/gachaslotnew2.png" if hero_key in ("gachahero1", "gachahero2") else "img/gachaslotnew3.png"
                 slot_round += 1
                 print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] รอบ {slot_round}/{slot_max_rounds}: เจอ {hero_key} ({display_name}) -> จดชื่อไว้แล้วสลับไป {os.path.basename(target_slot)}")
