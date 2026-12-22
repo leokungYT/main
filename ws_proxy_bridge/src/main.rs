@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 6;
+const BRIDGE_VERSION: u32 = 7;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -598,16 +598,21 @@ impl DeviceBridge {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
-            // Phase 1: TCP connect to Webshare proxy itself (5.0s timeout + auto port fallback 9999 -> 3128 -> 80)
+            // Phase 1: TCP connect to Webshare proxy itself (5.0s timeout + auto port fallback 9999/80 -> 3128)
+            let is_ws_bb = proxy_cfg.raw.contains(".sslip.io:") || proxy_cfg.host.eq_ignore_ascii_case("p.webshare.io");
+            let mut active_port = proxy_cfg.port;
             let mut up = match timeout(Duration::from_millis(5000), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 first_err => {
                     let mut fallback_stream: Option<TcpStream> = None;
-                    let is_ws_bb = proxy_cfg.raw.contains(".sslip.io:") || proxy_cfg.host.eq_ignore_ascii_case("p.webshare.io");
-                    if is_ws_bb && proxy_cfg.port == 9999 {
+                    if is_ws_bb && proxy_cfg.port != 3128 {
                         for &alt_port in &[3128u16, 80u16] {
+                            if alt_port == proxy_cfg.port {
+                                continue;
+                            }
                             let alt_addr = format!("{}:{}", proxy_cfg.host, alt_port);
                             if let Ok(Ok(s)) = timeout(Duration::from_millis(3500), TcpStream::connect(&alt_addr)).await {
+                                active_port = alt_port;
                                 fallback_stream = Some(s);
                                 break;
                             }
@@ -680,6 +685,36 @@ impl DeviceBridge {
                     let status_ln = String::from_utf8_lossy(&resp[..first_end]).to_string();
                     if status_ln.contains(" 200 ") {
                         return Ok(up);
+                    }
+                    // Thai ISP MDES HTTP-80 DPI returns "HTTP/1.0 302 Moved" on port 80 -> retry instantly on port 3128!
+                    if is_ws_bb && active_port == 80 && status_ln.contains(" 302 ") {
+                        let alt_addr = format!("{}:3128", proxy_cfg.host);
+                        if let Ok(Ok(mut up3128)) = timeout(Duration::from_millis(4000), TcpStream::connect(&alt_addr)).await {
+                            let _ = up3128.set_nodelay(true);
+                            let r3128 = timeout(Duration::from_millis(6000), async {
+                                up3128.write_all(req.as_bytes()).await?;
+                                let mut resp2 = Vec::with_capacity(512);
+                                let mut buf2 = [0u8; 2048];
+                                while resp2.len() < 16384 {
+                                    let n = up3128.read(&mut buf2).await?;
+                                    if n == 0 {
+                                        break;
+                                    }
+                                    resp2.extend_from_slice(&buf2[..n]);
+                                    if resp2.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                Ok::<Vec<u8>, io::Error>(resp2)
+                            })
+                            .await;
+                            if let Ok(Ok(resp2)) = r3128 {
+                                let fe2 = resp2.windows(2).position(|w| w == b"\r\n").unwrap_or(resp2.len());
+                                if String::from_utf8_lossy(&resp2[..fe2]).contains(" 200 ") {
+                                    return Ok(up3128);
+                                }
+                            }
+                        }
                     }
                     last_err = Some(io::Error::new(
                         io::ErrorKind::Other,

@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.133"
+BOT_VERSION = "5.9.134"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -701,25 +701,27 @@ def _pick_best_webshare_port(username, password, ip_index=1, timeout_sec=3.5):
                     pass
         return None
 
-    results = []
+    results = {}
     try:
         with _cf.ThreadPoolExecutor(max_workers=3) as ex:
-            for r in ex.map(_probe, (3128, 80, 9999)):
+            for r in ex.map(_probe, (3128, 9999, 80)):
                 if r:
-                    results.append(r)
+                    results[r[0]] = r[1]
     except Exception:
         pass
 
-    if results:
-        results.sort(key=lambda x: x[1])
-        best_port, best_ms = results[0]
-        _WEBSHARE_BEST_PORT_CACHE[cache_key] = best_port
-        try:
-            summary = ", ".join(f"{pt}({ms}ms)" for pt, ms in results)
-            print(f"[WEBSHARE] Auto-port: เลือกพอร์ต {best_port} ({best_ms}ms) | ที่ผ่าน: {summary}")
-        except Exception:
-            pass
-        return best_port
+    # ลำดับความสำคัญ: 3128 (เร็ว + ไม่โดน MDES 302 บนพอร์ต 80 + ไม่โดนบล็อกเหมือน 9999) -> 9999 -> 80 (สำรองสุดท้าย)
+    for pref_port in (3128, 9999, 80):
+        if pref_port in results:
+            best_port = pref_port
+            best_ms = results[pref_port]
+            _WEBSHARE_BEST_PORT_CACHE[cache_key] = best_port
+            try:
+                summary = ", ".join(f"{pt}({ms}ms)" for pt, ms in results.items())
+                print(f"[WEBSHARE] Auto-port: เลือกพอร์ต {best_port} ({best_ms}ms) | ที่ผ่าน: {summary}")
+            except Exception:
+                pass
+            return best_port
 
     return 3128
 
@@ -1756,7 +1758,7 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
-    MIN_BRIDGE_VERSION = 6
+    MIN_BRIDGE_VERSION = 7
 
     @staticmethod
     def _kill_running_bridges():
