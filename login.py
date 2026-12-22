@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.134"
+BOT_VERSION = "5.9.135"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -755,12 +755,11 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    _raw_port = cfg.get("webshare_port", 0)
+    _raw_port = cfg.get("webshare_port", 80)
     try:
-        _cfg_port = int(_raw_port or 0)
+        bb_port = int(_raw_port or 80)
     except Exception:
-        _cfg_port = 0
-    bb_port = _cfg_port if _cfg_port > 0 else _pick_best_webshare_port(u, p, ip_index=st)
+        bb_port = 80
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = []
@@ -789,12 +788,11 @@ def test_webshare_credentials(username, password, ip_index=1, timeout_sec=8.0):
     p = str(password or "").strip()
     if not u or not p:
         return False, "กรุณากรอก Username และ Password", 0
-    _raw_port = config.get("webshare_port", 0)
+    _raw_port = config.get("webshare_port", 80)
     try:
-        _cfg_port = int(_raw_port or 0)
+        bb_port = int(_raw_port or 80)
     except Exception:
-        _cfg_port = 0
-    bb_port = _cfg_port if _cfg_port > 0 else _pick_best_webshare_port(u, p, ip_index=ip_index)
+        bb_port = 80
     t0 = _t.monotonic()
     s = None
     try:
@@ -2108,7 +2106,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
         host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
         endpoint = f"{host_ip}:{int(local_port)}"
-        uid_only_pref = bool(int(config.get("proxy_game_uid_only", 1) if config.get("proxy_game_uid_only", 1) is not None else 1))
+        uid_only_pref = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
 
         # หา UID ของ com.linecorp.LGRGS ฝั่ง Python ล่วงหน้า (ไม่ใช้ single-quote ซ้อนใน su -c)
         lgr_uid = 0
@@ -3551,9 +3549,9 @@ if GUI_AVAILABLE:
             self.ws_ip_count_entry = ctk.CTkEntry(ws_r3, width=75)
             self.ws_ip_count_entry.insert(0, str(self.cfg.get("webshare_ip_count", 1000) or 1000))
             self.ws_ip_count_entry.pack(side="left")
-            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:9999)", font=ctk.CTkFont(size=11), text_color="gray").pack(side="left", padx=8)
+            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:80)", font=ctk.CTkFont(size=11), text_color="gray").pack(side="left", padx=8)
 
-            self.ws_uid_only_var = ctk.BooleanVar(value=bool(int(self.cfg.get("proxy_game_uid_only", 1) if self.cfg.get("proxy_game_uid_only", 1) is not None else 1)))
+            self.ws_uid_only_var = ctk.BooleanVar(value=bool(int(self.cfg.get("proxy_game_uid_only", 0) if self.cfg.get("proxy_game_uid_only", 0) is not None else 0)))
             ctk.CTkSwitch(
                 ws_box,
                 text="ประหยัด GB (ฉีด Proxy เฉพาะแอปเกม LGRGS — Google Play ใช้ 0 GB)",
@@ -3570,7 +3568,7 @@ if GUI_AVAILABLE:
                     _idx = max(1, int(self.ws_ip_start_entry.get().strip() or 1))
                 except Exception:
                     _idx = 1
-                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:9999...", text_color="#38bdf8")
+                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:80...", text_color="#38bdf8")
                 def _bg():
                     ok, info, ms = test_webshare_credentials(_u, _p, ip_index=_idx)
                     if ok:
@@ -19247,7 +19245,7 @@ if __name__ == "__main__":
             # ติดตั้ง iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมเฉพาะ UID แอปเกมถ้าเปิด proxy_game_uid_only=1)
             import threading as _ws_thr
             _ws_threads = []
-            _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 1) if config.get("proxy_game_uid_only", 1) is not None else 1))
+            _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
             for _d in devices:
                 if not _uid_only_mode:
                     _webshare_apply_proxy(adb_path, _d)

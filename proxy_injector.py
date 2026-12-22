@@ -252,7 +252,7 @@ def resolve_webshare_backbone_ips():
     return ips if ips else list(WEBSHARE_FALLBACK_IPS)
 
 
-def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000, port=9999):
+def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000, port=80):
     u = clean_webshare_user(username)
     p = str(password or "").strip()
     if not u or not p:
@@ -263,7 +263,8 @@ def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000, 
     out_path = os.path.join(BASE_DIR, ".webshare_backbone_pool.txt")
     with open(out_path, "w", encoding="utf-8", newline="\n") as fw:
         for i in range(st, st + cnt):
-            fw.write(f"{bb_ips[(i - st) % len(bb_ips)]}:{int(port)}:{u}-{i}:{p}\n")
+            ip_dash = bb_ips[(i - st) % len(bb_ips)].replace(".", "-")
+            fw.write(f"s{i:04d}.{ip_dash}.sslip.io:{int(port)}:{u}-{i}:{p}\n")
     return out_path
 
 
@@ -275,7 +276,7 @@ def test_webshare_creds(username, password, ip_index=1, timeout_sec=8.0):
     t0 = time.monotonic()
     s = None
     try:
-        s = socket.create_connection(("p.webshare.io", 9999), timeout=timeout_sec)
+        s = socket.create_connection(("p.webshare.io", 80), timeout=timeout_sec)
         s.settimeout(timeout_sec)
         tok = base64.b64encode(f"{u}-{int(ip_index)}:{p}".encode("utf-8")).decode("ascii")
         req = (
@@ -680,7 +681,7 @@ class ProxyInjectorApp(tk.Tk):
         self.ws_pass_var = tk.StringVar(value=str(_cfg_disk.get("webshare_password", "") or ""))
         self.ws_start_var = tk.StringVar(value=str(_cfg_disk.get("webshare_ip_start", 1) or 1))
         self.ws_count_var = tk.StringVar(value=str(_cfg_disk.get("webshare_ip_count", 1000) or 1000))
-        self.uid_only_var = tk.BooleanVar(value=bool(int(_cfg_disk.get("proxy_game_uid_only", 1) if _cfg_disk.get("proxy_game_uid_only", 1) is not None else 1)))
+        self.uid_only_var = tk.BooleanVar(value=bool(int(_cfg_disk.get("proxy_game_uid_only", 0) if _cfg_disk.get("proxy_game_uid_only", 0) is not None else 0)))
         self.proxy_file_var = tk.StringVar(value=auto_find_proxy_file())
         self.pool_info_var = tk.StringVar(value="● Proxy: ยังไม่เริ่ม")
 
@@ -982,7 +983,7 @@ class ProxyInjectorApp(tk.Tk):
         def _work():
             ok, info, ms = test_webshare_creds(u, p, ip_index=idx)
             if ok:
-                self.log(f"[TEST] ✓ p.webshare.io:9999 ผ่าน! IP: {info} ({ms}ms)")
+                self.log(f"[TEST] ✓ p.webshare.io:80 ผ่าน! IP: {info} ({ms}ms)")
                 self.after(0, lambda: self.lbl_ws_test.configure(text=f"✓ IP: {info} ({ms}ms)", fg=self.GREEN))
             else:
                 self.log(f"[TEST] ❌ Webshare ไม่ผ่าน: {info}")
@@ -1008,7 +1009,7 @@ class ProxyInjectorApp(tk.Tk):
             except Exception:
                 st, cnt = 1, 1000
             proxy_file = build_webshare_backbone_file(u, p, st, cnt)
-            self.log(f"[BACKBONE] สร้างพูล p.webshare.io:9999 ({clean_webshare_user(u)}-{st}..{st+cnt-1}, {cnt} IP)")
+            self.log(f"[BACKBONE] สร้างพูล p.webshare.io:80 ({clean_webshare_user(u)}-{st}..{st+cnt-1}, {cnt} IP)")
         else:
             proxy_file = self.proxy_file_var.get().strip()
         if not proxy_file or not os.path.isfile(proxy_file):
