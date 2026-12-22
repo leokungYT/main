@@ -252,7 +252,7 @@ def resolve_webshare_backbone_ips():
     return ips if ips else list(WEBSHARE_FALLBACK_IPS)
 
 
-def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000):
+def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000, port=9999):
     u = clean_webshare_user(username)
     p = str(password or "").strip()
     if not u or not p:
@@ -263,7 +263,7 @@ def build_webshare_backbone_file(username, password, ip_start=1, ip_count=1000):
     out_path = os.path.join(BASE_DIR, ".webshare_backbone_pool.txt")
     with open(out_path, "w", encoding="utf-8", newline="\n") as fw:
         for i in range(st, st + cnt):
-            fw.write(f"{bb_ips[(i - st) % len(bb_ips)]}:80:{u}-{i}:{p}\n")
+            fw.write(f"{bb_ips[(i - st) % len(bb_ips)]}:{int(port)}:{u}-{i}:{p}\n")
     return out_path
 
 
@@ -275,7 +275,7 @@ def test_webshare_creds(username, password, ip_index=1, timeout_sec=8.0):
     t0 = time.monotonic()
     s = None
     try:
-        s = socket.create_connection(("p.webshare.io", 80), timeout=timeout_sec)
+        s = socket.create_connection(("p.webshare.io", 9999), timeout=timeout_sec)
         s.settimeout(timeout_sec)
         tok = base64.b64encode(f"{u}-{int(ip_index)}:{p}".encode("utf-8")).decode("ascii")
         req = (
@@ -982,7 +982,7 @@ class ProxyInjectorApp(tk.Tk):
         def _work():
             ok, info, ms = test_webshare_creds(u, p, ip_index=idx)
             if ok:
-                self.log(f"[TEST] ✓ p.webshare.io:80 ผ่าน! IP: {info} ({ms}ms)")
+                self.log(f"[TEST] ✓ p.webshare.io:9999 ผ่าน! IP: {info} ({ms}ms)")
                 self.after(0, lambda: self.lbl_ws_test.configure(text=f"✓ IP: {info} ({ms}ms)", fg=self.GREEN))
             else:
                 self.log(f"[TEST] ❌ Webshare ไม่ผ่าน: {info}")
@@ -1008,7 +1008,7 @@ class ProxyInjectorApp(tk.Tk):
             except Exception:
                 st, cnt = 1, 1000
             proxy_file = build_webshare_backbone_file(u, p, st, cnt)
-            self.log(f"[BACKBONE] สร้างพูล p.webshare.io:80 ({clean_webshare_user(u)}-{st}..{st+cnt-1}, {cnt} IP)")
+            self.log(f"[BACKBONE] สร้างพูล p.webshare.io:9999 ({clean_webshare_user(u)}-{st}..{st+cnt-1}, {cnt} IP)")
         else:
             proxy_file = self.proxy_file_var.get().strip()
         if not proxy_file or not os.path.isfile(proxy_file):
