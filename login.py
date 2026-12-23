@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.136"
+BOT_VERSION = "5.9.137"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -3381,10 +3381,11 @@ class SimpleUIStats:
                         self.fail_count = max(self.fail_count, data.get("fail_count", 0))
                         self.random_fail_count = max(self.random_fail_count, data.get("random_fail_count", 0))
                         
-                        # Merge hero lists (take max count)
+                        # Merge hero lists (take max count), normalize trailing '+' to avoid 'Deku' vs 'Deku+' duplicates
                         shared_heroes = data.get("hero_found_list", {})
                         for h, count in shared_heroes.items():
-                            self.hero_found_list[h] = max(self.hero_found_list.get(h, 0), count)
+                            nh = _normalize_hero_label(h) or h
+                            self.hero_found_list[nh] = max(self.hero_found_list.get(nh, 0), count)
                             
                         # Load login times
                         self.total_login_time = data.get("total_login_time", self.total_login_time)
@@ -3432,6 +3433,7 @@ class SimpleUIStats:
         """Update hero found count and sync"""
         if str(hero_name).endswith(".png") or str(hero_name).startswith(("gachahero", "heroo")):
             hero_name = _hero_display_name(hero_name)
+        hero_name = _normalize_hero_label(hero_name) or str(hero_name or "")
         self.load_shared() # Pull latest first
         with self.lock:
             if hero_name not in self.hero_found_list:
@@ -3479,17 +3481,25 @@ def _is_hero_enabled(name):
     return True
 
 
+def _normalize_hero_label(name):
+    """ตัด '+' หัว/ท้าย และยุบ '++' ซ้ำกลางคำออกจากชื่อฮีโร่ (กันซ้ำ 'Deku' กับ 'Deku+' ใน UI และชื่อไฟล์)"""
+    s = str(name or "").strip()
+    return re.sub(r'\+{2,}', '+', s).strip('+')
+
+
 def _hero_display_name(name):
-    """ชื่อรูปฮีโร่ -> ชื่อตัวละครตาม HERO_MAPPING (gachahero1.png / heroo1.png / gachahero1 -> Lelouch+)
+    """ชื่อรูปฮีโร่ -> ชื่อตัวละครตาม HERO_MAPPING (gachahero1.png / heroo1.png / gachahero1 -> Lelouch)
     เดิมถ้าใน config ไม่มี HERO_MAPPING (เคยหายตอน config ถูกบันทึกทับ) จะโชว์/ตั้งชื่อไฟล์เป็น gachahero1.png"""
     n = str(name or "")
     key = os.path.splitext(os.path.basename(n))[0].replace("heroo", "gachahero")
     m = config.get("HERO_MAPPING") or {}
     if key in m:
-        return _parse_hero_mapping_entry(m[key], key)[0]
+        raw = _parse_hero_mapping_entry(m[key], key)[0]
+        return _normalize_hero_label(raw) or raw
     if n in m:
-        return _parse_hero_mapping_entry(m[n], n)[0]
-    return key or n
+        raw = _parse_hero_mapping_entry(m[n], n)[0]
+        return _normalize_hero_label(raw) or raw
+    return _normalize_hero_label(key or n) or (key or n)
 
 ui_stats = SimpleUIStats()
 GUI_INSTANCE = None
@@ -4134,14 +4144,14 @@ if GUI_AVAILABLE:
             for _i in range(1, 9):
                 _hk = f"gachahero{_i}"
                 if _hk not in hero_mapping:
-                    _def_nm = str(self.cfg.get(f"{_hk}_name") or f"{_hk}+").strip()
+                    _def_nm = str(self.cfg.get(f"{_hk}_name") or _hk).strip()
                     hero_mapping[_hk] = {"name": _def_nm, "enabled": 1}
             if os.path.isdir("img/ranger-gacha"):
                 for _fn in sorted(os.listdir("img/ranger-gacha")):
                     if _fn.lower().startswith("gachahero") and _fn.lower().endswith((".png", ".bmp", ".jpg", ".jpeg")):
                         _st = os.path.splitext(_fn)[0]
                         if _st not in hero_mapping:
-                            hero_mapping[_st] = {"name": f"{_st}+", "enabled": 1}
+                            hero_mapping[_st] = {"name": _st, "enabled": 1}
             
             scroll = ctk.CTkScrollableFrame(tab, width=480, height=300)
             scroll.pack(fill="both", expand=True, padx=10)
@@ -4417,8 +4427,9 @@ if GUI_AVAILABLE:
                     if os.path.exists(backup_id_folder):
                         for f in os.listdir(backup_id_folder):
                             if os.path.isfile(os.path.join(backup_id_folder, f)) and f.lower().endswith(".xml"):
-                                prefix = f.split("-")[0].replace(".xml", "").replace(".XML", "")
-                                counts[prefix] = counts.get(prefix, 0) + 1
+                                prefix = _normalize_hero_label(f.split("-")[0].replace(".xml", "").replace(".XML", ""))
+                                if prefix:
+                                    counts[prefix] = counts.get(prefix, 0) + 1
                     self.backup_id_counts = counts
                     # 3. นับไฟล์จริงในโฟลเดอร์ผลลัพธ์ (login-success / login-failed / ฯลฯ)
                     #    ของหนัก -> ทำทุก 30 วิพอ ไม่ให้ดิสก์ทำงานถี่เกิน
@@ -4793,12 +4804,16 @@ if GUI_AVAILABLE:
                             self.device_monitors[dev].update_state(status=stat.get('status'))
                     
                     hero_raw_data = ui_stats.get_hero_combo_stats()
-                    hero_data = hero_raw_data.copy()
+                    hero_data = {}
+                    for _hk, _hv in hero_raw_data.items():
+                        _nhk = _normalize_hero_label(_hk) or _hk
+                        hero_data[_nhk] = max(hero_data.get(_nhk, 0), _hv)
                     
                     # Use cached backup-id file counts from background thread
                     backup_id_counts = getattr(self, "backup_id_counts", {})
                     for prefix, count in backup_id_counts.items():
-                        hero_data[prefix] = count
+                        _np = _normalize_hero_label(prefix) or prefix
+                        hero_data[_np] = count
                     
                     # Handle Login Failures (fixid x 8) - ใช้จำนวนไฟล์จริงใน login-failed/
                     login_fail_count = fail_count
@@ -10415,7 +10430,7 @@ class RangerGearBot(threading.Thread):
 
                 # โหมดทำเฉพาะ swap_shopevent อย่างเดียว (ไม่ได้เปิด swap_shop คู่)
                 if self._event_found_heroes:
-                    _ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in self._event_found_heroes.items() if v > 0)
+                    _ev_prefix = "+".join(f"{_normalize_hero_label(k)}x{v}" for k, v in self._event_found_heroes.items() if v > 0)
                     print(f"[{self.device_id}] [EVENT-HERO] เก็บไฟล์เข้า backup-id ด้วยชื่อนำหน้า: {_ev_prefix}")
                     if self.backup_game_data(_ev_prefix):
                         self._swap_shop_backed_up = True
@@ -10599,7 +10614,7 @@ class RangerGearBot(threading.Thread):
             except Exception:
                 pass
             if self._event_found_heroes and not getattr(self, "_swap_shop_backed_up", False):
-                _ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in self._event_found_heroes.items() if v > 0)
+                _ev_prefix = "+".join(f"{_normalize_hero_label(k)}x{v}" for k, v in self._event_found_heroes.items() if v > 0)
                 if _ev_prefix:
                     print(f"[{self.device_id}] [EVENT-HERO] พบตัว Event ก่อนเกิด error -> เก็บเข้า backup-id: {_ev_prefix}")
                     if self.backup_game_data(_ev_prefix):
@@ -11073,9 +11088,9 @@ class RangerGearBot(threading.Thread):
 
         # ยอด hero-event ที่นับสะสมไว้จากรอบ swap_shopevent ก่อนหน้า (เอามารวมลงชื่อไฟล์ตอนจบ)
         event_found_map = dict(getattr(device, "_event_found_heroes", None) or {})
-        event_prefix_parts = [f"{k.rstrip('+')}x{v}+" for k, v in event_found_map.items() if v > 0]
+        event_prefix_parts = [f"{_normalize_hero_label(k)}x{v}" for k, v in event_found_map.items() if v > 0]
         if event_prefix_parts:
-            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [EVENT-HERO] พกยอดจากรอบ Event มารวม: {''.join(event_prefix_parts)}")
+            print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [EVENT-HERO] พกยอดจากรอบ Event มารวม: {'+'.join(event_prefix_parts)}")
 
         # Hero_low: ตัวรอง หาเสมอถ้าตั้งรูปไว้ ต่างกันแค่ "เจอแล้วทำอะไรต่อ"
         #   enabled = 1 -> จดชื่อไว้ แล้วสุ่มต่อ เผื่อได้ตัวหลัก
@@ -11108,12 +11123,12 @@ class RangerGearBot(threading.Thread):
         slot_found_names = []
 
         def build_prefix(main_name=None):
-            """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ + ตัวหลักจากทุกรอบ เช่น DekuU+bakugo+"""
+            """ชื่อไฟล์ = ตัว Event ที่นับไว้ + ตัวรองที่เจอ + ตัวหลักจากทุกรอบ เช่น DekuU+bakugo (ไม่มี '+' ต่อท้ายเดี่ยว)"""
             raw_parts = list(event_prefix_parts) + list(found_low_names) + list(slot_found_names)
             if main_name:
                 raw_parts.append(main_name)
-            parts = [(p if p.endswith("+") else f"{p}+") for p in raw_parts if p]
-            return "".join(parts) if parts else None
+            parts = [_normalize_hero_label(p) for p in raw_parts if _normalize_hero_label(p)]
+            return "+".join(parts) if parts else None
 
         def keep_low_if_any(reason):
             """เงื่อนไขออกแบบไม่เจอตัวหลัก
@@ -11127,7 +11142,7 @@ class RangerGearBot(threading.Thread):
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] "
                   f"{reason} - ได้ตัวสะสม {low_prefix} เก็บเข้า backup-id")
             device.backup_game_data(low_prefix)
-            ui_stats.update_hero((low_prefix or "").rstrip("+") or low_prefix)
+            ui_stats.update_hero(low_prefix)
             device._swap_shop_backed_up = True
             device.clear_and_restart()
             sleep(2)
@@ -11446,7 +11461,7 @@ class RangerGearBot(threading.Thread):
             print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')}] [SWAP-SLOT] จบงาน ({slot_round}/{slot_max_rounds}) บันทึกเข้า backup-id: {prefix}")
             if device.backup_game_data(prefix):
                 device._swap_shop_backed_up = True
-            ui_label = (prefix or display_name or "").rstrip("+") or display_name
+            ui_label = _normalize_hero_label(prefix or display_name) or display_name
             ui_stats.update_hero(ui_label)
             device.clear_and_restart()
             sleep(2)
@@ -11561,7 +11576,7 @@ class RangerGearBot(threading.Thread):
                                   f"เจอตัวรอง -> จบเลย (Hero_low enabled=0) ส่งไฟล์ {prefix}")
                             if device.backup_game_data(prefix):
                                 device._swap_shop_backed_up = True
-                            _lbl = (main_name or prefix or "").rstrip("+") or (main_name or prefix)
+                            _lbl = _normalize_hero_label(prefix or main_name) or (prefix or main_name)
                             ui_stats.update_hero(_lbl)
                             device.clear_and_restart()
                             sleep(2)
@@ -11746,7 +11761,7 @@ class RangerGearBot(threading.Thread):
                                         prefix = build_prefix(main_name)
                                         if device.backup_game_data(prefix):
                                             device._swap_shop_backed_up = True
-                                        ui_stats.update_hero(main_name or prefix)
+                                        ui_stats.update_hero(prefix or main_name)
                                         device.clear_and_restart()
                                         sleep(2)
                                         return "backup_complete"
@@ -11961,7 +11976,7 @@ class RangerGearBot(threading.Thread):
                                             prefix = build_prefix(main_name)
                                             if device.backup_game_data(prefix):
                                                 device._swap_shop_backed_up = True
-                                            ui_stats.update_hero(main_name or prefix)
+                                            ui_stats.update_hero(prefix or main_name)
                                             device.clear_and_restart()
                                             sleep(2)
                                             return "backup_complete"
@@ -14357,7 +14372,7 @@ class RangerGearBot(threading.Thread):
                         if getattr(self, "_swap_shop_backed_up", False):
                             return False
                         ev_map = getattr(self, "_event_found_heroes", None) or {}
-                        ev_prefix = "".join(f"{k.rstrip('+')}x{v}+" for k, v in ev_map.items() if v > 0)
+                        ev_prefix = "+".join(f"{_normalize_hero_label(k)}x{v}" for k, v in ev_map.items() if v > 0)
                         if not ev_prefix:
                             return False
                         print(f"[{self.device_id}] [EVENT-HERO] ({tag}) เจอตัว Event {ev_prefix} -> เก็บเข้า backup-id")

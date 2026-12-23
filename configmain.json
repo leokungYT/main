@@ -62,12 +62,12 @@
         "enabled": 1,
         "low1": {
             "img": "low1.bmp",
-            "name": "bakugo+",
+            "name": "bakugo",
             "enabled": 1
         },
         "low2": {
             "img": "low2.bmp",
-            "name": "bakugoU+",
+            "name": "bakugoU",
             "enabled": 1
         }
     },
@@ -105,19 +105,19 @@
     "adb_backoff_sec": 60,
     "HERO_MAPPING": {
         "gachahero1": {
-            "name": "DekuU+",
+            "name": "DekuU",
             "enabled": 1
         },
         "gachahero2": {
-            "name": "Deku+",
+            "name": "Deku",
             "enabled": 1
         },
         "gachahero3": {
-            "name": "bakugo+",
+            "name": "bakugo",
             "enabled": 0
         },
         "gachahero4": {
-            "name": "bakugoU+",
+            "name": "bakugoU",
             "enabled": 0
         },
         "gachahero5": {
