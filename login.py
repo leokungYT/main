@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.138"
+BOT_VERSION = "5.9.139"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -8243,7 +8243,8 @@ class RangerGearBot(threading.Thread):
             except Exception:
                 pass
             self._WG_CLEARED_DEVICES.add(dev)
-            print(f"[{dev}] [WG-CLEAR] done - ExpressVPN บน Windows คุม IP แทน")
+            _net_ctl = "Proxy Webshare คุม IP แทน" if _webshare_mode() else "ExpressVPN บน Windows คุม IP แทน"
+            print(f"[{dev}] [WG-CLEAR] done - {_net_ctl}")
         except Exception as e:
             print(f"[{dev}] [WG-CLEAR] error (non-fatal): {e}")
 
@@ -19431,11 +19432,12 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"[SCREEN] ตั้งค่าจอไม่สำเร็จ: {e} - ไปต่อตามปกติ")
 
-    # Prepare OCR
+    # Prepare OCR (โหลดเฉพาะเมื่อเปิด use_ocr=1 ใน configmain.json เพื่อลดเวลาเปิดบอทและไม่ขึ้น error c10.dll)
+    use_ocr_cfg = bool(int(config.get("use_ocr", 0) or 0))
     find_ranger = config.get("find_ranger", 0)
     find_gear = config.get("find_gear", 0)
     find_all = config.get("find_all", 1)
-    if find_gear or find_all:
+    if use_ocr_cfg and (find_gear or find_all):
         print("[INFO] Pre-loading OCR model...")
         try:
             get_ocr_reader()

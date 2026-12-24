@@ -57,7 +57,38 @@ if not defined ADB set "ADB=adb"
 set "DEV_FOUND=0"
 where python >nul 2>&1
 if !errorlevel! EQU 0 (
-    for /f "tokens=*" %%n in ('python -c "import os,subprocess,concurrent.futures; adb=os.environ.get('ADB','adb'); kw={'creationflags':0x08000000} if os.name=='nt' else {}; out=subprocess.run([adb,'devices'],capture_output=True,text=True,timeout=10,**kw).stdout or ''; devs=[l.split()[0] for l in out.splitlines()[1:] if len(l.split())>=2 and l.split()[1]=='device']; sh=\"am force-stop com.wireguard.android >/dev/null 2>&1; am force-stop ch.protonvpn.android >/dev/null 2>&1; am force-stop net.mullvad.mullvadvpn >/dev/null 2>&1; settings put global http_proxy :0 >/dev/null 2>&1; settings delete global http_proxy >/dev/null 2>&1; settings delete global https_proxy >/dev/null 2>&1; settings delete global global_http_proxy_host >/dev/null 2>&1; settings delete global global_http_proxy_port >/dev/null 2>&1; settings delete global always_on_vpn_app >/dev/null 2>&1; settings delete global always_on_vpn_lockdown >/dev/null 2>&1; su -c 'pkill -9 -f gost 2>/dev/null; ip link set tun0 down 2>/dev/null; iptables -t mangle -F 2>/dev/null; iptables -t nat -F OUTPUT 2>/dev/null; iptables -t nat -F POSTROUTING 2>/dev/null; iptables -t nat -F LGR_TPROXY 2>/dev/null; iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null; iptables -F LGR_TPROXY_UDP 2>/dev/null' >/dev/null 2>&1\"; fn=lambda d:(subprocess.run([adb,'-s',d,'shell',sh],capture_output=True,timeout=15,**kw),subprocess.run([adb,'-s',d,'reverse','--remove-all'],capture_output=True,timeout=6,**kw)); ex=concurrent.futures.ThreadPoolExecutor(max_workers=max(1,min(24,len(devs) or 1))); list(ex.map(fn,devs)); ex.shutdown(wait=True); print(len(devs))" 2^>nul') do set "DEV_FOUND=%%n"
+    set "_PY_CLEAN=%TEMP%\_lgr_disable_vpn_clean.py"
+    (
+        echo import os, subprocess, concurrent.futures
+        echo adb = os.environ.get('ADB', 'adb'^)
+        echo kw = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+        echo out = subprocess.run([adb, 'devices'], capture_output=True, text=True, timeout=10, **kw^).stdout or ''
+        echo devs = [l.split(^)[0] for l in out.splitlines(^)[1:] if len(l.split(^)^) ^>= 2 and l.split(^)[1] == 'device']
+        echo sh = (
+        echo     "am force-stop com.wireguard.android ^>/dev/null 2^>^&1; "
+        echo     "am force-stop ch.protonvpn.android ^>/dev/null 2^>^&1; "
+        echo     "am force-stop net.mullvad.mullvadvpn ^>/dev/null 2^>^&1; "
+        echo     "settings put global http_proxy :0 ^>/dev/null 2^>^&1; "
+        echo     "settings delete global http_proxy ^>/dev/null 2^>^&1; "
+        echo     "settings delete global https_proxy ^>/dev/null 2^>^&1; "
+        echo     "settings delete global global_http_proxy_host ^>/dev/null 2^>^&1; "
+        echo     "settings delete global global_http_proxy_port ^>/dev/null 2^>^&1; "
+        echo     "settings delete global always_on_vpn_app ^>/dev/null 2^>^&1; "
+        echo     "settings delete global always_on_vpn_lockdown ^>/dev/null 2^>^&1; "
+        echo     "su -c 'pkill -9 -f gost 2^>/dev/null; ip link set tun0 down 2^>/dev/null; "
+        echo     "iptables -t mangle -F 2^>/dev/null; iptables -t nat -F OUTPUT 2^>/dev/null; "
+        echo     "iptables -t nat -F POSTROUTING 2^>/dev/null; iptables -t nat -F LGR_TPROXY 2^>/dev/null; "
+        echo     "iptables -D OUTPUT -j LGR_TPROXY_UDP 2^>/dev/null; iptables -F LGR_TPROXY_UDP 2^>/dev/null' ^>/dev/null 2^>^&1"
+        echo ^)
+        echo def clean(d^):
+        echo     subprocess.run([adb, '-s', d, 'shell', sh], capture_output=True, timeout=15, **kw^)
+        echo     subprocess.run([adb, '-s', d, 'reverse', '--remove-all'], capture_output=True, timeout=6, **kw^)
+        echo with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(24, len(devs^) or 1^)^)^) as ex:
+        echo     list(ex.map(clean, devs^)^)
+        echo print(len(devs^)^)
+    ) > "!_PY_CLEAN!"
+    for /f "tokens=*" %%n in ('python "!_PY_CLEAN!" 2^>nul') do set "DEV_FOUND=%%n"
+    del /q "!_PY_CLEAN!" >nul 2>&1
 ) else (
     for /f "skip=1 tokens=1,2" %%d in ('"%ADB%" devices 2^>nul') do (
         if "%%e"=="device" (
