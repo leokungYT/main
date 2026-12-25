@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.139"
+BOT_VERSION = "5.9.140"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -16186,6 +16186,7 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] Starting Main Login...")
         windscribe_count_account()   # ครบ N ไอดี -> สลับ IP Windscribe (windscribe_rotate_every)
         self._login_fixid_count = 0  # Reset fixid counter for each new ID
+        self._login_refresh_count = 0  # Reset refresh(no fixid) counter for each new ID
         self._fixid_seen = False
         self._wg_net_hits = 0
         self._wg_recover_n = 0       # โควตาเคลียร์แอป+ปิด/เปิด VPN เมื่อเจอ Unstable network (ต่อไอดี)
@@ -16536,7 +16537,25 @@ class RangerGearBot(threading.Thread):
                     sleep(0.4)
                     continue
                 try:
-                    print(f"[{self.device_id}] Found refresh.png (no fixid), clicking refresh -> check...")
+                    self._login_refresh_count = getattr(self, "_login_refresh_count", 0) + 1
+                    print(f"[{self.device_id}] Found refresh.png (no fixid, {self._login_refresh_count}/15), clicking refresh -> check...")
+                    if _webshare_mode() and self._login_refresh_count in (3, 6, 9, 12):
+                        self._proxy_verified_ok = False
+                        self._proxy_had_fail = True
+                        _signal_host_vpn_rotate(f"alert2-clear-refresh-{self._login_refresh_count} {self.device_id}")
+                        sleep(0.2)
+                    if self._login_refresh_count >= 15:
+                        print(f"[{self.device_id}] refresh(no fixid) limit reached (15 times)! Failing...")
+                        if _webshare_mode():
+                            self._proxy_verified_ok = False
+                            self._proxy_had_fail = True
+                            _signal_host_vpn_rotate(f"fixid-15 {self.device_id}")
+                        self._fixid_fail = True
+                        self._wg_auth_failed()
+                        self._wg_strike("refresh ครบ 15")
+                        self._login_refresh_count = 0
+                        self._login_fixid_count = 0
+                        return "failed"
                     self.click("img/refresh.png", similarity=0.8)
                     self._wg_after_refresh()
                     sleep(0.5)
