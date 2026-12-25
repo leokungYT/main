@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.140"
+BOT_VERSION = "5.9.141"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -1680,8 +1680,9 @@ class _WebshareProxyManager:
         reason_s = str(reason or "")
         low = reason_s.lower()
         is_hard = any(k in low for k in ("alert2-clear", "reroll", "force-stop", "fixid-15", "login-failed"))
-        cd = 2.0 if is_hard else cooldown_sec
-        bad_ttl = 45.0 if (is_hard and "reroll" not in low) else (0.0 if "reroll" in low else min(float(mark_bad_ttl), 25.0))
+        is_soft_fast = "soft-" in low
+        cd = 2.0 if (is_hard or is_soft_fast) else cooldown_sec
+        bad_ttl = 45.0 if ((is_hard or is_soft_fast) and "reroll" not in low) else (0.0 if "reroll" in low else min(float(mark_bad_ttl), 25.0))
         do_drop = True if is_hard else drop_active
         matched = False
         for dev, br in self.bridges.items():
@@ -1756,7 +1757,7 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
-    MIN_BRIDGE_VERSION = 7
+    MIN_BRIDGE_VERSION = 8
 
     @staticmethod
     def _kill_running_bridges():
@@ -9033,16 +9034,27 @@ class RangerGearBot(threading.Thread):
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
-        - โหมด Webshare: ใช้หลักการเดียวกับปุ่ม 'สลับ IP' ใน proxy_injector.py เป๊ะๆ:
-          * ยิง HTTP /rotate?reason=alert2-clear+<device_id> ทันทีตั้งแต่เด้งครั้งแรก (cooldown 2s + ตัด socket ค้าง)
-          * หน่วง 0.15s แล้วค่อยกด RETRY เพื่อให้เกมยิงเข้า IP ใหม่ทันที
-          * ถ้าสลับไปครบ 5 รอบใน 60 วิแล้วยังติด fixnet วน (เซสชันเกมค้าง) -> force-stop เปิดแอปใหม่
+        - โหมด Webshare (Balanced Mode — กันฆ่า socket ดีจนเกิด fixnet/alert2 ลูกโซ่):
+          * ครั้งที่ 1 ใน 25 วิ -> ไม่ตัด socket และไม่ทิ้ง IP ดี (กด RETRY ให้ผ่านก่อน)
+          * ครั้งที่ 2 ใน 25 วิ -> soft-rotate (soft-<tag>, cooldown 2s, drop_active=False) สลับ IP ให้คำขอถัดไปโดยไม่ฆ่าสายที่กำลังโหลดอยู่
+          * ครั้งที่ 3+ ใน 25 วิ -> hard-rotate (alert2-clear, cooldown 2s, drop_active=True) ตัด socket ค้างเก่า + สลับ IP ทันที
+          * ถ้าสลับแบบ hard-drop ไปครบ 4 รอบใน 60 วิแล้วยังติด fixnet วน -> force-stop เปิดแอปใหม่
         - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)
         คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วง 0.15s ก่อนกด RETRY"""
         now = time.time()
+        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
+        streak = getattr(self, "_net_popup_streak", 0)
+        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
+        self._net_popup_streak = streak
+        self._net_popup_streak_ts = now
         if _webshare_mode():
+            if streak == 1:
+                return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
+            if streak == 2:
+                _signal_host_vpn_rotate(f"soft-{tag} {self.device_id}")
+                return False
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
             _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
             # นับเฉพาะรอบที่พ้น cooldown 2 วิของ Bridge แล้วเท่านั้น
@@ -9053,9 +9065,10 @@ class RangerGearBot(threading.Thread):
                 hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 60.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                if hard_cnt >= 5:
+                if hard_cnt >= 4:
                     print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบใน 60 วิ) -> เซสชันเกมค้าง เด้ง force-stop เปิดแอปใหม่!")
                     self._net_hard_rotate_count = 0
+                    self._net_popup_streak = 0
                     self._need_restart = True
                     try:
                         self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
@@ -9063,11 +9076,6 @@ class RangerGearBot(threading.Thread):
                     except Exception:
                         pass
             return True
-        last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
-        streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
-        self._net_popup_streak = streak
-        self._net_popup_streak_ts = now
         need = 3 if getattr(self, "_wg_past_login", False) else 2
         if streak >= need:
             self._net_popup_streak = 0
@@ -9077,6 +9085,8 @@ class RangerGearBot(threading.Thread):
 
     def open_app(self):
         self.last_activity_time = time.time()
+        self._net_popup_streak = 0
+        self._net_popup_streak_ts = 0.0
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         self._clear_proxy_for_device()
         if _webshare_mode():
@@ -13827,11 +13837,12 @@ class RangerGearBot(threading.Thread):
                 sleep(0.3)
             return
 
-        # fixplay.png (PLAY): เช็คตลอดเหมือน fixnet - อยู่ใน NET_POPUPS แล้ว (ทุกครั้งที่จับจอ + monitor
-        # เบื้องหลัง กดผ่าน adb ซ้ำจนหาย แล้วรอกด check-ok1.png ต่อ ตาม NET_FOLLOWUP)
-        # ตรงนี้เผื่อหลุดมาถึง (ติด cooldown / เช็คซ้อน): ส่งเข้าทางเดียวกัน ไม่กด/รอ OK ซ้ำสองชั้น
-        if self.exists_in_cache("img/fixplay.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
-            print(f"[{self.device_id}] [POPUP] fixplay.png detected, clearing via net-popup path...")
+        # fixnet.png / fixnet1.png / fixplay.png: รวมส่งผ่าน path เดียว (_dismiss_net_popup + _clear_net_popup_loop)
+        # ป้องกันคลิกซ้ำซ้อน/นับ streak เบิ้ลระหว่าง check_floating_popups กับ _raw_capture/_popup_monitor_loop
+        if ((self.exists_in_cache("img/fixplay.png", similarity=0.8)
+             or self.exists_in_cache("img/fixnet.png", similarity=0.8)
+             or self.exists_in_cache("img/fixnet1.png", similarity=0.8))
+                and not getattr(self, "_in_net_check", False)):
             self._in_net_check = True
             try:
                 self._netpopup_last_click = 0
@@ -13840,30 +13851,6 @@ class RangerGearBot(threading.Thread):
                     self._clear_net_popup_loop(_hit)
             finally:
                 self._in_net_check = False
-
-        # fixnet.png: เช็คตลอดเจอก็กดรัวๆ ไม่มีหยุดจนกว่าจะหายไป
-        fixnet_clicks = 0
-        while self.exists_in_cache("img/fixnet.png", similarity=0.8):
-            fixnet_clicks += 1
-            print(f"[{self.device_id}] [POPUP] fixnet.png detected (click #{fixnet_clicks}), clicking...")
-            self.click("img/fixnet.png", similarity=0.8)
-            sleep(0.5)
-            self._raw_capture()
-            if fixnet_clicks >= 10:
-                print(f"[{self.device_id}] [POPUP] fixnet.png clicked 10 times, breaking to avoid infinite loop")
-                break
-
-        # fixnet1.png: วนเช็คซ้ำจนกว่าจะไม่เจอ (re-capture ทุกรอบ) - ปรับ similarity เป็น 0.8 เพื่อความชัวร์
-        fixnet1_clicks = 0
-        while self.exists_in_cache("img/fixnet1.png", similarity=0.8):
-            fixnet1_clicks += 1
-            print(f"[{self.device_id}] [POPUP] fixnet1.png detected (click #{fixnet1_clicks}), clicking...")
-            self.click("img/fixnet1.png", similarity=0.8)
-            sleep(0.5)
-            self._raw_capture()  # จับภาพใหม่เพื่อเช็คซ้ำ (ไม่วนกลับ popup check)
-            if fixnet1_clicks >= 10:
-                print(f"[{self.device_id}] [POPUP] fixnet1.png clicked 10 times, breaking to avoid infinite loop")
-                break
 
         # fixface.bmp: จอสแกนหน้า/ยืนยันตัวตน - กด BACK 1 ครั้งถอยออก (ห้ามกดบนจอ)
         if self.exists_in_cache("img/fixface.bmp", similarity=0.8):
@@ -16346,27 +16333,37 @@ class RangerGearBot(threading.Thread):
             else:
                 self._fixokk_start_time = None
 
-            # === alert2.png Persistence Check (รอค้างครบ 8 วิ ให้ clear app แล้วเปิดใหม่) ===
+            # === alert2.png Persistence Check (รอ LINE GAME WebView โหลด; 12s soft-rotate, 25s clear app) ===
             if self.exists_in_cache("img/alert2.png", similarity=0.8):
+                _a2_timeout = float(config.get("alert2_timeout_sec", 25) or 25)
                 if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
                     self._alert2_start_time = time.time()
-                    print(f"[{self.device_id}] Detected alert2.png... waiting {config.get('alert2_timeout_sec', 15)}s to clear app")
-                elif time.time() - self._alert2_start_time >= float(config.get("alert2_timeout_sec", 15)):
-                    print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {config.get('alert2_timeout_sec', 15)} วินาที! เคลียร์แอพและเข้าใหม่...")
-                    if _webshare_mode():
-                        self._proxy_verified_ok = False
-                        self._proxy_had_fail = True
-                        _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
-                    self._wg_strike("LINE GAME ค้าง")
-                    self.clear_and_restart()
-                    _abort = self._open_app_or_abort("alert2")
-                    if _abort:
-                        return _abort
-                    self._alert2_start_time = None
-                    sleep(3)
-                    continue
+                    self._alert2_soft_rotated = False
+                    print(f"[{self.device_id}] Detected alert2.png... waiting {_a2_timeout:.0f}s to clear app")
+                else:
+                    _a2_elapsed = time.time() - self._alert2_start_time
+                    if _a2_elapsed >= _a2_timeout:
+                        print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {_a2_timeout:.0f} วินาที! เคลียร์แอพและเข้าใหม่...")
+                        if _webshare_mode():
+                            self._proxy_verified_ok = False
+                            self._proxy_had_fail = True
+                            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
+                        self._wg_strike("LINE GAME ค้าง")
+                        self.clear_and_restart()
+                        _abort = self._open_app_or_abort("alert2")
+                        if _abort:
+                            return _abort
+                        self._alert2_start_time = None
+                        self._alert2_soft_rotated = False
+                        sleep(3)
+                        continue
+                    elif _a2_elapsed >= max(8.0, _a2_timeout * 0.48) and not getattr(self, "_alert2_soft_rotated", False):
+                        self._alert2_soft_rotated = True
+                        if _webshare_mode():
+                            _signal_host_vpn_rotate(f"soft-alert2 {self.device_id}")
             else:
                 self._alert2_start_time = None
+                self._alert2_soft_rotated = False
 
             # === White WebView Error Check ("Webpage not available / net::ERR_TIMED_OUT") ===
             # หน้า WebView โหลดไม่ขึ้นจะเป็นพื้นขาวล้วน >= 88% (ไม่ใช่ alert2.png และไม่ใช่ checkline.png)

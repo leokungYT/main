@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 7;
+const BRIDGE_VERSION: u32 = 8;
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -52,6 +52,9 @@ const CRITICAL_GAME_HOST_SUFFIXES: &[&str] = &[
     "linecorp.com",
     "naver.jp",
     "naver.com",
+    "connectivitycheck.gstatic.com",
+    "connectivitycheck.android.com",
+    "clients3.google.com",
 ];
 
 #[derive(Clone, Debug)]
@@ -581,6 +584,39 @@ impl DeviceBridge {
         false
     }
 
+    async fn try_connect_alt_port(proxy_host: &str, alt_port: u16, req: &str) -> Option<TcpStream> {
+        let alt_addr = format!("{}:{}", proxy_host, alt_port);
+        let mut up = match timeout(Duration::from_millis(3000), TcpStream::connect(&alt_addr)).await {
+            Ok(Ok(s)) => s,
+            _ => return None,
+        };
+        let _ = up.set_nodelay(true);
+        let res = timeout(Duration::from_millis(4500), async {
+            up.write_all(req.as_bytes()).await?;
+            let mut resp2 = Vec::with_capacity(512);
+            let mut buf2 = [0u8; 2048];
+            while resp2.len() < 16384 {
+                let n = up.read(&mut buf2).await?;
+                if n == 0 {
+                    break;
+                }
+                resp2.extend_from_slice(&buf2[..n]);
+                if resp2.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Ok::<Vec<u8>, io::Error>(resp2)
+        })
+        .await;
+        if let Ok(Ok(resp2)) = res {
+            let fe2 = resp2.windows(2).position(|w| w == b"\r\n").unwrap_or(resp2.len());
+            if String::from_utf8_lossy(&resp2[..fe2]).contains(" 200 ") {
+                return Some(up);
+            }
+        }
+        None
+    }
+
     async fn open_upstream_connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
         if is_junk_host(host) || !matches!(port, 80 | 443 | 8080 | 8443) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "junk or non-web port"));
@@ -598,10 +634,10 @@ impl DeviceBridge {
             let proxy_cfg = self.current_proxy();
             let addr = format!("{}:{}", proxy_cfg.host, proxy_cfg.port);
 
-            // Phase 1: TCP connect to Webshare proxy itself (5.0s timeout + auto port fallback 9999/80 -> 3128)
+            // Phase 1: TCP connect to Webshare proxy itself (3.0s fail-fast timeout + auto port fallback 9999/80 -> 3128)
             let is_ws_bb = proxy_cfg.raw.contains(".sslip.io:") || proxy_cfg.host.eq_ignore_ascii_case("p.webshare.io");
             let mut active_port = proxy_cfg.port;
-            let mut up = match timeout(Duration::from_millis(5000), TcpStream::connect(&addr)).await {
+            let mut up = match timeout(Duration::from_millis(3000), TcpStream::connect(&addr)).await {
                 Ok(Ok(s)) => s,
                 first_err => {
                     let mut fallback_stream: Option<TcpStream> = None;
@@ -611,7 +647,7 @@ impl DeviceBridge {
                                 continue;
                             }
                             let alt_addr = format!("{}:{}", proxy_cfg.host, alt_port);
-                            if let Ok(Ok(s)) = timeout(Duration::from_millis(3500), TcpStream::connect(&alt_addr)).await {
+                            if let Ok(Ok(s)) = timeout(Duration::from_millis(2500), TcpStream::connect(&alt_addr)).await {
                                 active_port = alt_port;
                                 fallback_stream = Some(s);
                                 break;
@@ -656,12 +692,12 @@ impl DeviceBridge {
             };
             let _ = up.set_nodelay(true);
 
-            // Phase 2: HTTP CONNECT to target host:port
+            // Phase 2: HTTP CONNECT to target host:port (4.5s fail-fast so 2 retries don't exceed 15s game/WebView timeouts)
             let req = format!(
                 "CONNECT {0}:{1} HTTP/1.1\r\nHost: {0}:{1}\r\n{2}Proxy-Connection: keep-alive\r\n\r\n",
                 host, port, proxy_cfg.auth_header
             );
-            let connect_res = timeout(Duration::from_millis(7500), async {
+            let connect_res = timeout(Duration::from_millis(4500), async {
                 up.write_all(req.as_bytes()).await?;
                 let mut resp = Vec::with_capacity(512);
                 let mut buf = [0u8; 2048];
@@ -688,32 +724,8 @@ impl DeviceBridge {
                     }
                     // Thai ISP MDES HTTP-80 DPI returns "HTTP/1.0 302 Moved" on port 80 -> retry instantly on port 3128!
                     if is_ws_bb && active_port == 80 && status_ln.contains(" 302 ") {
-                        let alt_addr = format!("{}:3128", proxy_cfg.host);
-                        if let Ok(Ok(mut up3128)) = timeout(Duration::from_millis(4000), TcpStream::connect(&alt_addr)).await {
-                            let _ = up3128.set_nodelay(true);
-                            let r3128 = timeout(Duration::from_millis(6000), async {
-                                up3128.write_all(req.as_bytes()).await?;
-                                let mut resp2 = Vec::with_capacity(512);
-                                let mut buf2 = [0u8; 2048];
-                                while resp2.len() < 16384 {
-                                    let n = up3128.read(&mut buf2).await?;
-                                    if n == 0 {
-                                        break;
-                                    }
-                                    resp2.extend_from_slice(&buf2[..n]);
-                                    if resp2.windows(4).any(|w| w == b"\r\n\r\n") {
-                                        break;
-                                    }
-                                }
-                                Ok::<Vec<u8>, io::Error>(resp2)
-                            })
-                            .await;
-                            if let Ok(Ok(resp2)) = r3128 {
-                                let fe2 = resp2.windows(2).position(|w| w == b"\r\n").unwrap_or(resp2.len());
-                                if String::from_utf8_lossy(&resp2[..fe2]).contains(" 200 ") {
-                                    return Ok(up3128);
-                                }
-                            }
+                        if let Some(up3128) = Self::try_connect_alt_port(&proxy_cfg.host, 3128, &req).await {
+                            return Ok(up3128);
                         }
                     }
                     last_err = Some(io::Error::new(
@@ -751,6 +763,12 @@ impl DeviceBridge {
                     );
                 }
                 Ok(Err(e)) => {
+                    // If port 80 got reset/closed by Thai ISP DPI, try port 3128 on same proxy IP before rotating
+                    if is_ws_bb && active_port == 80 {
+                        if let Some(up3128) = Self::try_connect_alt_port(&proxy_cfg.host, 3128, &req).await {
+                            return Ok(up3128);
+                        }
+                    }
                     let is_reset = matches!(
                         e.kind(),
                         io::ErrorKind::ConnectionReset
@@ -787,6 +805,11 @@ impl DeviceBridge {
                     }
                 }
                 Err(_) => {
+                    if is_ws_bb && active_port == 80 {
+                        if let Some(up3128) = Self::try_connect_alt_port(&proxy_cfg.host, 3128, &req).await {
+                            return Ok(up3128);
+                        }
+                    }
                     last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "connect timeout"));
                     if !critical_host {
                         target_fail_proxies.insert(proxy_cfg.raw.clone());
@@ -1067,8 +1090,9 @@ fn rotate_for(bridges: &HashMap<String, Arc<DeviceBridge>>, reason: &str) {
         || low.contains("force-stop")
         || low.contains("fixid-15")
         || low.contains("login-failed");
-    let cd = if is_hard { Duration::from_secs(2) } else { Duration::from_secs(12) };
-    let bad_ttl = if is_hard && !low.contains("reroll") {
+    let is_soft_fast = low.contains("soft-");
+    let cd = if is_hard || is_soft_fast { Duration::from_secs(2) } else { Duration::from_secs(12) };
+    let bad_ttl = if (is_hard || is_soft_fast) && !low.contains("reroll") {
         Duration::from_secs(45)
     } else if low.contains("reroll") {
         Duration::ZERO
