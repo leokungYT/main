@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.142"
+BOT_VERSION = "5.9.143"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -2281,7 +2281,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
 
 def _webshare_clear_tproxy(adb_cmd, device_id):
-    """ล้าง iptables LGR_TPROXY + LGR_TPROXY_UDP + ปิด gost เก่าบนอีมูฯ"""
+    """ล้างเฉพาะ iptables LGR_TPROXY + LGR_TPROXY_UDP + rule 10.0.2.2 + gost ที่บอทฉีดไว้ (ไม่แตะ VPN ของผู้ใช้)"""
     prefix = _adb_prefix(adb_cmd, device_id)
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     cmd = (
@@ -2292,12 +2292,136 @@ def _webshare_clear_tproxy(adb_cmd, device_id):
         "iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
+        "iptables -t nat -S POSTROUTING 2>/dev/null | grep \"10\\.0\\.2\\.2\" | sed \"s/^-A /-D /\" | while read r; do iptables -t nat $r 2>/dev/null || true; done; "
         "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true"
     )
     try:
         subprocess.run([*prefix, "shell", f"su -c '{cmd}'"], capture_output=True, timeout=10, check=False, **kw)
     except Exception:
         pass
+
+
+def _cleanup_bot_injected_proxies(adb_cmd, devices, stop_game=False):
+    """ล้างเฉพาะ Proxy / Bridge / iptables ที่บอทฉีดไว้แบบคลีน ๆ (ไม่แตะ VPN ที่ผู้ใช้เปิดเอง)
+    และปิดเกม com.linecorp.LGRGS เพื่อเริ่มใหม่สะอาดเมื่อ stop_game=True"""
+    import concurrent.futures as _cf
+    global _ACTIVE_WEBSHARE_MANAGER
+    try:
+        if _ACTIVE_WEBSHARE_MANAGER is not None:
+            _ACTIVE_WEBSHARE_MANAGER.stop()
+    except Exception:
+        pass
+    if os.name == "nt":
+        _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        for _im in ("ws_proxy_bridge.exe", "ws_proxy_bridge_v3.exe"):
+            try:
+                subprocess.run(["taskkill", "/F", "/IM", _im, "/T"], capture_output=True, timeout=4, check=False, **_kw)
+            except Exception:
+                pass
+    _base_dir = os.path.dirname(os.path.abspath(__file__))
+    for _fn in (".webshare_ports.json", ".webshare_rotate_trigger"):
+        try:
+            _fp = os.path.join(_base_dir, _fn)
+            if os.path.exists(_fp):
+                os.remove(_fp)
+        except Exception:
+            pass
+
+    devs = [d for d in (devices or []) if d]
+    if not devs or not adb_cmd:
+        return
+
+    def _clean_one(dev):
+        _webshare_clear_tproxy(adb_cmd, dev)
+        prefix = _adb_prefix(adb_cmd, dev)
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        for c in (
+            ["shell", "settings", "put", "global", "http_proxy", ":0"],
+            ["shell", "settings", "delete", "global", "http_proxy"],
+            ["shell", "settings", "delete", "global", "https_proxy"],
+            ["shell", "settings", "delete", "global", "global_http_proxy_host"],
+            ["shell", "settings", "delete", "global", "global_http_proxy_port"],
+            ["shell", "settings", "delete", "global", "global_http_proxy_exclusion_list"],
+            ["reverse", "--remove-all"],
+        ):
+            try:
+                subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False, **kw)
+            except Exception:
+                pass
+        if stop_game:
+            try:
+                subprocess.run([*prefix, "shell", "am", "force-stop", "com.linecorp.LGRGS"],
+                               capture_output=True, timeout=8, check=False, **kw)
+            except Exception:
+                pass
+
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=max(1, min(16, len(devs)))) as ex:
+            list(ex.map(_clean_one, devs))
+    except Exception:
+        for d in devs:
+            _clean_one(d)
+    print(f"[CLEAN-PROXY] ล้าง Proxy ที่บอทฉีดไว้บน {len(devs)} จอเรียบร้อย (ไม่แตะ VPN ของผู้ใช้)"
+          + (" + ปิดเกมเตรียมเปิดใหม่แล้ว" if stop_game else ""))
+
+
+def _relaunch_on_config_toggle(parent_gui=None):
+    """หยุดบอทลูก ล้างเฉพาะ Proxy ที่บอทฉีด + ปิดเกม แล้วเปิดโปรแกรมใหม่ทันทีตาม config ล่าสุด"""
+    try:
+        procs = dict(getattr(parent_gui, "_bot_processes", {}) or {})
+        for _dev, _p in procs.items():
+            try:
+                if _p is not None and _p.is_alive():
+                    _p.terminate()
+            except Exception:
+                pass
+        for _dev, _p in procs.items():
+            try:
+                if _p is not None and _p.is_alive():
+                    _p.join(timeout=1.5)
+                    if _p.is_alive():
+                        _p.kill()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    devs = list(getattr(parent_gui, "devices", []) or [])
+    _cleanup_bot_injected_proxies(adb_path, devs, stop_game=True)
+
+    script = os.path.abspath(__file__)
+    clean_args = []
+    skip_next = False
+    for a in sys.argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == "--net-mode":
+            skip_next = True
+            continue
+        if a.startswith("--net-mode="):
+            continue
+        clean_args.append(a)
+
+    child_env = os.environ.copy()
+    child_env.pop("LGR_NET_MODE", None)
+    child_env.pop("LGR_SCREEN_FIX_ROUND", None)
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    try:
+        subprocess.Popen([sys.executable, script] + clean_args,
+                         cwd=os.path.dirname(script), env=child_env, **kwargs)
+    except Exception as e:
+        print(f"[CONFIG] รีสตาร์ทโปรแกรมไม่สำเร็จ: {e}")
+        return False
+
+    try:
+        if parent_gui is not None:
+            parent_gui.destroy()
+    except Exception:
+        pass
+    os._exit(0)
 
 
 def _ensure_frida_server(adb_cmd, device_id=None):
@@ -3994,6 +4118,7 @@ if GUI_AVAILABLE:
         def save(self, close=True):
             """close=False = บันทึกเงียบ ๆ ไม่ปิดหน้าต่าง (ใช้ตอนกดปุ่มตั้งค่าจอ)"""
             try:
+                _prev_direct = int(self.cfg.get("direct_game_only", 0) or 0)
                 for key, var in self.vars.items():
                     self.cfg[key] = 1 if var.get() else 0
                 
@@ -4144,8 +4269,6 @@ if GUI_AVAILABLE:
                 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json"), 'w', encoding='utf-8') as f:
                     json.dump(self.cfg, f, indent=4, ensure_ascii=False)
                 
-                if close:
-                    messagebox.showinfo("สำเร็จ", "บันทึก Config เรียบร้อย!")
                 try:
                     global load_config
                     load_config()
@@ -4154,7 +4277,19 @@ if GUI_AVAILABLE:
                 except Exception as ex:
                     print(ex)
                 self.parent.log("INFO", "✅ Config.json อัพเดทแล้ว")
+
+                _new_direct = int(self.cfg.get("direct_game_only", 0) or 0)
+                if close and (_new_direct != _prev_direct):
+                    self.parent.log("INFO", "🔄 เปลี่ยนโหมด Proxy/Direct -> ล้าง proxy ที่บอทฉีด + ปิดเกม + รีสตาร์ทโปรแกรมใหม่ทันที")
+                    try:
+                        self.destroy()
+                    except Exception:
+                        pass
+                    _relaunch_on_config_toggle(self.parent)
+                    return
+
                 if close:
+                    messagebox.showinfo("สำเร็จ", "บันทึก Config เรียบร้อย!")
                     self.destroy()
             except Exception as e:
                 messagebox.showerror("Error", f"บันทึกไม่สำเร็จ: {e}")
@@ -19413,7 +19548,10 @@ if __name__ == "__main__":
                     _ws_threads.append(_t)
             for _t in _ws_threads:
                 _t.join(timeout=60)
-    elif not _direct_game_only():
+    elif _direct_game_only():
+        # ล้างเฉพาะ Proxy/Bridge/iptables ที่บอทเคยฉีดไว้แบบคลีน ๆ (ไม่แตะ VPN ของผู้ใช้) และปิดเกมก่อนเริ่มใหม่
+        _cleanup_bot_injected_proxies(adb_path, devices, stop_game=True)
+    else:
         for _d in devices:
             _webshare_clear_tproxy(adb_path, _d)
             _emu_clear_proxy(adb_path, _d)

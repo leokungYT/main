@@ -269,5 +269,5 @@
     "login_min_gap_sec": 0,
     "_login_min_gap_sec_hint": "เว้นระยะระหว่าง login บนบอตเดียวกัน (วินาที) - 0 = ไม่หน่วง (เปิดเกมทันที)",
     "wg_auto_gen": 0,
-    "direct_game_only": 0
+    "direct_game_only": 1
 }
