@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.141"
+BOT_VERSION = "5.9.142"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -47,47 +47,105 @@ def _no_proxy_mode():
 _ACTIVE_WEBSHARE_MANAGER = None
 
 
+def _direct_game_only():
+    """direct_game_only=1: ไม่ใช้ Proxy / VPN / Spoof / Bypass เด็ดขาด แค่เข้าเกมตรง ๆ"""
+    try:
+        return bool(int(globals().get("config", {}).get("direct_game_only", 0) or 0))
+    except Exception:
+        return False
+
+
 def _webshare_mode():
+    if _direct_game_only():
+        return False
     return os.environ.get("LGR_NET_MODE", "").strip() == "2"
 
 
-def _signal_host_vpn_rotate(reason=""):
+def _iter_ws_bridge_control_ports(device_id=""):
+    """Discover active ws_proxy_bridge HTTP control ports from both login.py
+    (.webshare_ports.json) and standalone proxy_injector.py (.injector_ports.json)."""
+    if _direct_game_only():
+        return []
+    import glob as _glob
+    import json as _j
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(_script_dir, ".webshare_ports.json"),
+        os.path.join(_script_dir, ".injector_ports.json"),
+    ]
+    try:
+        candidates.extend(sorted(_glob.glob(os.path.join(os.path.dirname(_script_dir), "*", ".injector_ports.json"))))
+    except Exception:
+        pass
+    seen_ports = set()
+    matched_ports = []
+    fallback_ports = []
+    for pf in candidates:
+        if not pf or not os.path.isfile(pf):
+            continue
+        try:
+            with open(pf, "r", encoding="utf-8", errors="replace") as fh:
+                data = _j.load(fh) or {}
+            ctrl = int(data.get("__control_port__", 0) or 0)
+            if ctrl <= 0 or ctrl in seen_ports:
+                continue
+            seen_ports.add(ctrl)
+            if device_id and device_id in data:
+                matched_ports.append(ctrl)
+            else:
+                fallback_ports.append(ctrl)
+        except Exception:
+            pass
+    return matched_ports + fallback_ports
+
+
+def _rotate_ws_bridge_http(reason="", device_id=""):
+    """Rotate proxy via active ws_proxy_bridge HTTP API (same protocol as proxy_injector.py)."""
+    if _direct_game_only():
+        return False
+    reason_s = str(reason or "")[:200]
+    mgr = _ACTIVE_WEBSHARE_MANAGER
+    if mgr is not None:
+        try:
+            mgr.rotate_for(reason_s)
+            return True
+        except Exception:
+            pass
+    try:
+        import urllib.parse as _up
+        import urllib.request as _ur
+        for ctrl_port in _iter_ws_bridge_control_ports(device_id=device_id):
+            url = f"http://127.0.0.1:{ctrl_port}/rotate?reason={_up.quote_plus(reason_s)}"
+            try:
+                with _ur.urlopen(url, timeout=1.5) as resp:
+                    resp.read(64)
+                return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return False
+
+
+def _signal_host_vpn_rotate(reason="", device_id=""):
     """เขียนไฟล์ trigger เพื่อให้ host_wg_rotator.py / windscribe_gui_rotator.py สลับ IP ทันที
-    หรือถ้าอยู่ในโหมด Proxy Webshare (LGR_NET_MODE=2) ให้สั่งสลับ Proxy ใน proxy.txt ทันที
-    - ใช้ตอน login fail / IP โดน block / fixnet / fixnetv3 / alert2 detect
-    - ในโหมด Webshare จะเรียก _ACTIVE_WEBSHARE_MANAGER.rotate_for() ในหน่วยความจำทันที (0ms ไม่มี race กับไฟล์)"""
+    หรือถ้ามี ws_proxy_bridge (โหมด Proxy Webshare หรือ proxy_injector.py) ให้ยิง HTTP /rotate ทันที"""
+    if _direct_game_only():
+        return
     try:
         import os as _os
         _script_dir = _os.path.dirname(_os.path.abspath(__file__))
+        reason_s = str(reason)[:200]
+        if _rotate_ws_bridge_http(reason_s, device_id=device_id):
+            return
         if _webshare_mode():
-            reason_s = str(reason)[:200]
-            mgr = _ACTIVE_WEBSHARE_MANAGER
-            if mgr is not None:
-                mgr.rotate_for(reason_s)
-                return
-            # Worker subprocess: ยิง HTTP /rotate ตรงไปที่ ws_proxy_bridge (0ms ไม่มีดีเลย์/ไม่ชนไฟล์ trigger)
-            try:
-                import json as _j
-                import urllib.parse as _up
-                import urllib.request as _ur
-                _pf = _os.path.join(_script_dir, ".webshare_ports.json")
-                if _os.path.isfile(_pf):
-                    with open(_pf, "r", encoding="utf-8", errors="replace") as _fh:
-                        _ctrl_port = int((_j.load(_fh) or {}).get("__control_port__", 0) or 0)
-                    if _ctrl_port > 0:
-                        _url = f"http://127.0.0.1:{_ctrl_port}/rotate?reason={_up.quote_plus(reason_s)}"
-                        with _ur.urlopen(_url, timeout=1.2) as _resp:
-                            _resp.read(64)
-                        return
-            except Exception:
-                pass
             _ws_trig = _os.path.join(_script_dir, ".webshare_rotate_trigger")
             with open(_ws_trig, "a", encoding="utf-8") as f:
                 f.write(reason_s + "\n")
             return
         _trigger = _os.path.join(_script_dir, ".host_wg_trigger")
         with open(_trigger, "w", encoding="utf-8") as f:
-            f.write(str(reason)[:200])
+            f.write(reason_s)
     except Exception:
         pass
 
@@ -3525,6 +3583,23 @@ if GUI_AVAILABLE:
             scroll_frame = ctk.CTkScrollableFrame(self, width=500, height=500)
             scroll_frame.pack(fill="both", expand=True, padx=20, pady=10)
 
+            # === Direct Mode (ไม่ใช้ Proxy / VPN เด็ดขาด — เข้าเกมเฉย ๆ) ===
+            direct_box = ctk.CTkFrame(scroll_frame, fg_color="#1f2937", corner_radius=8)
+            direct_box.pack(fill="x", padx=6, pady=(6, 8))
+            self.add_switch(
+                direct_box,
+                "🚫 ไม่ใช้ Proxy / VPN เด็ดขาด (เข้าเกมเฉย ๆ ไม่ทำอะไรเลย)",
+                "direct_game_only",
+                default=0,
+            )
+            ctk.CTkLabel(
+                direct_box,
+                text="   เปิด = ข้าม Proxy Webshare, ExpressVPN, WireGuard, WARP และไม่ตั้งค่าเน็ตใด ๆ",
+                font=ctk.CTkFont(size=10),
+                text_color="#9ca3af",
+                anchor="w",
+            ).pack(fill="x", padx=20, pady=(0, 6))
+
             # === Proxy (Webshare) Username / Password (Backbone p.webshare.io:80) ===
             ctk.CTkLabel(scroll_frame, text="🌐 Proxy (Webshare) — ใส่ Username / Password", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(6, 4), anchor="w")
             ws_box = ctk.CTkFrame(scroll_frame, fg_color="#1f232b", corner_radius=8)
@@ -4074,7 +4149,8 @@ if GUI_AVAILABLE:
                 try:
                     global load_config
                     load_config()
-                    ensure_webshare_backbone_file()
+                    if not _direct_game_only():
+                        ensure_webshare_backbone_file()
                 except Exception as ex:
                     print(ex)
                 self.parent.log("INFO", "✅ Config.json อัพเดทแล้ว")
@@ -4309,7 +4385,8 @@ if GUI_AVAILABLE:
                 try:
                     global load_config
                     load_config()
-                    ensure_webshare_backbone_file()
+                    if not _direct_game_only():
+                        ensure_webshare_backbone_file()
                 except Exception as ex:
                     print(ex)
                 self.parent.log("INFO", "✅ Ranger & Gear อัพเดทแล้ว")
@@ -4765,6 +4842,8 @@ if GUI_AVAILABLE:
 
         def _get_proxy_status_display(self):
             try:
+                if _direct_game_only():
+                    return "● Direct (ไม่ใช้ Proxy/VPN)", "#81c784"
                 if _webshare_mode():
                     mgr = _ACTIVE_WEBSHARE_MANAGER
                     if mgr is not None and hasattr(mgr, "get_proxy_stats"):
@@ -5467,12 +5546,20 @@ def load_config():
     #    no_proxy_mode=1 -> kill switch ชนะทุก flag อื่น (รวม wg_enabled=1 ที่ค้างจากรอบเก่า)
     #    wg_enabled=0 -> ข้ามทั้ง resolve + clear + wg_gen (เสียเวลา startup ฟรี)
     #    use_host_vpn=1 -> VPN อยู่บน Windows host - ข้าม resolve + gen ทั้งหมด (ไม่แตะโฟลเดอร์ wg/)
-    if os.environ.get("LGR_NET_MODE", "").strip() == "3":
+    if _direct_game_only():
+        config["wg_enabled"] = 0
+        config["use_host_vpn"] = 0
+        config["windscribe_autostart"] = 0
+        config["warp_autostart"] = 0
+        config["wg_auto_gen"] = 0
+    elif os.environ.get("LGR_NET_MODE", "").strip() == "3":
         config["no_proxy_mode"] = 0
         config["use_host_vpn"] = 0
         config["wg_enabled"] = 1
 
-    if _no_proxy_mode():
+    if _direct_game_only():
+        print("[CONFIG] direct_game_only=1 - ปิด Proxy/VPN ทั้งหมด (เข้าเกมตรง ๆ ไม่ตั้งค่าเครือข่ายใด ๆ)")
+    elif _no_proxy_mode():
         pass
     elif int(config.get("use_host_vpn", 0) or 0):
         print("[CONFIG] use_host_vpn=1 - ข้าม wg_profile resolve + wg_gen (VPN อยู่บน Windows host)")
@@ -5710,6 +5797,8 @@ def reset_network_all(devices):
     wg_enabled=0 (proxy mode): ข้ามทั้งหมด - ไม่ล้าง http_proxy ของ Android
       (ที่ proxy_switcher.py ตั้งไว้ให้ emulator วิ่งผ่าน TOT/ISP ไทย)
     """
+    if _direct_game_only():
+        return
     if not int(config.get("reset_network_on_start", 1) or 0):
         return
     if _no_proxy_mode():
@@ -6390,7 +6479,7 @@ def kill_host_vpn():
     """ปิด Surfshark + Cloudflare WARP บนเครื่องหลักตอนเปิดบอท (ผู้ใช้สั่ง 2026-10-10: ไม่ใช้แล้ว)
     ดึงเน็ตทั้งเครื่องรวมอีมูไปวิ่งผ่าน VPN ซ้อนกับ VPN ในอีมู - + Radmin VPN - ไม่แตะ Tailscale (remote ใช้อยู่)
     config kill_host_vpn=0 ปิด"""
-    if not int(config.get("kill_host_vpn", 1) or 0) or os.name != "nt":
+    if _direct_game_only() or not int(config.get("kill_host_vpn", 1) or 0) or os.name != "nt":
         return
     kw = {'creationflags': 0x08000000}
     def _q(args, t=20):
@@ -6417,6 +6506,8 @@ def kill_host_vpn():
 def warn_host_vpn():
     """เตือนถ้ามี VPN เปิดบนเครื่องหลัก (diag 2026-10-10: WARP+Surfshark+Tailscale+Radmin เปิดพร้อมกัน ตอนที่จอ adb ตายเกือบหมด)
     ไม่ปิดให้เอง - RemoteFileManager อาจใช้ Tailscale/WARP ต่อกับ server"""
+    if _direct_game_only():
+        return
     try:
         r = subprocess.run(["tasklist"], capture_output=True, text=True, timeout=15,
                            **({'creationflags': 0x08000000} if os.name == 'nt' else {}))
@@ -8198,6 +8289,8 @@ class RangerGearBot(threading.Thread):
 
     def _wg_after_refresh(self):
         """wg_after_login: กด refresh แล้ว -> ต่อ VPN ตรงนี้เลย (ส่งไฟล์/เปิดเกมไปด้วยเน็ตปกติแล้ว)"""
+        if _direct_game_only():
+            return
         if int(config.get("use_host_vpn", 0) or 0):
             return   # host VPN mode: ไม่ต่อ WG ในอีมูฯ (host_wg_rotator.py คุม)
         if int(config.get("wg_after_login", 0) or 0):
@@ -8222,6 +8315,8 @@ class RangerGearBot(threading.Thread):
         - disable tunnel ทั้งหมด
         - clear app data (ลบ tunnel config หมด)
         - ใช้ตอน user ย้ายไป ExpressVPN บน Windows แทน"""
+        if _direct_game_only():
+            return
         dev = self.device_id
         if dev in self._WG_CLEARED_DEVICES:
             return
@@ -8255,6 +8350,8 @@ class RangerGearBot(threading.Thread):
         ทำทุกครั้ง (ไม่ใช่เฉพาะตอนเห็น tun): สั่งปิด tunnel -> ฆ่าแอป WireGuard ->
         รอจน Android ไม่มี VPN ค้าง -> รอจนออกเน็ตได้จริง (ping) -> พักให้เน็ตนิ่ง แล้วค่อยไปต่อ
         """
+        if _direct_game_only():
+            return None
         if int(config.get("use_host_vpn", 0) or 0):
             return None   # host VPN mode: VPN อยู่นอกอีมูฯ ไม่แตะ
         if int(config.get("wg_lock", 1) or 0) and not force:
@@ -8293,6 +8390,8 @@ class RangerGearBot(threading.Thread):
         ปิดเกม -> ปิด VPN สนิท -> เปิด VPN ใหม่ -> เปิดเกมใหม่
         ไม่ล้าง shared_prefs (ไฟล์บัญชีที่ส่งเข้าไปยังอยู่ เปิดเกมแล้วเป็นไอดีเดิม)
         คืน True = จัดการแล้ว (ไม่ต้องกด RETRY) ; จอที่ไม่ได้ต่อ VPN / ครบโควตา -> False (กด RETRY แบบเดิม)"""
+        if _direct_game_only():
+            return False
         # host VPN mode: ไม่แตะ VPN ในอีมู แต่บอก host rotator ให้สลับ IP ทันที (trigger-rotate)
         # ให้ bot ยัง return True = "จัดการแล้ว" เพื่อไม่ให้กด RETRY ซ้ำ (รอ host สลับใน 5-10 วิ)
         if int(config.get("use_host_vpn", 0) or 0):
@@ -8381,6 +8480,8 @@ class RangerGearBot(threading.Thread):
     def _wg_auth_failed(self):
         """Authentication failed (fixid) ตอนต่อ VPN -> ด่าน login ของ LINE ไม่รับ IP ของ VPN
         เจอครบ wg_auth_fallback ไอดี (default 2) -> ปิด VPN ของจอนี้ไปจนปิดบอท ใช้เน็ตบ้านแทน (0 = ไม่ปิด)"""
+        if _direct_game_only():
+            return None
         if self._check_blind("wg_auth_failed"):
             return None
         if int(config.get("wg_lock", 1) or 0):
@@ -8439,6 +8540,8 @@ class RangerGearBot(threading.Thread):
 
         auth-fail churn: Authentication failed ไม่ใช่ IP block - log ยืนยัน code 401 ผ่าน probe
         แต่ login reject -> หมุน fingerprint + replay IP เดิมก่อนค่อยสลับ WG"""
+        if _direct_game_only():
+            return False
         # Authentication failed path: churn ก่อน swap
         if _auth_fail_action() == "churn" and any(k in str(reason) for k in (
                 "Authentication failed", "fixid", "login failed")):
@@ -8575,6 +8678,8 @@ class RangerGearBot(threading.Thread):
 
     def _wg_ok(self):
         """ล็อกอินผ่านบนเซิร์ฟเวอร์นี้ -> ล้างตัวนับ (นับเฉพาะครั้งที่ล้มติดกัน) + ยึด IP ไว้ถาวร"""
+        if _direct_game_only():
+            return
         cur = getattr(self, "_wg_conf_applied", None) or getattr(self, "_wg_last_conf", None)
         if cur:
             self.__dict__.setdefault("_wg_strikes", {})[cur] = 0
@@ -8602,6 +8707,8 @@ class RangerGearBot(threading.Thread):
 
     def _wg_failover(self, conf, confirmed=False):
         """เลิกใช้ไฟล์นี้บนจอนี้ (ปล่อยการจอง) -> รอบหน้า _wg_conf_for_device จะจองไฟล์สำรองอันอื่นให้"""
+        if _direct_game_only():
+            return None
         if _no_proxy_mode():
             return None   # KILL_VPN: ไม่มี WG ให้ failover
         if int(config.get("wg_lock", 1) or 0):
@@ -8675,6 +8782,8 @@ class RangerGearBot(threading.Thread):
 
     def _ensure_wireguard(self):
         """ต่อ WireGuard ในอีมูฯ จอนี้ (เรียกก่อนเปิดเกมทุกครั้ง - ต่ออยู่แล้วจะข้ามเร็ว)"""
+        if _direct_game_only():
+            return
         if _no_proxy_mode():
             self._wg_off = True
             return   # KILL_VPN_HARDCODED / no_proxy_mode: ใช้เน็ตเครื่อง/exness VPN - ไม่ต่อ WG ในอีมูฯ
@@ -8753,6 +8862,8 @@ class RangerGearBot(threading.Thread):
         """wg_required (default 1): เปิดเกมได้เฉพาะตอน VPN ต่ออยู่ - เน็ตบ้านเข้าเกมไม่ได้
         ล้างตัวนับที่ทำให้ _ensure_wireguard ยอมแพ้ (_wg_fail / _wg_off / probe) แล้วลองใหม่เรื่อย ๆ
         ครบ wg_required_tries ยังไม่ขึ้น -> RestartTimeoutError (clear + เริ่มใหม่) แทนการเข้าเกมด้วยเน็ตบ้าน"""
+        if _direct_game_only():
+            return
         if _no_proxy_mode():
             # KILL_VPN / no_proxy_mode: 6 ชั้นก่อน login บน IP เดิม
             #   1) _spoof_mobile_network: ปลอม prop ให้รายงาน TYPE_MOBILE + carrier TH
@@ -8922,9 +9033,13 @@ class RangerGearBot(threading.Thread):
 
     def _clear_proxy_for_device(self):
         """Best-effort clean-up for proxy settings when disabled or restarting.
-        (ถ้าอยู่ในโหมด Proxy Webshare จะไม่ลบ proxy ทิ้ง แต่จะตั้ง proxy Webshare ของจอนี้ให้แทน)"""
+        (ถ้าอยู่ในโหมด Proxy Webshare หรือมี proxy_injector.py คุมอยู่ จะไม่ลบ proxy ทิ้ง)"""
+        if _direct_game_only():
+            return True
         if _webshare_mode():
             _webshare_apply_proxy(self.adb_cmd, self.device_id)
+            return True
+        if _iter_ws_bridge_control_ports(device_id=self.device_id):
             return True
         try:
             # ":0" = ล้าง proxy แบบที่ Android ยอมรับแน่นอน (ใส่ "" บางเวอร์ชันไม่ถือว่าล้าง) แล้วลบคีย์ทิ้ง
@@ -9034,39 +9149,43 @@ class RangerGearBot(threading.Thread):
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
-        - โหมด Webshare (Balanced Mode — กันฆ่า socket ดีจนเกิด fixnet/alert2 ลูกโซ่):
-          * ครั้งที่ 1 ใน 25 วิ -> ไม่ตัด socket และไม่ทิ้ง IP ดี (กด RETRY ให้ผ่านก่อน)
-          * ครั้งที่ 2 ใน 25 วิ -> soft-rotate (soft-<tag>, cooldown 2s, drop_active=False) สลับ IP ให้คำขอถัดไปโดยไม่ฆ่าสายที่กำลังโหลดอยู่
-          * ครั้งที่ 3+ ใน 25 วิ -> hard-rotate (alert2-clear, cooldown 2s, drop_active=True) ตัด socket ค้างเก่า + สลับ IP ทันที
-          * ถ้าสลับแบบ hard-drop ไปครบ 4 รอบใน 60 วิแล้วยังติด fixnet วน -> force-stop เปิดแอปใหม่
-        - โหมด ExpressVPN/WG: ซับแรงกระเพื่อมก่อนสลับ (กันสลับยกเครื่อง)
-        คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วง 0.15s ก่อนกด RETRY"""
+        - รอบที่ 1–5 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ตัด IP ดีทิ้ง)
+        - เกิน 5 รอบแล้วยังติดอยู่ (streak >= 6) -> สลับ Proxy ทันทีด้วยหลักการเดียวกับ proxy_injector.py
+          (ส่ง alert2-clear <device_id> ไปที่ ws_proxy_bridge HTTP /rotate ตัด socket ค้าง + เปลี่ยน IP ทันที)
+          รองรับทั้งโหมด Proxy Webshare ใน login.py และกรณีเปิด proxy_injector.py คุมจากภายนอก
+        - ถ้าสลับ Proxy แล้วยังติดซ้ำเกิน ~14 รอบ -> force-stop เปิดแอปใหม่
+        คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วงสั้น ๆ ก่อนกด RETRY"""
+        if _direct_game_only():
+            return False
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 25.0) else 1
+        streak = (streak + 1) if (now - last_ts <= 45.0) else 1
         self._net_popup_streak = streak
         self._net_popup_streak_ts = now
-        if _webshare_mode():
-            if streak == 1:
+
+        has_ws_bridge = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
+        if has_ws_bridge:
+            if streak <= 5:
                 return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            if streak == 2:
-                _signal_host_vpn_rotate(f"soft-{tag} {self.device_id}")
-                return False
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
-            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
-            # นับเฉพาะรอบที่พ้น cooldown 2 วิของ Bridge แล้วเท่านั้น
-            if now - last_rot >= 2.2:
+            # เกิน 5 รอบแล้ว -> ใช้ alert2-clear <device_id> เหมือน BridgeController.rotate() ของ proxy_injector.py
+            if streak == 6 or (now - last_rot >= 2.2 and streak in (6, 9, 12, 14)):
+                reason = f"alert2-clear {self.device_id}"
+                rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
+                if not rotated:
+                    _signal_host_vpn_rotate(reason, device_id=self.device_id)
                 self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 60.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                if hard_cnt >= 4:
-                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบใน 60 วิ) -> เซสชันเกมค้าง เด้ง force-stop เปิดแอปใหม่!")
+                print(f"[{self.device_id}] [NET] ติด {tag} เกิน 5 รอบ (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
+                if hard_cnt >= 4 or streak >= 15:
+                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ) -> force-stop เปิดแอปใหม่!")
                     self._net_hard_rotate_count = 0
                     self._net_popup_streak = 0
                     self._need_restart = True
@@ -9075,12 +9194,16 @@ class RangerGearBot(threading.Thread):
                                       "am", "force-stop", "com.linecorp.LGRGS"])
                     except Exception:
                         pass
-            return True
-        need = 3 if getattr(self, "_wg_past_login", False) else 2
-        if streak >= need:
+                return True
+            return False
+
+        need = 6 if getattr(self, "_wg_past_login", False) else 5
+        if streak > need:
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
+            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
+            return True
         return False
 
     def open_app(self):
@@ -9088,21 +9211,22 @@ class RangerGearBot(threading.Thread):
         self._net_popup_streak = 0
         self._net_popup_streak_ts = 0.0
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
-        self._clear_proxy_for_device()
-        if _webshare_mode():
-            # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
-            # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail) หรือเปิด config proxy_rotate_every_reroll=1
-            if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
-                self._proxy_had_fail = False
-                _signal_host_vpn_rotate(f"reroll {self.device_id}")
-        # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
-        if _no_proxy_mode():
-            self._force_kill_wg_on_emu()
-        elif int(config.get("wg_after_login", 0) or 0):
-            self._wg_down()          # wg_after_login: ส่งไฟล์+ล็อกอินด้วยเน็ตปกติ แล้วค่อยต่อ VPN หลังเข้าเกม
-        else:
-            self._wg_must_be_up()    # wg_enabled: ต่อ VPN แยกของจอนี้ (IP ไม่ซ้ำจออื่น) - ไม่ขึ้นห้ามเปิดเกม
-        sleep(0.5)
+        if not _direct_game_only():
+            self._clear_proxy_for_device()
+            if _webshare_mode():
+                # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
+                # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail) หรือเปิด config proxy_rotate_every_reroll=1
+                if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                    self._proxy_had_fail = False
+                    _signal_host_vpn_rotate(f"reroll {self.device_id}")
+            # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
+            if _no_proxy_mode():
+                self._force_kill_wg_on_emu()
+            elif int(config.get("wg_after_login", 0) or 0):
+                self._wg_down()          # wg_after_login: ส่งไฟล์+ล็อกอินด้วยเน็ตปกติ แล้วค่อยต่อ VPN หลังเข้าเกม
+            else:
+                self._wg_must_be_up()    # wg_enabled: ต่อ VPN แยกของจอนี้ (IP ไม่ซ้ำจออื่น) - ไม่ขึ้นห้ามเปิดเกม
+            sleep(0.5)
         if not self._check_device_identity():
             print(f"[{self.device_id}] [DEVICE-FP] หยุด login: device identity ซ้ำ/clone -> ข้ามไฟล์นี้ไป")
             return False
@@ -13496,18 +13620,21 @@ class RangerGearBot(threading.Thread):
                 best = (max_val, max_loc[0] + tw // 2, max_loc[1] + th // 2, sc)
         return best
 
-    NET_RETRY_ROUNDS = 25   # กดซ้ำสูงสุดต่อรอบ (ห่างกัน ~1.2 วิ = ราว 30 วิ) ก่อนปล่อยให้รอบถัดไปลองต่อ
+    NET_RETRY_ROUNDS = 16   # เกิน 5 รอบจะสลับ Proxy (alert2-clear) และลองต่อสูงสุด 16 รอบก่อนเด้งแอป
 
     def _clear_net_popup_loop(self, first_hit, max_rounds=None):
         """กดป๊อปอัพเน็ตซ้ำ ๆ จนกว่าจะหายไปจากจอ (เน็ตสะดุด RETRY ครั้งเดียวมักไม่พอ)
 
         เรียกหลังจากกดครั้งแรกไปแล้ว: รอ -> จับจอใหม่ -> ยังเห็นอยู่ก็กดอีก วนจนหาย
-        หรือครบ NET_RETRY_ROUNDS แล้วปล่อย (monitor เบื้องหลังจะเก็บต่อ / เกิน limit จะเด้งแอป)
-        """
+        ถ้าเกิน 5 รอบ _maybe_rotate_on_net_popup จะสลับ Proxy (alert2-clear) ให้อัตโนมัติ"""
         rounds = 1
         limit = self.NET_RETRY_ROUNDS if max_rounds is None else max(1, int(max_rounds))
         while rounds < limit:
+            if getattr(self, "_need_restart", False):
+                return False
             sleep(1.2)
+            if getattr(self, "_need_restart", False):
+                return False
             try:
                 self._raw_capture()
             except Exception:
@@ -13515,8 +13642,9 @@ class RangerGearBot(threading.Thread):
             self._netpopup_last_click = 0          # ให้กดซ้ำได้ทันที ไม่ติด cooldown
             hit = self._dismiss_net_popup(self._screen, scales=(getattr(self, "_net_scale", 1.0),))
             if not hit:
-                print(f"[{self.device_id}] [NET] {first_hit} หายแล้วหลังกด {rounds} ครั้ง")
-                return True
+                if not getattr(self, "_need_restart", False):
+                    print(f"[{self.device_id}] [NET] {first_hit} หายแล้วหลังกด {rounds} ครั้ง")
+                return not getattr(self, "_need_restart", False)
             rounds += 1
         print(f"[{self.device_id}] [NET] กด {first_hit} ไป {rounds} ครั้งแล้วยังไม่หาย - ปล่อยให้รอบถัดไป/monitor เก็บต่อ")
         return False
@@ -13575,7 +13703,7 @@ class RangerGearBot(threading.Thread):
         if getattr(self, "_need_restart", False):
             return os.path.basename(path)
         if did_hard:
-            time.sleep(0.15)
+            time.sleep(0.35)
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
         return os.path.basename(path)
@@ -19087,41 +19215,47 @@ if __name__ == "__main__":
 
     print_startup_banner()
     _ensure_img_assets_present()
+    load_config()
 
     # === สลับโหมดอัตโนมัติตามไฟล์ proxy (pc_proxy1..99 หรือ proxy.txt): เจอ = Webshare (2), ไม่เจอ = ExpressVPN (1) ===
     _net_mode = (args.net_mode or os.environ.get("LGR_NET_MODE", "")).strip()
-    _detected_proxy_path = resolve_proxy_file()
+    _detected_proxy_path = None if _direct_game_only() else resolve_proxy_file()
     _detected_proxy_name = os.path.basename(_detected_proxy_path) if _detected_proxy_path else "proxy.txt"
-    if _net_mode not in ("1", "2", "3"):
-        _auto_pool = load_proxy_pool(_detected_proxy_path)
-        _net_mode = "2" if _auto_pool else "1"
-        if _auto_pool:
-            print(f"[NET-MODE] พบ {_detected_proxy_name} ({len(_auto_pool)} รายการ) -> ใช้โหมด 2 = Proxy Webshare")
-        else:
-            print("[NET-MODE] ไม่พบ pc_proxy1..99 / proxy.txt (หรือไฟล์ว่าง) -> สลับกลับไปใช้โหมด 1 = ExpressVPN")
-    os.environ["LGR_NET_MODE"] = _net_mode
-    if _net_mode == "1":
-        print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
-        _ensure_swap_bot_running()
-        _wait_for_host_vpn_ready(timeout_sec=35)
-    elif _net_mode == "2":
-        print(f"[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ {_detected_proxy_name} ล้วน)")
-        # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
-        if os.name == "nt":
-            try:
-                _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
-                subprocess.run(["taskkill", "/F", "/IM", "swap_bot.exe"], capture_output=True, timeout=4, check=False, **_kw)
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command",
-                     "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*swap_bot.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
-                    capture_output=True, timeout=6, check=False, **_kw
-                )
-            except Exception:
-                pass
+    if _direct_game_only():
+        _net_mode = "0"
+        os.environ["LGR_NET_MODE"] = "0"
+        print("[NET-MODE] direct_game_only=1 -> ไม่ใช้ Proxy / ไม่ใช้ VPN เด็ดขาด (เข้าเกมตรง ๆ ไม่ตั้งค่าเครือข่ายใด ๆ)")
     else:
-        print("[NET-MODE] เลือก 3 = WireGuard (เปิดใช้ WireGuard .conf ในอีมูฯ)")
-    if not args.skip_warp:
-        ensure_warp_bootstrap()
+        if _net_mode not in ("1", "2", "3"):
+            _auto_pool = load_proxy_pool(_detected_proxy_path)
+            _net_mode = "2" if _auto_pool else "1"
+            if _auto_pool:
+                print(f"[NET-MODE] พบ {_detected_proxy_name} ({len(_auto_pool)} รายการ) -> ใช้โหมด 2 = Proxy Webshare")
+            else:
+                print("[NET-MODE] ไม่พบ pc_proxy1..99 / proxy.txt (หรือไฟล์ว่าง) -> สลับกลับไปใช้โหมด 1 = ExpressVPN")
+        os.environ["LGR_NET_MODE"] = _net_mode
+        if _net_mode == "1":
+            print("[NET-MODE] โหมด 1 = ExpressVPN (กำลังตรวจสอบ/เปิด swap_bot.py)")
+            _ensure_swap_bot_running()
+            _wait_for_host_vpn_ready(timeout_sec=35)
+        elif _net_mode == "2":
+            print(f"[NET-MODE] โหมด 2 = Proxy Webshare (ข้าม swap_bot.py, ใช้ {_detected_proxy_name} ล้วน)")
+            # ปิด swap_bot.py / swap_bot.exe ที่อาจเปิดค้างอยู่จากรอบก่อน
+            if os.name == "nt":
+                try:
+                    _kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+                    subprocess.run(["taskkill", "/F", "/IM", "swap_bot.exe"], capture_output=True, timeout=4, check=False, **_kw)
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-Command",
+                         "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*swap_bot.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                        capture_output=True, timeout=6, check=False, **_kw
+                    )
+                except Exception:
+                    pass
+        else:
+            print("[NET-MODE] เลือก 3 = WireGuard (เปิดใช้ WireGuard .conf ในอีมูฯ)")
+        if not args.skip_warp:
+            ensure_warp_bootstrap()
     if not args.skip_pip:
         ensure_python_requirements()
 
@@ -19137,8 +19271,6 @@ if __name__ == "__main__":
 
     print(f"=== Auto Ranger+Gear Script v{BOT_VERSION} ===")
     print(f"[VERSION] v{BOT_VERSION} | ไฟล์แก้ล่าสุด {time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(os.path.abspath(__file__))))}")
-    
-    load_config()
     
     # ลบไฟล์ .lock ทั้งหมดตอนเริ่มรัน (ทั้ง backup/ และ temp/)
     cleanup_count = 0
@@ -19281,13 +19413,14 @@ if __name__ == "__main__":
                     _ws_threads.append(_t)
             for _t in _ws_threads:
                 _t.join(timeout=60)
-    else:
+    elif not _direct_game_only():
         for _d in devices:
             _webshare_clear_tproxy(adb_path, _d)
             _emu_clear_proxy(adb_path, _d)
 
     # === ล้างเน็ตทุกจอก่อนเริ่ม: ปิด VPN (WireGuard) ที่ค้าง + ล้าง proxy ค้าง แล้วเช็คว่าออกเน็ตได้ ===
-    reset_network_all(devices)
+    if not _direct_game_only():
+        reset_network_all(devices)
 
     # === ไฟล์ WireGuard ไม่พอจำนวนจอ -> สร้างเพิ่มอัตโนมัติจาก Key Pair ที่มี (wg_gen.py) ===
     # use_host_vpn=1: VPN อยู่บน Windows host - ข้าม auto-gen ทั้งหมด (ไม่แตะโฟลเดอร์ wg/)

@@ -43,6 +43,21 @@ if !UPDATE_COUNT! GTR 0 (
 )
 
 :start_program
+set "DIRECT_GAME_ONLY=0"
+if exist "%~dp0configmain.json" (
+    for /f "usebackq delims=" %%D in (`python -c "import json; c=json.load(open('configmain.json',encoding='utf-8')); print(1 if int(c.get('direct_game_only',0) or 0) else 0)" 2^>nul`) do set "DIRECT_GAME_ONLY=%%D"
+)
+if "!DIRECT_GAME_ONLY!"=="1" (
+    echo.
+    echo =========================================
+    echo   direct_game_only=1 -^> Direct Mode ^(No Proxy / No VPN^)
+    echo =========================================
+    echo.
+    set "LGR_NET_MODE=0"
+    python login.py
+    goto after_run
+)
+
 set "SEL_DIR=%~dp0proxy-selected"
 set "SEL_FILE=%SEL_DIR%\selected.txt"
 set "SPLIT_DIR=%~dp0proxy-split"
@@ -202,6 +217,7 @@ if not "!FOUND_PROXY!"=="" (
     set "LGR_NET_MODE=1"
     python login.py --net-mode 1
 )
+:after_run
 echo.
 echo =========================================
 echo       python login.py ended / error
