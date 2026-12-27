@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.143"
+BOT_VERSION = "5.9.144"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14166,6 +14166,45 @@ class RangerGearBot(threading.Thread):
                         or self.exists_in_cache("img/fixgems.png", similarity=0.8)):
                     print(f"[{self.device_id}] [POPUP] fixnewgacha - หายแล้วหลังกด {_try+1} ครั้ง")
                     break
+
+        # fixlevel1.bmp (LEVEL UP): หาลอยตลอด — ถ้าเจอค้างเกิน 10 วิ ให้กด fixlevel2.bmp รัว ๆ จนกว่า fixlevel1.bmp จะหาย แล้วค่อยไปทำงานต่อ
+        if os.path.exists("img/fixlevel1.bmp") and self.exists_in_cache("img/fixlevel1.bmp", similarity=0.8):
+            _fl_t0 = getattr(self, "_popups_fixlevel1_start", None)
+            _fl_wait = float(config.get("fixlevel1_timeout_sec", 10) or 10)
+            if _fl_t0 is None:
+                self._popups_fixlevel1_start = time.time()
+                print(f"[{self.device_id}] [POPUP] พบ fixlevel1.bmp - จับเวลา {_fl_wait:.0f} วิ...")
+            elif time.time() - _fl_t0 >= _fl_wait:
+                print(f"[{self.device_id}] [POPUP] ⚠️ fixlevel1.bmp ค้างเกิน {_fl_wait:.0f} วิ! กด fixlevel2.bmp รัวๆ จนกว่าจะหาย...")
+                _fl_clicks = 0
+                _fl_last_pos = None
+                _fl_deadline = time.time() + float(config.get("fixlevel2_spam_max_sec", 30) or 30)
+                while getattr(self, "_running", True) and time.time() < _fl_deadline:
+                    _fl2_pos = None
+                    if self._screen_color is not None and os.path.exists("img/fixlevel2.bmp"):
+                        _pts = ImgSearchADB(self._screen_color, "img/fixlevel2.bmp", threshold=0.80)
+                        if _pts:
+                            _fl2_pos = _pts[0]
+                    if not _fl2_pos and os.path.exists("img/fixlevel2.bmp"):
+                        _fl2_pos = self._find_in_screen("img/fixlevel2.bmp", 0.78)
+                        if not _fl2_pos and self._screen is not None:
+                            _bm = self._best_match_any(self._screen, "img/fixlevel2.bmp", self.NET_SCALES)
+                            if _bm and _bm[0] >= 0.72:
+                                _fl2_pos = (_bm[1], _bm[2])
+                    if _fl2_pos:
+                        _fl_last_pos = _fl2_pos
+                    _tap_pos = _fl2_pos or _fl_last_pos
+                    if _tap_pos:
+                        _fl_clicks += 1
+                        self.tap(_tap_pos[0], _tap_pos[1])
+                    sleep(0.2)
+                    self._raw_capture()
+                    if not self.exists_in_cache("img/fixlevel1.bmp", similarity=0.8):
+                        print(f"[{self.device_id}] [POPUP] fixlevel1.bmp หายแล้วหลังกด fixlevel2.bmp {_fl_clicks} ครั้ง -> ทำงานต่อ")
+                        break
+                self._popups_fixlevel1_start = None
+        else:
+            self._popups_fixlevel1_start = None
 
         # fixnetv3.png: Global Network Popup Check (Special coordinates 472, 361)
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
