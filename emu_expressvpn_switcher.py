@@ -36,7 +36,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -85,8 +85,125 @@ def adb_run(adb_cmd, device_id, args, timeout=10, binary=False):
     return subprocess.run(cmd, capture_output=True, timeout=timeout, check=False, **kw)
 
 
+_MUMU_MANAGER_CACHE = None
+_MUMU_VFLAG_OK = {"ok": None}
+
+
+def find_mumu_manager():
+    global _MUMU_MANAGER_CACHE
+    if _MUMU_MANAGER_CACHE and os.path.exists(_MUMU_MANAGER_CACHE):
+        return _MUMU_MANAGER_CACHE
+    candidates = [
+        r"C:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
+        r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe",
+        r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuManager.exe",
+        r"C:\Program Files\Netease\MuMuPlayer\nx_main\MuMuManager.exe",
+        r"D:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
+        r"D:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe",
+        r"D:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuManager.exe",
+        r"E:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
+    ]
+    try:
+        r = subprocess.run(
+            ["wmic", "process", "where", "name like 'MuMu%'", "get", "ExecutablePath"],
+            capture_output=True, text=True, timeout=6, check=False, creationflags=CREATION_FLAGS,
+        )
+        for ln in (r.stdout or "").splitlines():
+            s = ln.strip()
+            if s.lower().endswith(".exe") and os.path.exists(s):
+                d = os.path.dirname(s)
+                for r0 in (d, os.path.dirname(d)):
+                    for sub in ("MuMuManager.exe", os.path.join("nx_main", "MuMuManager.exe"), os.path.join("shell", "MuMuManager.exe")):
+                        cand = os.path.join(r0, sub)
+                        if os.path.exists(cand):
+                            candidates.insert(0, cand)
+    except Exception:
+        pass
+    for p in candidates:
+        if os.path.exists(p):
+            _MUMU_MANAGER_CACHE = p
+            return p
+    return None
+
+
+def mumu_running_adb_ports():
+    mgr = find_mumu_manager()
+    if not mgr:
+        return []
+    flags = ("-v", "--vmindex", "-vmindex")
+    ok = _MUMU_VFLAG_OK.get("ok")
+    if ok:
+        flags = (ok,) + tuple(f for f in flags if f != ok)
+    data = None
+    for fl in flags:
+        try:
+            r = subprocess.run([mgr, "info", fl, "all"], capture_output=True, text=True, timeout=12, check=False, creationflags=CREATION_FLAGS)
+            s = (r.stdout or "").strip()
+            if "OVERVIEW:" in s and "USAGE:" in s:
+                continue
+            if s.startswith("{") or s.startswith("["):
+                data = json.loads(s)
+                _MUMU_VFLAG_OK["ok"] = fl
+                break
+        except Exception:
+            pass
+    if data is None:
+        return []
+    if isinstance(data, dict) and ("index" in data or "name" in data) and not any(str(k).isdigit() for k in data.keys()):
+        items = [data]
+    elif isinstance(data, dict):
+        items = [v for v in data.values() if isinstance(v, dict)]
+    elif isinstance(data, list):
+        items = [v for v in data if isinstance(v, dict)]
+    else:
+        items = []
+    ports = []
+    for v in items:
+        running = bool(
+            v.get("is_process_started")
+            or v.get("is_android_started")
+            or str(v.get("player_state", "")).lower() in ("start_finished", "starting", "running")
+        )
+        if running and v.get("adb_port"):
+            try:
+                ports.append(int(v["adb_port"]))
+            except Exception:
+                pass
+    return ports
+
+
+def _device_adb_port(dev):
+    if not dev:
+        return None
+    try:
+        if dev.startswith("emulator-"):
+            return int(dev.replace("emulator-", "")) + 1
+        if dev.startswith("127.0.0.1:"):
+            return int(dev.split(":", 1)[1])
+    except ValueError:
+        return None
+    return None
+
+
+def _read_vm_boot_id(adb_cmd, dev):
+    try:
+        r = adb_run(adb_cmd, dev, ["shell", "cat", "/proc/sys/kernel/random/boot_id"], timeout=3)
+        bid = (r.stdout or "").strip()
+        if bid and len(bid) >= 16:
+            return bid
+    except Exception:
+        pass
+    return None
+
+
 def scan_mumu_devices(adb_cmd):
-    """สแกนพอร์ต MuMu (5555-5755 เลขคี่) + adb devices คืนรายชื่อจอที่ online"""
+    """สแกนพอร์ต MuMu ทั้งหมด (5555-5755 เลขคี่ + MuMu12 16384+32*i + adb_port จาก MuMuManager) และกรองตัวซ้ำด้วย port + boot_id"""
+    ports_set = set(range(5555, 5756, 2))
+    for i in range(50):
+        ports_set.add(16384 + 32 * i)
+    for p in mumu_running_adb_ports():
+        ports_set.add(p)
+
     def _probe(port):
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.18):
@@ -95,8 +212,8 @@ def scan_mumu_devices(adb_cmd):
             return None
 
     open_ports = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=40) as ex:
-        for p in ex.map(_probe, range(5555, 5756, 2)):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as ex:
+        for p in ex.map(_probe, sorted(ports_set)):
             if p is not None:
                 open_ports.append(p)
 
@@ -113,23 +230,53 @@ def scan_mumu_devices(adb_cmd):
             pass
 
     if open_ports:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
             list(ex.map(_connect, open_ports))
 
     r = adb_run(adb_cmd, None, ["devices"], timeout=8)
-    devs = []
+    raw_devs = []
     for ln in (r.stdout or "").splitlines():
         parts = ln.strip().split()
         if len(parts) >= 2 and parts[1] == "device":
-            devs.append(parts[0])
-    if any(d.startswith("emulator-") for d in devs):
-        devs = [d for d in devs if not d.startswith("127.0.0.1:")]
+            raw_devs.append(parts[0])
+
+    emu_list = [d for d in raw_devs if d.startswith("emulator-")]
+    tcp_list = [d for d in raw_devs if d.startswith("127.0.0.1:")]
+    emu_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+
+    candidate_tcp = [d for d in tcp_list if _device_adb_port(d) not in emu_ports]
+    dup_tcp_by_boot = set()
+    if emu_list and candidate_tcp:
+        emu_boot_ids = set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(emu_list) + len(candidate_tcp))) as ex:
+            ef = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in emu_list}
+            tf = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in candidate_tcp}
+            for f in concurrent.futures.as_completed(ef):
+                bid = f.result()
+                if bid:
+                    emu_boot_ids.add(bid)
+            for f, d in tf.items():
+                bid = f.result()
+                if bid and bid in emu_boot_ids:
+                    dup_tcp_by_boot.add(d)
+
+    devs = []
+    seen = set()
+    for d in raw_devs:
+        if d in seen:
+            continue
+        if d.startswith("127.0.0.1:"):
+            p = _device_adb_port(d)
+            if p in emu_ports or d in dup_tcp_by_boot:
+                continue
+        seen.add(d)
+        devs.append(d)
 
     def _sort_key(d):
         digits = "".join(ch for ch in d if ch.isdigit())
         return (int(digits) if digits else 999999, d)
 
-    return sorted(set(devs), key=_sort_key)
+    return sorted(devs, key=_sort_key)
 
 
 # ---------------------------------------------------------------------------
