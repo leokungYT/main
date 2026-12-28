@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.144"
+BOT_VERSION = "5.9.145"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -813,11 +813,11 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    _raw_port = cfg.get("webshare_port", 80)
+    _raw_port = cfg.get("webshare_port", 3128)
     try:
-        bb_port = int(_raw_port or 80)
+        bb_port = int(_raw_port or 3128)
     except Exception:
-        bb_port = 80
+        bb_port = 3128
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = []
@@ -846,11 +846,11 @@ def test_webshare_credentials(username, password, ip_index=1, timeout_sec=8.0):
     p = str(password or "").strip()
     if not u or not p:
         return False, "กรุณากรอก Username และ Password", 0
-    _raw_port = config.get("webshare_port", 80)
+    _raw_port = config.get("webshare_port", 3128)
     try:
-        bb_port = int(_raw_port or 80)
+        bb_port = int(_raw_port or 3128)
     except Exception:
-        bb_port = 80
+        bb_port = 3128
     t0 = _t.monotonic()
     s = None
     try:
@@ -3759,7 +3759,7 @@ if GUI_AVAILABLE:
             self.ws_ip_count_entry = ctk.CTkEntry(ws_r3, width=75)
             self.ws_ip_count_entry.insert(0, str(self.cfg.get("webshare_ip_count", 1000) or 1000))
             self.ws_ip_count_entry.pack(side="left")
-            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:80)", font=ctk.CTkFont(size=11), text_color="gray").pack(side="left", padx=8)
+            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:3128)", font=ctk.CTkFont(size=11), text_color="gray").pack(side="left", padx=8)
 
             self.ws_uid_only_var = ctk.BooleanVar(value=bool(int(self.cfg.get("proxy_game_uid_only", 0) if self.cfg.get("proxy_game_uid_only", 0) is not None else 0)))
             ctk.CTkSwitch(
@@ -3778,7 +3778,7 @@ if GUI_AVAILABLE:
                     _idx = max(1, int(self.ws_ip_start_entry.get().strip() or 1))
                 except Exception:
                     _idx = 1
-                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:80...", text_color="#38bdf8")
+                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:3128...", text_color="#38bdf8")
                 def _bg():
                     ok, info, ms = test_webshare_credentials(_u, _p, ip_index=_idx)
                     if ok:

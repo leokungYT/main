@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.23"
+BOT_VERSION = "3.2.24"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -302,7 +302,7 @@ if GUI_AVAILABLE:
             self.ws_ip_count_entry = ctk.CTkEntry(ws_r3, width=68)
             self.ws_ip_count_entry.insert(0, str(config.get("webshare_ip_count", 1000) or 1000))
             self.ws_ip_count_entry.pack(side="left")
-            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:80)", font=ctk.CTkFont(size=10), text_color="gray").pack(side="left", padx=6)
+            ctk.CTkLabel(ws_r3, text="IP (p.webshare.io:3128)", font=ctk.CTkFont(size=10), text_color="gray").pack(side="left", padx=6)
 
             self.ws_uid_only_var = ctk.BooleanVar(value=bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0)))
             ctk.CTkSwitch(
@@ -321,7 +321,7 @@ if GUI_AVAILABLE:
                     _idx = max(1, int(self.ws_ip_start_entry.get().strip() or 1))
                 except Exception:
                     _idx = 1
-                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:80...", text_color="#38bdf8")
+                self.ws_test_status.configure(text="กำลังทดสอบ p.webshare.io:3128...", text_color="#38bdf8")
                 def _bg():
                     ok, info, ms = test_webshare_credentials(_u, _p, ip_index=_idx)
                     if ok:
@@ -1780,11 +1780,11 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         cnt = max(1, min(5000, int(ip_count if ip_count is not None else (cfg.get("webshare_ip_count", 1000) or 1000))))
     except Exception:
         cnt = 1000
-    _raw_port = cfg.get("webshare_port", 80)
+    _raw_port = cfg.get("webshare_port", 3128)
     try:
-        bb_port = int(_raw_port or 80)
+        bb_port = int(_raw_port or 3128)
     except Exception:
-        bb_port = 80
+        bb_port = 3128
     out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = []
@@ -1813,11 +1813,11 @@ def test_webshare_credentials(username, password, ip_index=1, timeout_sec=8.0):
     p = str(password or "").strip()
     if not u or not p:
         return False, "กรุณากรอก Username และ Password", 0
-    _raw_port = config.get("webshare_port", 80)
+    _raw_port = config.get("webshare_port", 3128)
     try:
-        bb_port = int(_raw_port or 80)
+        bb_port = int(_raw_port or 3128)
     except Exception:
-        bb_port = 80
+        bb_port = 3128
     t0 = _t.monotonic()
     s = None
     try:
