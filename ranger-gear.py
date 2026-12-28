@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.21"
+BOT_VERSION = "3.2.22"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -4642,9 +4642,10 @@ class RangerGearBot(threading.Thread):
             return os.path.basename(path)
         # จงใจไม่ให้การกดนี้นับเป็น activity (เหมือน bot-tiket): ถ้าเน็ตหลุดวนไม่จบ
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
+        if self._maybe_rotate_on_net_popup("fixnet"):
+            sleep(0.15)
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
-        self._maybe_rotate_on_net_popup("fixnet")
         return os.path.basename(path)
     def _popup_monitor_loop(self):
         """Background thread to monitor fixnetv3.png - reuses main thread's screen to save CPU"""
@@ -4702,7 +4703,8 @@ class RangerGearBot(threading.Thread):
                         if max_val >= 0.8:
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-                            self._maybe_rotate_on_net_popup("fixnetv3")
+                            if self._maybe_rotate_on_net_popup("fixnetv3"):
+                                time.sleep(0.15)
                             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
@@ -5476,41 +5478,83 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
-        if _webshare_mode():
-            self._proxy_verified_ok = False
-            self._proxy_had_fail = True
-            _signal_host_vpn_rotate(f"{tag} {self.device_id}")
-            return
+        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง (sync 1:1 กับ login.py v5.9.144):
+        - รอบที่ 1–5 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ตัด IP ดีทิ้ง)
+        - เกิน 5 รอบแล้วยังติดอยู่ (streak >= 6) -> ส่ง alert2-clear <device_id> ไปที่ ws_proxy_bridge
+          ตัด socket ค้าง + เปลี่ยน IP ทันที
+        - ถ้าสลับ Proxy แล้วยังติดซ้ำเกิน 4 รอบ (หรือ streak >= 15) -> force-stop เปิดแอปใหม่"""
+        if _direct_game_only():
+            return False
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 35.0) else 1
+        streak = (streak + 1) if (now - last_ts <= 45.0) else 1
         self._net_popup_streak = streak
         self._net_popup_streak_ts = now
-        need = 3 if getattr(self, "_wg_past_login", False) else 2
-        if streak >= need:
+
+        has_ws_bridge = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
+        if has_ws_bridge:
+            if streak <= 5:
+                return False
+            self._proxy_verified_ok = False
+            self._proxy_had_fail = True
+            last_rot = getattr(self, "_net_last_rot_ts", 0.0)
+            if streak == 6 or (now - last_rot >= 2.2 and streak in (6, 9, 12, 14)):
+                reason = f"alert2-clear {self.device_id}"
+                rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
+                if not rotated:
+                    _signal_host_vpn_rotate(reason, device_id=self.device_id)
+                self._net_last_rot_ts = now
+                hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
+                hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
+                self._net_hard_rotate_count = hard_cnt
+                self._net_hard_rotate_ts = now
+                print(f"[{self.device_id}] [NET] ติด {tag} เกิน 5 รอบ (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
+                if hard_cnt >= 4 or streak >= 15:
+                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ) -> force-stop เปิดแอปใหม่!")
+                    self._net_hard_rotate_count = 0
+                    self._net_popup_streak = 0
+                    self._need_restart = True
+                    try:
+                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
+                                      "am", "force-stop", "com.linecorp.LGRGS"])
+                    except Exception:
+                        pass
+                return True
+            return False
+
+        need = 6 if getattr(self, "_wg_past_login", False) else 5
+        if streak > need:
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
+            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
+            return True
+        return False
 
     def open_app(self):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         self.last_activity_time = time.time()
+        self._net_popup_streak = 0
+        self._net_popup_streak_ts = 0.0
         self._wg_past_login = False
-        # โหมด Proxy Webshare -> ชี้อีมูไป bridge ทุกครั้งก่อนเปิดเกม (idempotent) + คง IP ดีไว้เว้นแต่รอบก่อนมีปัญหา
-        if _webshare_mode():
-            _webshare_apply_proxy(self.adb_cmd, self.device_id)
-            if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
-                self._proxy_had_fail = False
-                _signal_host_vpn_rotate(f"reroll {self.device_id}")
-        # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
-        # (บางจอ WG app เปิดค้าง popup ทับเกม + tunnel 'lgr' ยัง config ค้าง)
-        if _no_proxy_mode():
-            self._force_kill_wg_on_emu()
-        elif int(config.get("wg_after_login", 0) or 0):
-            self._wg_down()          # wg_after_login: ส่งไฟล์+ล็อกอินด้วยเน็ตปกติ แล้วค่อยต่อ VPN หลังเข้าเกม
-        else:
-            self._wg_must_be_up()    # wg_enabled: ต่อ VPN แยกของจอนี้ (IP ไม่ซ้ำจออื่น) - ไม่ขึ้นห้ามเปิดเกม
+        if not _direct_game_only():
+            # โหมด Proxy Webshare -> ชี้อีมูไป bridge (ถ้าไม่ได้ใช้โหมด UID-only) + คง IP ดีไว้เว้นแต่รอบก่อนมีปัญหา
+            if _webshare_mode():
+                _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
+                if not _uid_only_mode:
+                    _webshare_apply_proxy(self.adb_cmd, self.device_id)
+                if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                    self._proxy_had_fail = False
+                    _signal_host_vpn_rotate(f"reroll {self.device_id}", device_id=self.device_id)
+            # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
+            if _no_proxy_mode():
+                self._force_kill_wg_on_emu()
+            elif int(config.get("wg_after_login", 0) or 0):
+                self._wg_down()
+            else:
+                self._wg_must_be_up()
         attempt = 0
         while attempt < 5:
             attempt += 1
@@ -6766,29 +6810,19 @@ class RangerGearBot(threading.Thread):
             finally:
                 self._in_net_check = False
 
-        # fixnet.png: เช็คตลอดเจอก็กดรัวๆ ไม่มีหยุดจนกว่าจะหายไป
-        fixnet_clicks = 0
-        while self.exists_in_cache("img/fixnet.png", similarity=0.8):
-            fixnet_clicks += 1
-            print(f"[{self.device_id}] [POPUP] fixnet.png detected (click #{fixnet_clicks}), clicking...")
-            self.click("img/fixnet.png", similarity=0.8)
-            sleep(0.5)
-            self._raw_capture()
-            if fixnet_clicks >= 10:
-                print(f"[{self.device_id}] [POPUP] fixnet.png clicked 10 times, breaking to avoid infinite loop")
-                break
-
-        # fixnet1.png: วนเช็คซ้ำจนกว่าจะไม่เจอ (re-capture ทุกรอบ) - ปรับ similarity เป็น 0.8 เพื่อความชัวร์
-        fixnet1_clicks = 0
-        while self.exists_in_cache("img/fixnet1.png", similarity=0.8):
-            fixnet1_clicks += 1
-            print(f"[{self.device_id}] [POPUP] fixnet1.png detected (click #{fixnet1_clicks}), clicking...")
-            self.click("img/fixnet1.png", similarity=0.8)
-            sleep(0.5)
-            self._raw_capture()  # จับภาพใหม่เพื่อเช็คซ้ำ (ไม่วนกลับ popup check)
-            if fixnet1_clicks >= 10:
-                print(f"[{self.device_id}] [POPUP] fixnet1.png clicked 10 times, breaking to avoid infinite loop")
-                break
+        # fixnet.png / fixnet1.png / fixplay.png: รวมส่งผ่าน path เดียว (_dismiss_net_popup + _clear_net_popup_loop)
+        if ((self.exists_in_cache("img/fixplay.png", similarity=0.8)
+             or self.exists_in_cache("img/fixnet.png", similarity=0.8)
+             or self.exists_in_cache("img/fixnet1.png", similarity=0.8))
+                and not getattr(self, "_in_net_check", False)):
+            self._in_net_check = True
+            try:
+                self._netpopup_last_click = 0
+                _hit = self._dismiss_net_popup(self._screen, scales=self.NET_SCALES)
+                if _hit:
+                    self._clear_net_popup_loop(_hit)
+            finally:
+                self._in_net_check = False
 
         # fixface.bmp: จอสแกนหน้า/ยืนยันตัวตน - กด BACK 1 ครั้งถอยออก (ห้ามกดบนจอ)
         if self.exists_in_cache("img/fixface.bmp", similarity=0.8):
@@ -8181,18 +8215,16 @@ class RangerGearBot(threading.Thread):
                     self._in_net_check = False
                 continue
 
-            # fixnet1.png: วนเช็คซ้ำจนกว่าจะไม่เจอ (ปรับ similarity 0.8)
-            fixnet1_login_clicks = 0
-            while self.exists_in_cache("img/fixnet1.png", similarity=0.8):
-                fixnet1_login_clicks += 1
-                print(f"[{self.device_id}] [POPUP] fixnet1.png detected in login loop (click #{fixnet1_login_clicks}), clicking...")
-                self.click("img/fixnet1.png", similarity=0.8)
-                sleep(1.5)
-                self.capture_screen()  # จับภาพใหม่เพื่อเช็คซ้ำ
-                if fixnet1_login_clicks >= 10:
-                    print(f"[{self.device_id}] [POPUP] fixnet1.png clicked 10 times in login, breaking")
-                    break
-            if fixnet1_login_clicks > 0:
+            # fixnet1.png: ส่งผ่าน _dismiss_net_popup + _clear_net_popup_loop เพื่อคุมการสลับ Proxy ทางเดียว
+            if self.exists_in_cache("img/fixnet1.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
+                self._in_net_check = True
+                try:
+                    self._netpopup_last_click = 0
+                    _hit = self._dismiss_net_popup(self._screen, scales=self.NET_SCALES)
+                    if _hit:
+                        self._clear_net_popup_loop(_hit)
+                finally:
+                    self._in_net_check = False
                 continue
 
             # fixnetv3.png Check in login loop
@@ -8200,7 +8232,8 @@ class RangerGearBot(threading.Thread):
                 continue                      # ปิดเกม + ปิด/เปิด VPN + เปิดเกมใหม่แล้ว (wg_once=1 จะไม่ทำ -> กดแบบเดิม)
             if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
-                self._maybe_rotate_on_net_popup("fixnetv3")
+                if self._maybe_rotate_on_net_popup("fixnetv3"):
+                    sleep(0.15)
                 self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                 sleep(0.5)
                 continue
@@ -8225,17 +8258,17 @@ class RangerGearBot(threading.Thread):
             else:
                 self._fixokk_start_time = None
 
-            # === alert2.png Persistence Check (รอค้างครบ 15 วิ ให้ clear app แล้วเปิดใหม่) ===
+            # === alert2.png Persistence Check (รอค้างครบ 25 วิ ให้ clear app แล้วเปิดใหม่ - เหมือน login.py v5.9.141+) ===
             if self.exists_in_cache("img/alert2.png", similarity=0.8):
                 if not hasattr(self, '_alert2_start_time') or self._alert2_start_time is None:
                     self._alert2_start_time = time.time()
-                    print(f"[{self.device_id}] Detected alert2.png... waiting 15s to clear app")
-                elif time.time() - self._alert2_start_time >= 15:
-                    print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ 15 วินาที! เคลียร์แอพและเข้าใหม่...")
+                    print(f"[{self.device_id}] Detected alert2.png... waiting 25s to clear app")
+                elif time.time() - self._alert2_start_time >= 25:
+                    print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ 25 วินาที! เคลียร์แอพและเข้าใหม่...")
                     if _webshare_mode():
                         self._proxy_verified_ok = False
                         self._proxy_had_fail = True
-                        _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
+                        _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
                     self.open_app()
