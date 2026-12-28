@@ -9,6 +9,7 @@ LGR Emu ExpressVPN Switcher (Fixnet1 Auto-Recovery Tool)
 """
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import random
@@ -36,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -46,9 +47,27 @@ DEFAULT_EVPN_PKG = "com.expressvpn.vpn"
 BASE_W, BASE_H = 960, 540
 NET_SCALES = (0.75, 0.85, 1.0, 1.15, 1.25)
 
-DEFAULT_COUNTRIES = (
+_OLD_DEFAULT_COUNTRIES_V1 = (
     "Singapore, Japan, Hong Kong, Taiwan, South Korea, "
     "Malaysia, Vietnam, Thailand, Indonesia, Philippines, Australia"
+)
+
+# ประเทศลึก / คนใช้น้อย ~90+ ประเทศใน ExpressVPN (ลด IP ชนกันทั้งในเครื่องเดียวและข้ามเครื่อง)
+DEFAULT_COUNTRIES = (
+    "Albania, Algeria, Andorra, Argentina, Armenia, Austria, Azerbaijan, "
+    "Bahamas, Bangladesh, Barbados, Belarus, Belgium, Belize, Bermuda, Bhutan, Bolivia, "
+    "Bosnia and Herzegovina, Brazil, Brunei, Bulgaria, Cambodia, Cayman Islands, "
+    "Chile, Colombia, Costa Rica, Croatia, Cyprus, Czechia, Denmark, "
+    "Dominican Republic, Ecuador, Egypt, El Salvador, Estonia, Finland, "
+    "Georgia, Ghana, Gibraltar, Greece, Greenland, Guatemala, Honduras, Hungary, "
+    "Iceland, Indonesia, Ireland, Isle of Man, Israel, Jamaica, Jersey, Jordan, "
+    "Kazakhstan, Kenya, Kyrgyzstan, Laos, Latvia, Lebanon, Liechtenstein, "
+    "Lithuania, Luxembourg, Macau, Malaysia, Malta, Mexico, Moldova, Monaco, "
+    "Mongolia, Montenegro, Morocco, Myanmar, Nepal, New Zealand, North Macedonia, "
+    "Norway, Pakistan, Panama, Paraguay, Peru, Philippines, Poland, Portugal, "
+    "Puerto Rico, Qatar, Romania, Serbia, Slovakia, Slovenia, South Africa, "
+    "Spain, Sri Lanka, Sweden, Switzerland, Taiwan, Thailand, Trinidad and Tobago, "
+    "Tunisia, Turkey, Ukraine, Uruguay, Uzbekistan, Venezuela, Vietnam"
 )
 
 
@@ -639,6 +658,15 @@ class ExpressVpnController:
         self._last_country = {}
         self._country_idx = {}
         self._dev_locks = {}
+        self._pool_lock = threading.Lock()
+        self._active_countries = {}   # device_id -> country (lowercase) ห้ามสองจอถือประเทศซ้ำกันเด็ดขาด
+        self._bad_countries = {}      # country_lower -> expire_ts (90s หลังเด้ง fixnet)
+        self._unsupported_countries = set()
+        try:
+            host = socket.gethostname() or "host"
+        except Exception:
+            host = "host"
+        self._host_seed = int(hashlib.sha1(host.encode("utf-8")).hexdigest(), 16)
 
     def lock_for(self, device_id):
         if device_id not in self._dev_locks:
@@ -695,25 +723,81 @@ class ExpressVpnController:
                 state = ui_state
         return state, tun_up, ip_found, loc_text
 
+    def _claim_country(self, device_id, country_name):
+        if not country_name:
+            return
+        with self._pool_lock:
+            self._active_countries[device_id] = country_name.strip().lower()
+            self._last_country[device_id] = country_name.strip()
+
     def _pick_country(self, device_id, country_list, random_pick=True):
-        pool = [c.strip() for c in country_list if c.strip()]
+        """เลือกประเทศให้จอนี้โดย 'ห้ามซ้ำกับจออื่นที่กำลังใช้อยู่' และเว้นประเทศที่เพิ่งเด้ง fixnet"""
+        pool = []
+        seen_c = set()
+        for c in (country_list or []):
+            s = c.strip()
+            if s and s.lower() not in seen_c:
+                seen_c.add(s.lower())
+                pool.append(s)
         if not pool:
             return None
-        last = self._last_country.get(device_id)
-        if random_pick:
-            avail = [c for c in pool if c != last] or pool
-            choice = random.choice(avail)
-        else:
-            idx = self._country_idx.get(device_id, 0) % len(pool)
-            if len(pool) > 1 and pool[idx] == last:
-                idx = (idx + 1) % len(pool)
-            choice = pool[idx]
-            self._country_idx[device_id] = (idx + 1) % len(pool)
-        self._last_country[device_id] = choice
-        return choice
+
+        now = time.time()
+        with self._pool_lock:
+            # เคลียร์ bad ที่หมดอายุแล้ว + เอาประเทศเดิมของจอนี้ออกไปพักชั่วคราว 90 วิ
+            self._bad_countries = {k: exp for k, exp in self._bad_countries.items() if exp > now}
+            last = (self._last_country.get(device_id) or "").strip()
+            if last:
+                self._bad_countries[last.lower()] = now + 90.0
+
+            used_by_others = {
+                cname for d, cname in self._active_countries.items()
+                if d != device_id and cname
+            }
+
+            # หมุน list ตาม hostname ให้คนละเครื่อง PC เริ่มคนละโซนประเทศ
+            n = len(pool)
+            off = self._host_seed % n
+            rotated_pool = pool[off:] + pool[:off]
+
+            # ลำดับความสำคัญ:
+            # 1) ไม่ซ้ำจออื่น + ไม่ติด bad/unsupported + ไม่ใช่ประเทศล่าสุดของจอนี้
+            # 2) ไม่ซ้ำจออื่น + ไม่ติด unsupported (ยอมใช้ตัวเก่าที่พักไว้ถ้าประเทศใกล้หมด)
+            # 3) ไม่ติด unsupported ใดๆ (เฉพาะกรณีจำนวนจอมากกว่าจำนวนประเทศทั้งหมด)
+            tier1 = [
+                c for c in rotated_pool
+                if c.lower() not in used_by_others
+                and c.lower() not in self._unsupported_countries
+                and c.lower() not in self._bad_countries
+                and c.lower() != last.lower()
+            ]
+            tier2 = [
+                c for c in rotated_pool
+                if c.lower() not in used_by_others
+                and c.lower() not in self._unsupported_countries
+                and c.lower() != last.lower()
+            ]
+            tier3 = [
+                c for c in rotated_pool
+                if c.lower() not in used_by_others
+                and c.lower() not in self._unsupported_countries
+            ]
+            tier4 = [c for c in rotated_pool if c.lower() != last.lower()] or rotated_pool
+            cands = tier1 or tier2 or tier3 or tier4
+
+            if random_pick:
+                choice = random.choice(cands)
+            else:
+                idx = self._country_idx.get(device_id, 0) % len(cands)
+                choice = cands[idx]
+                self._country_idx[device_id] = idx + 1
+
+            self._active_countries[device_id] = choice.lower()
+            self._last_country[device_id] = choice
+            return choice
 
     def _pick_location_in_picker(self, device_id, w, h, target_country=None):
-        """เลือกประเทศ/เซิร์ฟเวอร์ในหน้า Location Picker ของ ExpressVPN Android"""
+        """เลือกประเทศ/เซิร์ฟเวอร์ในหน้า Location Picker ของ ExpressVPN Android (ไม่ให้ซ้ำจออื่น)"""
         time.sleep(1.0)
         nodes = dump_ui_nodes(self.adb_cmd, device_id)
 
@@ -730,7 +814,6 @@ class ExpressVpnController:
                 adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(search_node["cx"]), str(search_node["cy"])], timeout=5)
                 time.sleep(0.6)
                 token = target_country.strip()
-                # Android `input text` รองรับ ASCII ไม่มีช่องว่างได้เสถียรสุด (ใช้ %s สำหรับช่องว่าง)
                 safe_txt = token.replace(" ", "%s")
                 adb_run(self.adb_cmd, device_id, ["shell", "input", "text", safe_txt], timeout=6)
                 time.sleep(1.0)
@@ -742,40 +825,42 @@ class ExpressVpnController:
                     and (tl in n["text"].lower() or tl in n["desc"].lower())
                     and "search" not in n["res_id"].lower()
                 ]
-                # ถ้า match text ไม่ได้ตรงๆ หา clickable row แถวแรกใต้แถบค้นหา
-                if not results:
-                    results = [
-                        n for n in nodes2
-                        if n["clickable"]
-                        and 0.18 * h <= n["cy"] <= 0.85 * h
-                        and n["w"] >= 0.30 * w
-                        and n["h"] >= 24
-                    ]
                 if results:
                     results.sort(key=lambda n: n["cy"])
                     pick = results[0]
                     adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
-                    return pick["text"] or pick["desc"] or token
+                    lbl = pick["text"] or pick["desc"] or token
+                    self._claim_country(device_id, token)
+                    return lbl
+                # ไม่พบประเทศนี้ในแอป ExpressVPN เวอร์ชันนี้ -> จำไว้ข้ามครั้งหน้า + กด Back ออกจาก Search
+                with self._pool_lock:
+                    self._unsupported_countries.add(tl)
+                adb_run(self.adb_cmd, device_id, ["shell", "input", "keyevent", "4"], timeout=4)
+                time.sleep(0.5)
+                nodes = dump_ui_nodes(self.adb_cmd, device_id)
 
-        # 2) ลองสลับไปแท็บ "All Locations" ถ้ามี แล้วสุ่มเลือกแถวจากรายการบนหน้าจอ
+        # 2) ลองสลับไปแท็บ "All Locations" ถ้ามี แล้วเลือกแถวที่ไม่ซ้ำกับจออื่นบนหน้าจอ
         all_tab = find_node(nodes, text_pats=("all locations", "all"), desc_pats=("all locations",))
         if all_tab and all_tab["cy"] <= 0.28 * h:
             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(all_tab["cx"]), str(all_tab["cy"])], timeout=5)
             time.sleep(0.8)
 
-        # สุ่ม scroll 0-2 ครั้งเพื่อไม่ให้ติดแต่หัวรายการ
-        swipes = random.randint(0, 2)
+        # สุ่ม scroll ลึก 1-5 หน้า เพื่อกระจายไปโซนประเทศลึกๆ ใน All Locations
+        swipes = random.randint(1, 5)
         for _ in range(swipes):
             adb_run(
                 self.adb_cmd,
                 device_id,
-                ["shell", "input", "swipe", str(int(w * 0.5)), str(int(h * 0.72)), str(int(w * 0.5)), str(int(h * 0.28)), "260"],
+                ["shell", "input", "swipe", str(int(w * 0.5)), str(int(h * 0.72)), str(int(w * 0.5)), str(int(h * 0.24)), "240"],
                 timeout=5,
             )
-            time.sleep(0.45)
+            time.sleep(0.4)
 
         nodes3 = dump_ui_nodes(self.adb_cmd, device_id)
         last_loc = (self._last_country.get(device_id) or "").lower()
+        with self._pool_lock:
+            used_other = {cname for d, cname in self._active_countries.items() if d != device_id and cname}
+
         rows = [
             n for n in nodes3
             if n["clickable"]
@@ -783,16 +868,19 @@ class ExpressVpnController:
             and n["w"] >= 0.28 * w
             and n["h"] >= 24
             and (not last_loc or last_loc not in (n["text"] + " " + n["desc"]).lower())
+            and not any(u in (n["text"] + " " + n["desc"]).lower() for u in used_other)
         ]
-        if target_country:
-            tl = target_country.lower()
-            exact = [n for n in rows if tl in (n["text"] + " " + n["desc"]).lower()]
-            if exact:
-                rows = exact
+        if not rows:
+            rows = [
+                n for n in nodes3
+                if n["clickable"] and 0.20 * h <= n["cy"] <= 0.88 * h and n["w"] >= 0.28 * w and n["h"] >= 24
+            ]
         if rows:
-            pick = random.choice(rows[:6])
+            pick = random.choice(rows[:8])
             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
-            return pick["text"] or pick["desc"] or "Selected Location"
+            lbl = pick["text"] or pick["desc"] or "Selected Location"
+            self._claim_country(device_id, lbl.split(" - ")[0].strip())
+            return lbl
 
         # 3) Fallback กดแถวรายการกลางจอถ้าไม่มี XML (บาง ROM/overlay ซ่อน nodes)
         fy = random.choice([int(h * 0.36), int(h * 0.48), int(h * 0.60), int(h * 0.72)])
@@ -952,8 +1040,11 @@ class EmuExpressVpnApp(tk.Tk):
         self.mon_thread = None
 
         cfg = self._load_cfg()
+        saved_countries = str(cfg.get("countries", "") or "").strip()
+        if not saved_countries or saved_countries == _OLD_DEFAULT_COUNTRIES_V1:
+            saved_countries = DEFAULT_COUNTRIES
         self.mode_var = tk.StringVar(value=cfg.get("mode", "location"))
-        self.countries_var = tk.StringVar(value=cfg.get("countries", DEFAULT_COUNTRIES))
+        self.countries_var = tk.StringVar(value=saved_countries)
         self.random_pick_var = tk.BooleanVar(value=bool(cfg.get("random_pick", True)))
         self.poll_sec_var = tk.StringVar(value=str(cfg.get("poll_sec", "2.0")))
         self.cooldown_sec_var = tk.StringVar(value=str(cfg.get("cooldown_sec", "20")))
@@ -1058,8 +1149,12 @@ class EmuExpressVpnApp(tk.Tk):
         ).pack(side="left", fill="x", expand=True, padx=(6, 8), ipady=4)
 
         tk.Checkbutton(
-            r1, text="สุ่มประเทศ", variable=self.random_pick_var,
+            r1, text="สุ่มประเทศ (ห้ามซ้ำจออื่น)", variable=self.random_pick_var,
             bg=self.CARD, fg=self.FG, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9),
+        ).pack(side="left", padx=(0, 6))
+        self._btn(
+            r1, "🌍 ประเทศลึกทั้งหมด", lambda: self.countries_var.set(DEFAULT_COUNTRIES),
+            "#334155", padx=8, pady=3,
         ).pack(side="left")
 
         # --- Row 2: Timings & Options ---
