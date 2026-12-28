@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -477,13 +477,16 @@ def is_android_vpn_up(adb_cmd, device_id):
 
 
 def get_device_ip_fast(adb_cmd, device_id):
-    """เช็ค IP ขาออกจากข้างในอีมูฯ (ไม่บังคับ - คืน None ถ้าระบบไม่มี curl/wget)"""
+    """เช็ค IP ขาออกจากข้างในอีมูฯ (ใช้ http ก่อนกัน Android ไม่มี CA cert บน https)"""
     cmd = (
-        "(curl -s --max-time 5 https://api.ipify.org 2>/dev/null "
+        "(curl -sk --max-time 4 http://api.ipify.org 2>/dev/null "
         "|| toybox wget -q -O - http://api.ipify.org 2>/dev/null "
+        "|| wget -q -O - http://api.ipify.org 2>/dev/null "
+        "|| curl -sk --max-time 4 http://ifconfig.me/ip 2>/dev/null "
+        "|| curl -sk --max-time 4 https://api.ipify.org 2>/dev/null "
         "|| true)"
     )
-    r = adb_run(adb_cmd, device_id, ["shell", cmd], timeout=8)
+    r = adb_run(adb_cmd, device_id, ["shell", cmd], timeout=7)
     m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", r.stdout or "")
     return m.group(1) if m else None
 
@@ -975,6 +978,80 @@ class ExpressVpnController:
         adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(int(w * 0.50)), str(fy)], timeout=5)
         return f"row@{fy}"
 
+    def _verify_vpn_connected(
+        self,
+        device_id,
+        pre_ip=None,
+        chosen_label="",
+        timeout_sec=30.0,
+        progress_cb=None,
+    ):
+        """รอยืนยันจนกว่าจะมั่นใจว่าสลับ VPN ติดจริง (tun/connectivity UP + ยืนยัน IP หรือ tunnel คงที่)"""
+        start = time.time()
+        deadline = start + max(8.0, float(timeout_sec))
+        disconn_since = None
+
+        while time.time() < deadline:
+            elapsed = int(time.time() - start)
+            if progress_cb:
+                progress_cb(f"รอเชื่อม... ({elapsed}s)", chosen_label or "-")
+
+            n_wait = dump_ui_nodes(self.adb_cmd, device_id)
+            if handle_android_vpn_permission(self.adb_cmd, device_id, n_wait):
+                time.sleep(1.0)
+                continue
+
+            tun_up = is_android_vpn_up(self.adb_cmd, device_id)
+            _, _, bgr_wait = get_screen_dims(self.adb_cmd, device_id)
+            col_w = _evpn_state_by_color(bgr_wait)
+            st_w, ui_ip, ui_loc = analyze_evpn_nodes(n_wait)
+
+            txt_joined = " ".join(f"{n['text']} {n['desc']}" for n in n_wait).lower()
+            if "unable to connect" in txt_joined or "connection failed" in txt_joined:
+                return False, None, ui_loc
+
+            if not tun_up and col_w == "disconnected":
+                if disconn_since is None:
+                    disconn_since = time.time()
+                elif time.time() - disconn_since >= 9.0:
+                    return False, None, ui_loc
+            else:
+                disconn_since = None
+
+            if tun_up and col_w != "disconnected" and st_w != "disconnected":
+                if progress_cb:
+                    progress_cb("ยืนยัน IP...", chosen_label or "-")
+                new_ip = get_device_ip_fast(self.adb_cmd, device_id)
+                if not new_ip:
+                    time.sleep(1.2)
+                    new_ip = get_device_ip_fast(self.adb_cmd, device_id)
+
+                if new_ip:
+                    if pre_ip and new_ip == pre_ip:
+                        time.sleep(1.2)
+                        continue
+                    return True, new_ip, ui_loc
+
+                # กรณีไม่มี curl/wget ในอีมูฯ: รอ 1.5 วิแล้วยืนยันว่า tunnel ยังค้างอยู่จริง + UI เขียว/ไม่ใช่ชมพู
+                time.sleep(1.5)
+                if is_android_vpn_up(self.adb_cmd, device_id):
+                    _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
+                    col_chk = _evpn_state_by_color(bgr_chk)
+                    if col_chk == "connected" or (ui_ip and ui_ip != pre_ip and st_w == "connected"):
+                        return True, ui_ip, ui_loc
+                    if col_chk != "disconnected":
+                        return True, None, ui_loc
+
+            elif col_w == "connected" and not tun_up:
+                # บาง ROM ซ่อน tun ใน ip route -> ใช้ IP จริงที่เปลี่ยนจาก pre_ip เป็นหลักฐาน
+                new_ip = get_device_ip_fast(self.adb_cmd, device_id)
+                if new_ip and (not pre_ip or new_ip != pre_ip):
+                    return True, new_ip, ui_loc
+
+            time.sleep(1.0)
+
+        return False, None, None
+
     def switch_vpn(
         self,
         device_id,
@@ -983,9 +1060,13 @@ class ExpressVpnController:
         random_pick=True,
         restart_game=False,
         auto_retry=True,
+        require_confirm=True,
+        confirm_timeout=30.0,
+        max_attempts=2,
+        progress_cb=None,
         reason="manual",
     ):
-        """สลับ ExpressVPN บนอีมูฯ ตัวเดียว (thread-safe per device)"""
+        """สลับ ExpressVPN บนอีมูฯ ตัวเดียว พร้อมรอยืนยันว่าสลับติดจริงก่อนกลับเข้าเกม"""
         lk = self.lock_for(device_id)
         if not lk.acquire(blocking=False):
             self.log(f"[{device_id}] กำลังสลับ ExpressVPN อยู่แล้ว - ข้ามรอบซ้ำ")
@@ -994,135 +1075,140 @@ class ExpressVpnController:
         try:
             pkg = self.pkg_for(device_id)
             self.log(f"[{device_id}] [EVPN] เริ่มสลับ ExpressVPN ({reason}, mode={mode})...")
-            self.launch_app(device_id, pkg)
-            time.sleep(1.4)
 
-            w, h, bgr = get_screen_dims(self.adb_cmd, device_id)
-            nodes = dump_ui_nodes(self.adb_cmd, device_id)
-            handle_android_vpn_permission(self.adb_cmd, device_id, nodes)
-
-            ui_state, pre_ui_ip, old_loc = analyze_evpn_nodes(nodes)
-            color_state = _evpn_state_by_color(bgr)
-            if ui_state == "unknown":
-                ui_state = color_state
-            tun_up = is_android_vpn_up(self.adb_cmd, device_id)
-            is_conn = tun_up and (ui_state != "disconnected")
-            if not is_conn and color_state == "connected" and tun_up:
-                is_conn = True
-
-            pwr_x, pwr_y, pwr_src = find_power_button_xy(nodes, w, h)
-
-            if mode == "reconnect":
-                # ตัดการเชื่อมต่อก่อน (ถ้าต่ออยู่) แล้วกดต่อใหม่
-                if is_conn:
-                    self.log(f"[{device_id}] [EVPN] กดตัดการเชื่อมต่อเก่า ({pwr_x},{pwr_y} via {pwr_src})...")
-                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
-                    for _ in range(8):
-                        time.sleep(0.7)
-                        if not is_android_vpn_up(self.adb_cmd, device_id):
-                            break
-                    time.sleep(0.6)
-                self.log(f"[{device_id}] [EVPN] กดเชื่อมต่อ ExpressVPN ใหม่ ({pwr_x},{pwr_y})...")
-                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
-                chosen_label = old_loc or "Reconnect"
-            else:
-                # เปลี่ยน Location ใหม่เพื่อให้ได้ IP ใหม่จริง
-                if is_conn:
-                    self.log(f"[{device_id}] [EVPN] ตัด VPN เดิมก่อนเปลี่ยน Location ({pwr_x},{pwr_y})...")
-                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
-                    for _ in range(8):
-                        time.sleep(0.6)
-                        if not is_android_vpn_up(self.adb_cmd, device_id):
-                            break
-                    time.sleep(0.5)
-                    nodes = dump_ui_nodes(self.adb_cmd, device_id)
-
-                loc_x, loc_y, loc_src = find_location_card_xy(nodes, w, h)
-                chev_x, chev_y = _evpn_chevron_xy(w, h)
-                tap_candidates = [(loc_x, loc_y, loc_src), (chev_x, chev_y, "chevron->")]
-                if loc_y != int(h * 0.62):
-                    tap_candidates.append((int(w * 0.50), int(h * 0.62), "card-center"))
-
-                in_picker = False
-                nodes_p, bgr_p = [], None
-                for tx, ty, tsrc in tap_candidates:
-                    self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ({tx},{ty} via {tsrc})...")
-                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(tx), str(ty)], timeout=5)
-                    time.sleep(1.0)
-                    _, _, bgr_p = get_screen_dims(self.adb_cmd, device_id)
-                    nodes_p = dump_ui_nodes(self.adb_cmd, device_id)
-                    if not _is_evpn_main_screen(bgr_p, nodes_p):
-                        in_picker = True
-                        break
-
-                if in_picker:
-                    target_c = self._pick_country(device_id, country_list or [], random_pick=random_pick)
-                    chosen_label = self._pick_location_in_picker(
-                        device_id, w, h, target_country=target_c, nodes=nodes_p, bgr=bgr_p
-                    )
-                else:
-                    chosen_label = None
-
-                if not chosen_label:
-                    self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ไม่เข้า -> กดปุ่ม Power ({pwr_x},{pwr_y}) เพื่อเชื่อม/สลับแทน")
-                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
-                    chosen_label = old_loc or "Power-Connect"
-                else:
-                    self.log(f"[{device_id}] [EVPN] เลือกเซิร์ฟเวอร์: {chosen_label} -> รอเชื่อมต่อ...")
-
-                # รอ 2.2 วิ ถ้ายังไม่เริ่มเชื่อม/ไม่มี tun ให้กดปุ่ม Power ซ้ำ 1 ที
-                time.sleep(2.2)
-                if not is_android_vpn_up(self.adb_cmd, device_id):
-                    n_chk = dump_ui_nodes(self.adb_cmd, device_id)
-                    handle_android_vpn_permission(self.adb_cmd, device_id, n_chk)
-                    st_chk, _, _ = analyze_evpn_nodes(n_chk)
-                    _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
-                    if st_chk == "unknown":
-                        st_chk = _evpn_state_by_color(bgr_chk)
-                    if st_chk == "disconnected":
-                        px2, py2, _ = find_power_button_xy(n_chk, w, h)
-                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(px2), str(py2)], timeout=5)
-
-            # รอเชื่อมต่อสำเร็จสูงสุด 18 วิ (ต้องเห็น VPN tunnel จริงหรือสีเขียว Protected จริงเท่านั้น)
             connected = False
-            deadline = time.time() + 18.0
-            while time.time() < deadline:
-                if is_android_vpn_up(self.adb_cmd, device_id):
-                    connected = True
-                    break
-                n_wait = dump_ui_nodes(self.adb_cmd, device_id)
-                if handle_android_vpn_permission(self.adb_cmd, device_id, n_wait):
-                    time.sleep(1.0)
-                    continue
-                _, _, bgr_wait = get_screen_dims(self.adb_cmd, device_id)
-                col_w = _evpn_state_by_color(bgr_wait)
-                st_w, _, _ = analyze_evpn_nodes(n_wait)
-                if col_w == "connected" or (st_w == "connected" and col_w != "disconnected"):
-                    connected = True
-                    break
-                time.sleep(1.0)
-
             new_ip = None
-            if connected:
-                n_fin = dump_ui_nodes(self.adb_cmd, device_id)
-                st_fin, ui_ip, new_loc = analyze_evpn_nodes(n_fin)
-                new_ip = get_device_ip_fast(self.adb_cmd, device_id)
-                if not new_ip and ui_ip and (ui_ip != pre_ui_ip or st_fin == "connected"):
-                    new_ip = ui_ip
+            chosen_label = "-"
+            pre_ip = None
+            attempts = max(1, int(max_attempts))
+
+            for attempt in range(1, attempts + 1):
+                if attempt > 1:
+                    self.log(f"[{device_id}] [EVPN] รอบที่ 1 ยังไม่ยืนยันว่าติด -> ลองสลับใหม่ (รอบ {attempt}/{attempts})...")
+                    if chosen_label and chosen_label not in ("-", "Reconnect", "Power-Connect"):
+                        with self._pool_lock:
+                            self._bad_countries[chosen_label.split(" - ")[0].strip().lower()] = time.time() + 90.0
+                    adb_run(self.adb_cmd, device_id, ["shell", "input", "keyevent", "4"], timeout=4)
+                    time.sleep(0.4)
+
+                self.launch_app(device_id, pkg)
+                time.sleep(1.4)
+
+                w, h, bgr = get_screen_dims(self.adb_cmd, device_id)
+                nodes = dump_ui_nodes(self.adb_cmd, device_id)
+                handle_android_vpn_permission(self.adb_cmd, device_id, nodes)
+
+                ui_state, pre_ui_ip, old_loc = analyze_evpn_nodes(nodes)
+                color_state = _evpn_state_by_color(bgr)
+                if ui_state == "unknown":
+                    ui_state = color_state
+                tun_up = is_android_vpn_up(self.adb_cmd, device_id)
+                is_conn = tun_up and (ui_state != "disconnected")
+                if pre_ip is None:
+                    pre_ip = pre_ui_ip or (get_device_ip_fast(self.adb_cmd, device_id) if is_conn else None)
+
+                pwr_x, pwr_y, pwr_src = find_power_button_xy(nodes, w, h)
+
+                if mode == "reconnect":
+                    if is_conn:
+                        self.log(f"[{device_id}] [EVPN] กดตัดการเชื่อมต่อเก่า ({pwr_x},{pwr_y} via {pwr_src})...")
+                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
+                        for _ in range(8):
+                            time.sleep(0.7)
+                            if not is_android_vpn_up(self.adb_cmd, device_id):
+                                break
+                        time.sleep(0.6)
+                    self.log(f"[{device_id}] [EVPN] กดเชื่อมต่อ ExpressVPN ใหม่ ({pwr_x},{pwr_y})...")
+                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
+                    chosen_label = old_loc or "Reconnect"
+                else:
+                    if is_conn:
+                        self.log(f"[{device_id}] [EVPN] ตัด VPN เดิมก่อนเปลี่ยน Location ({pwr_x},{pwr_y})...")
+                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
+                        for _ in range(8):
+                            time.sleep(0.6)
+                            if not is_android_vpn_up(self.adb_cmd, device_id):
+                                break
+                        time.sleep(0.5)
+                        nodes = dump_ui_nodes(self.adb_cmd, device_id)
+
+                    loc_x, loc_y, loc_src = find_location_card_xy(nodes, w, h)
+                    chev_x, chev_y = _evpn_chevron_xy(w, h)
+                    tap_candidates = [(loc_x, loc_y, loc_src), (chev_x, chev_y, "chevron->")]
+                    if loc_y != int(h * 0.62):
+                        tap_candidates.append((int(w * 0.50), int(h * 0.62), "card-center"))
+
+                    in_picker = False
+                    nodes_p, bgr_p = [], None
+                    for tx, ty, tsrc in tap_candidates:
+                        self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ({tx},{ty} via {tsrc})...")
+                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(tx), str(ty)], timeout=5)
+                        time.sleep(1.0)
+                        _, _, bgr_p = get_screen_dims(self.adb_cmd, device_id)
+                        nodes_p = dump_ui_nodes(self.adb_cmd, device_id)
+                        if not _is_evpn_main_screen(bgr_p, nodes_p):
+                            in_picker = True
+                            break
+
+                    if in_picker:
+                        target_c = self._pick_country(device_id, country_list or [], random_pick=random_pick)
+                        chosen_label = self._pick_location_in_picker(
+                            device_id, w, h, target_country=target_c, nodes=nodes_p, bgr=bgr_p
+                        )
+                    else:
+                        chosen_label = None
+
+                    if not chosen_label:
+                        self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ไม่เข้า -> กดปุ่ม Power ({pwr_x},{pwr_y}) เพื่อเชื่อม/สลับแทน")
+                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pwr_x), str(pwr_y)], timeout=5)
+                        chosen_label = old_loc or "Power-Connect"
+                    else:
+                        self.log(f"[{device_id}] [EVPN] เลือกเซิร์ฟเวอร์: {chosen_label} -> รอยืนยันการเชื่อมต่อ...")
+
+                    time.sleep(2.2)
+                    if not is_android_vpn_up(self.adb_cmd, device_id):
+                        n_chk = dump_ui_nodes(self.adb_cmd, device_id)
+                        handle_android_vpn_permission(self.adb_cmd, device_id, n_chk)
+                        st_chk, _, _ = analyze_evpn_nodes(n_chk)
+                        _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
+                        if st_chk == "unknown":
+                            st_chk = _evpn_state_by_color(bgr_chk)
+                        if st_chk == "disconnected":
+                            px2, py2, _ = find_power_button_xy(n_chk, w, h)
+                            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(px2), str(py2)], timeout=5)
+
+                connected, new_ip, new_loc = self._verify_vpn_connected(
+                    device_id,
+                    pre_ip=pre_ip,
+                    chosen_label=chosen_label,
+                    timeout_sec=confirm_timeout,
+                    progress_cb=progress_cb,
+                )
                 if new_loc:
                     chosen_label = new_loc
-                self.log(f"[{device_id}] [EVPN] ✓ เชื่อมต่อแล้ว! ({chosen_label}" + (f" | IP: {new_ip}" if new_ip else "") + ")")
-            else:
-                self.log(f"[{device_id}] [EVPN] ⚠️ รอ tunnel นานเกิน 18 วิ ({chosen_label}) — กลับเข้าเกมต่อ")
+                if connected:
+                    self.log(
+                        f"[{device_id}] [EVPN] ✓ ยืนยันสลับติดแล้ว! ({chosen_label}"
+                        + (f" | IP: {new_ip}" if new_ip else " | Tunnel UP")
+                        + ")"
+                    )
+                    break
+
+            if not connected:
+                if require_confirm:
+                    self.log(f"[{device_id}] [EVPN] ❌ ยังไม่ยืนยันว่า VPN ติดหลังลอง {attempts} รอบ ({chosen_label}) — ค้างหน้า ExpressVPN ไว้ยังไม่กลับเข้าเกม")
+                    return False, None
+                self.log(f"[{device_id}] [EVPN] ⚠️ รอ tunnel นานเกินกำหนด ({chosen_label}) — กลับเข้าเกมต่อ")
 
             self.return_to_game(device_id, restart_game=restart_game, auto_retry=auto_retry)
             return connected, (new_ip or chosen_label)
         except Exception as e:
             self.log(f"[{device_id}] [EVPN] ❌ สลับ ExpressVPN ผิดพลาด: {e}")
-            try:
-                self.return_to_game(device_id, restart_game=False, auto_retry=auto_retry)
-            except Exception:
-                pass
+            if not require_confirm:
+                try:
+                    self.return_to_game(device_id, restart_game=False, auto_retry=auto_retry)
+                except Exception:
+                    pass
             return False, None
         finally:
             lk.release()
@@ -1173,6 +1259,7 @@ class EmuExpressVpnApp(tk.Tk):
         self.hit_threshold_var = tk.StringVar(value=str(cfg.get("hit_threshold", "1")))
         self.include_v3_var = tk.BooleanVar(value=bool(cfg.get("include_v3", True)))
         self.auto_retry_var = tk.BooleanVar(value=bool(cfg.get("auto_retry", True)))
+        self.require_confirm_var = tk.BooleanVar(value=bool(cfg.get("require_confirm", True)))
         self.restart_game_var = tk.BooleanVar(value=bool(cfg.get("restart_game", False)))
         self.status_banner_var = tk.StringVar(value="● หยุดเฝ้า (กด ▶ เริ่มเฝ้า fixnet1 หรือกดสลับรายจอ)")
 
@@ -1201,6 +1288,7 @@ class EmuExpressVpnApp(tk.Tk):
             "hit_threshold": self.hit_threshold_var.get().strip(),
             "include_v3": bool(self.include_v3_var.get()),
             "auto_retry": bool(self.auto_retry_var.get()),
+            "require_confirm": bool(self.require_confirm_var.get()),
             "restart_game": bool(self.restart_game_var.get()),
         }
         try:
@@ -1301,6 +1389,10 @@ class EmuExpressVpnApp(tk.Tk):
         tk.Checkbutton(
             r2, text="กลับเกมกด RETRY อัตโนมัติ", variable=self.auto_retry_var,
             bg=self.CARD, fg=self.GREEN, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Checkbutton(
+            r2, text="รอยืนยันสลับติดก่อนกลับเกม", variable=self.require_confirm_var,
+            bg=self.CARD, fg=self.BLUE, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9, "bold"),
         ).pack(side="left", padx=(0, 8))
         tk.Checkbutton(
             r2, text="Force-stop เปิดเกมใหม่หลังสลับ", variable=self.restart_game_var,
@@ -1474,6 +1566,7 @@ class EmuExpressVpnApp(tk.Tk):
             "hit_threshold": hit_threshold,
             "include_v3": bool(self.include_v3_var.get()),
             "auto_retry": bool(self.auto_retry_var.get()),
+            "require_confirm": bool(self.require_confirm_var.get()),
             "restart_game": bool(self.restart_game_var.get()),
         }
 
@@ -1501,6 +1594,8 @@ class EmuExpressVpnApp(tk.Tk):
                 random_pick=opts["random_pick"],
                 restart_game=opts["restart_game"],
                 auto_retry=opts["auto_retry"],
+                require_confirm=opts["require_confirm"],
+                progress_cb=lambda s, i: self._update_row_ui(dev, state=s, state_color=self.ORANGE, info_text=i),
                 reason=reason,
             )
             st = self.dev_stats.setdefault(dev, {"hits": 0, "streak": 0, "switches": 0, "cooldown_until": 0.0})
