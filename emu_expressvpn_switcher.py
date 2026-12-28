@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -488,16 +488,14 @@ def is_android_vpn_up(adb_cmd, device_id):
 
 
 def get_device_ip_fast(adb_cmd, device_id):
-    """เช็ค IP ขาออกจากข้างในอีมูฯ (ใช้ http ก่อนกัน Android ไม่มี CA cert บน https)"""
+    """เช็ค IP ขาออกจากข้างในอีมูฯ แบบเร็ว (กันค้าง: timeout 2 วิ)"""
     cmd = (
-        "(curl -sk --max-time 4 http://api.ipify.org 2>/dev/null "
-        "|| toybox wget -q -O - http://api.ipify.org 2>/dev/null "
-        "|| wget -q -O - http://api.ipify.org 2>/dev/null "
-        "|| curl -sk --max-time 4 http://ifconfig.me/ip 2>/dev/null "
-        "|| curl -sk --max-time 4 https://api.ipify.org 2>/dev/null "
+        "(curl -sk --max-time 2 http://api.ipify.org 2>/dev/null "
+        "|| timeout 2 toybox wget -q -O - http://api.ipify.org 2>/dev/null "
+        "|| wget -T 2 -q -O - http://api.ipify.org 2>/dev/null "
         "|| true)"
     )
-    r = adb_run(adb_cmd, device_id, ["shell", cmd], timeout=7)
+    r = adb_run(adb_cmd, device_id, ["shell", cmd], timeout=4)
     m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", r.stdout or "")
     return m.group(1) if m else None
 
@@ -1231,33 +1229,29 @@ class ExpressVpnController:
                 disconn_since = None
 
             if tun_up and col_w != "disconnected" and st_w != "disconnected":
+                # รอ 1.0 วิ แล้วยืนยันว่า tunnel ยังค้างอยู่จริง -> ถือว่าเชื่อมต่อติดแล้ว (ไม่ล้มเลิกเพราะเช็กเว็บ ipify ช้า)
+                time.sleep(1.0)
+                if not is_android_vpn_up(self.adb_cmd, device_id):
+                    time.sleep(0.5)
+                    continue
                 if progress_cb:
                     progress_cb("ยืนยัน IP...", chosen_label or "-")
                 new_ip = get_device_ip_fast(self.adb_cmd, device_id)
-                if not new_ip:
-                    time.sleep(1.2)
-                    new_ip = get_device_ip_fast(self.adb_cmd, device_id)
-
-                if new_ip:
-                    if pre_ip and new_ip == pre_ip:
-                        time.sleep(1.2)
+                if new_ip and pre_ip and new_ip == pre_ip:
+                    # เผื่อ routing table เพิ่งสลับในเสี้ยววินาทีแรก -> ลองรออีก 1.5 วิแล้วเช็กซ้ำ 1 ครั้ง
+                    time.sleep(1.5)
+                    new_ip2 = get_device_ip_fast(self.adb_cmd, device_id)
+                    if new_ip2:
+                        new_ip = new_ip2
+                    if new_ip == pre_ip and col_w != "connected" and st_w != "connected":
                         continue
-                    return True, new_ip, ui_loc
+                return True, (new_ip or ui_ip), ui_loc
 
-                # กรณีไม่มี curl/wget ในอีมูฯ: รอ 1.5 วิแล้วยืนยันว่า tunnel ยังค้างอยู่จริง + UI เขียว/ไม่ใช่ชมพู
-                time.sleep(1.5)
-                if is_android_vpn_up(self.adb_cmd, device_id):
-                    _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
-                    col_chk = _evpn_state_by_color(bgr_chk)
-                    if col_chk == "connected" or (ui_ip and ui_ip != pre_ip and st_w == "connected"):
-                        return True, ui_ip, ui_loc
-                    if col_chk != "disconnected":
-                        return True, None, ui_loc
-
-            elif col_w == "connected" and not tun_up:
-                # บาง ROM ซ่อน tun ใน ip route -> ใช้ IP จริงที่เปลี่ยนจาก pre_ip เป็นหลักฐาน
-                new_ip = get_device_ip_fast(self.adb_cmd, device_id)
-                if new_ip and (not pre_ip or new_ip != pre_ip):
+            elif col_w == "connected":
+                time.sleep(1.0)
+                _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
+                if _evpn_state_by_color(bgr_chk) == "connected" or is_android_vpn_up(self.adb_cmd, device_id):
+                    new_ip = get_device_ip_fast(self.adb_cmd, device_id) or ui_ip
                     return True, new_ip, ui_loc
 
             time.sleep(1.0)
@@ -1299,6 +1293,10 @@ class ExpressVpnController:
 
             for attempt in range(1, attempts + 1):
                 if attempt > 1:
+                    if is_android_vpn_up(self.adb_cmd, device_id):
+                        connected = True
+                        new_ip = get_device_ip_fast(self.adb_cmd, device_id)
+                        break
                     self.log(f"[{device_id}] [EVPN] รอบที่ 1 ยังไม่ยืนยันว่าติด -> ลองสลับใหม่ (รอบ {attempt}/{attempts})...")
                     if chosen_label and chosen_label not in ("-", "Reconnect", "Power-Connect"):
                         with self._pool_lock:
@@ -1967,9 +1965,9 @@ class EmuExpressVpnApp(tk.Tk):
         if gray is None:
             return
 
-        templates = ["img/fixnet1.png", "img/fixnet.png", "img/fixnet-tiket.png"]
+        templates = ["img/fixnet1.png"]
         if opts["include_v3"]:
-            templates.append("img/fixnetv3.png")
+            templates.extend(["img/fixnet.png", "img/fixnetv3.png"])
 
         matched_tpl = None
         matched_score = 0.0
