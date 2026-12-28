@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.27"
+BOT_VERSION = "3.2.28"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -6075,15 +6075,12 @@ class RangerGearBot(threading.Thread):
                     self._release_file_lock(xml_file)
                     sleep(1)
 
+    _QUEUE_CLAIM_LOCK = threading.Lock()
+    _ACTIVE_CLAIMED_FILES = set()
+
     def _get_lock_path(self, xml_file):
-        """Get lock file path in temp directory (ไม่รก backup folder)"""
-        lock_dir = os.path.join(tempfile.gettempdir(), "ranger-locks")
-        if not os.path.exists(lock_dir):
-            os.makedirs(lock_dir, exist_ok=True)
-        # ใช้ hash ของ full path กัน lock ชนกันกรณีไฟล์ชื่อซ้ำในคนละโฟลเดอร์ย่อย
-        full = os.path.abspath(xml_file)
-        lock_name = hashlib.md5(full.encode("utf-8")).hexdigest() + "_" + os.path.basename(xml_file) + ".lock"
-        return os.path.join(lock_dir, lock_name)
+        """สร้างไฟล์ .lock ข้างไฟล์ .xml โดยตรง (ป้องกันทุกจอ/ทุกโปรเซสหยิบไฟล์ซ้ำ)"""
+        return os.path.abspath(xml_file) + ".lock"
 
     # lock ที่ค้างเกินเวลานี้ถือว่าเจ้าของตายไปแล้ว (กันไฟล์ค้างถาวร)
     _STALE_LOCK_SEC = 1800
@@ -6192,54 +6189,69 @@ class RangerGearBot(threading.Thread):
 
         locked_count = 0
         for xml_file in files:
+            full_xml = os.path.abspath(xml_file)
             lock_file = self._get_lock_path(xml_file)
 
-            # 1. Clean stale locks: เจ้าของตายไปแล้ว หรือค้างเกิน 30 นาที
-            #    getmtime อาจ error ถ้า thread อื่นเพิ่งปล่อย lock พอดี - เดิมไม่ได้ดัก
-            #    exception ตัวนี้เลยหลุดออกไปฆ่า thread ทั้งตัว
-            if os.path.exists(lock_file):
-                try:
-                    age = time.time() - os.path.getmtime(lock_file)
-                except OSError:
-                    age = None   # หายไปแล้วระหว่างเช็ค - ลองยึดต่อได้เลย
-                owner_pid, owner_dev = self._lock_owner(lock_file)
-                dead_owner = owner_pid > 0 and not self._pid_alive(owner_pid)
-                if age is None or dead_owner or age > self._STALE_LOCK_SEC:
-                    if dead_owner:
-                        print(f"[{self.device_id}] [LOCK] เจ้าของ lock (pid {owner_pid} / {owner_dev}) ไม่อยู่แล้ว - ยึดคืน: {os.path.basename(xml_file)}")
-                    try: os.remove(lock_file)
-                    except OSError: pass
-                else:
+            with self._QUEUE_CLAIM_LOCK:
+                if full_xml in self._ACTIVE_CLAIMED_FILES:
                     locked_count += 1
                     continue
 
-            # 2. Try Atomic Lock (O_CREAT | O_EXCL)
-            try:
-                fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                with os.fdopen(fd, 'w') as f:
-                    f.write(f"{os.getpid()}|{self.device_id}")
-                # ไฟล์อาจถูกอีกเครื่องหยิบไปย้ายเรียบร้อยแล้วตั้งแต่ตอนที่เราไล่ list
-                # ถ้าหายไปแล้วก็คืน lock แล้วไปตัวถัดไป ดีกว่าเอา path ที่ไม่มีอยู่จริง
-                # ไปให้ inject_file แล้วไปเด้ง error ทีหลัง
-                if not os.path.exists(xml_file):
-                    try: os.remove(lock_file)
-                    except OSError: pass
+                # 1. Clean stale locks: เจ้าของตายไปแล้ว หรือค้างเกิน 30 นาที
+                if os.path.exists(lock_file):
+                    try:
+                        age = time.time() - os.path.getmtime(lock_file)
+                    except OSError:
+                        age = None
+                    owner_pid, owner_dev = self._lock_owner(lock_file)
+                    dead_owner = owner_pid > 0 and not self._pid_alive(owner_pid)
+                    if age is None or dead_owner or age > self._STALE_LOCK_SEC:
+                        if dead_owner:
+                            print(f"[{self.device_id}] [LOCK] เจ้าของ lock (pid {owner_pid} / {owner_dev}) ไม่อยู่แล้ว - ยึดคืน: {os.path.basename(xml_file)}")
+                        try:
+                            os.remove(lock_file)
+                        except OSError:
+                            pass
+                    else:
+                        locked_count += 1
+                        continue
+
+                # 2. Try Atomic Lock (O_CREAT | O_EXCL) + เขียนลงดิสก์ทันทีใน lock เดียว
+                try:
+                    fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    try:
+                        os.write(fd, f"{os.getpid()}|{self.device_id}".encode("utf-8"))
+                    finally:
+                        os.close(fd)
+                    if not os.path.exists(xml_file):
+                        try:
+                            os.remove(lock_file)
+                        except OSError:
+                            pass
+                        continue
+                    self._ACTIVE_CLAIMED_FILES.add(full_xml)
+                    return xml_file, len(files), locked_count
+                except FileExistsError:
+                    locked_count += 1
                     continue
-                return xml_file, len(files), locked_count
-            except FileExistsError:
-                locked_count += 1
-                continue
-            except Exception as e:
-                print(f"[LOCK] Error creating lock for {xml_file}: {e}")
-                continue
+                except Exception as e:
+                    print(f"[LOCK] Error creating lock for {xml_file}: {e}")
+                    continue
 
         return None, len(files), locked_count
 
     def _release_file_lock(self, xml_file):
+        if not xml_file:
+            return
+        full_xml = os.path.abspath(xml_file)
         lock_file = self._get_lock_path(xml_file)
-        if os.path.exists(lock_file):
-            try: os.remove(lock_file)
-            except: pass
+        with self._QUEUE_CLAIM_LOCK:
+            self._ACTIVE_CLAIMED_FILES.discard(full_xml)
+            if os.path.exists(lock_file):
+                try:
+                    os.remove(lock_file)
+                except OSError:
+                    pass
 
     def handle_dead_file(self, file_path):
         """Move file that failed injection or has other issues"""
@@ -9159,13 +9171,22 @@ if __name__ == "__main__":
     
     # ลบไฟล์ .lock ทั้งหมดตอนเริ่มรัน (ทั้ง backup/ และ temp/)
     cleanup_count = 0
-    # 1. ลบ lock เก่าที่อาจค้างในโฟลเดอร์คิว
+    # 1. ลบ lock เก่าที่อาจค้างในโฟลเดอร์คิว (รวมโฟลเดอร์ย่อย — ข้ามถ้าเจ้าของ PID อื่นยังรันอยู่)
     for queue_folder in queue_folder_paths():
         if not os.path.exists(queue_folder):
             continue
-        for lf in glob.glob(os.path.join(queue_folder, "*.lock")):
-            try: os.remove(lf); cleanup_count += 1
-            except: pass
+        for _r, _d, _fs in os.walk(queue_folder):
+            for _fn in _fs:
+                if _fn.lower().endswith(".lock"):
+                    lf = os.path.join(_r, _fn)
+                    try:
+                        pid, _ = RangerGearBot._lock_owner(lf)
+                        if pid > 0 and pid != os.getpid() and RangerGearBot._pid_alive(pid):
+                            continue
+                        os.remove(lf)
+                        cleanup_count += 1
+                    except Exception:
+                        pass
     # 2. ลบ lock ใน temp/ranger-locks/
     temp_lock_dir = os.path.join(tempfile.gettempdir(), "ranger-locks")
     if os.path.exists(temp_lock_dir):
