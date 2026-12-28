@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.29"
+BOT_VERSION = "3.2.30"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -6383,6 +6383,32 @@ class RangerGearBot(threading.Thread):
         self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
         sleep(0.5)
 
+    def _click_fixid_ok(self, max_wait=3.0):
+        """เจอ fixid (Authentication failed) -> กดปุ่ม OK (fixokk/fikcheck/fixok) ทันที"""
+        deadline = time.time() + max_wait
+        first = True
+        while True:
+            if not first:
+                self.capture_screen()
+            first = False
+            for ok_img in ("img/fixokk.png", "img/fikcheck.png", "img/fixok.png"):
+                if self.exists_in_cache(ok_img, similarity=0.8):
+                    self.click(ok_img, similarity=0.8)
+                    print(f"[{self.device_id}] [FIXID] กด {ok_img[4:]} ทันที -> ไปหา refresh ต่อ")
+                    sleep(0.8)
+                    return True
+            if time.time() >= deadline:
+                for ok_img in ("img/fixokk.png", "img/fikcheck.png", "img/fixok.png"):
+                    m = self._best_match_any(self._screen, ok_img, self.NET_SCALES) if self._screen is not None else None
+                    if m and m[0] >= 0.78:
+                        self.tap(m[1], m[2])
+                        print(f"[{self.device_id}] [FIXID] กด {ok_img[4:]} (scale x{m[3]:.2f}, {m[0]:.2f}) -> ไปหา refresh ต่อ")
+                        sleep(0.8)
+                        return True
+                print(f"[{self.device_id}] [FIXID] ไม่เจอปุ่ม OK ใน {max_wait:.0f}s -> ไปหา refresh เลย")
+                return False
+            sleep(0.25)
+
     def handle_kaiby(self, file_path):
         """Handle kaiby error by moving file to kaiby/ folder and clearing app"""
         dst_dir = "kaiby"
@@ -8380,6 +8406,32 @@ class RangerGearBot(threading.Thread):
         self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
         sleep(0.5)
 
+    def _click_fixid_ok(self, max_wait=3.0):
+        """เจอ fixid (Authentication failed) -> กดปุ่ม OK (fixokk/fikcheck/fixok) ทันที"""
+        deadline = time.time() + max_wait
+        first = True
+        while True:
+            if not first:
+                self.capture_screen()
+            first = False
+            for ok_img in ("img/fixokk.png", "img/fikcheck.png", "img/fixok.png"):
+                if self.exists_in_cache(ok_img, similarity=0.8):
+                    self.click(ok_img, similarity=0.8)
+                    print(f"[{self.device_id}] [FIXID] กด {ok_img[4:]} ทันที -> ไปหา refresh ต่อ")
+                    sleep(0.8)
+                    return True
+            if time.time() >= deadline:
+                for ok_img in ("img/fixokk.png", "img/fikcheck.png", "img/fixok.png"):
+                    m = self._best_match_any(self._screen, ok_img, self.NET_SCALES) if self._screen is not None else None
+                    if m and m[0] >= 0.78:
+                        self.tap(m[1], m[2])
+                        print(f"[{self.device_id}] [FIXID] กด {ok_img[4:]} (scale x{m[3]:.2f}, {m[0]:.2f}) -> ไปหา refresh ต่อ")
+                        sleep(0.8)
+                        return True
+                print(f"[{self.device_id}] [FIXID] ไม่เจอปุ่ม OK ใน {max_wait:.0f}s -> ไปหา refresh เลย")
+                return False
+            sleep(0.25)
+
     # =========================================================
     # Main Login
     # =========================================================
@@ -8485,14 +8537,17 @@ class RangerGearBot(threading.Thread):
             except:
                 pass
 
+            # === fixid (Authentication failed) มาแล้ว -> กัน block fixokk ข้างล่างแย่งกดก่อน ===
+            fixid_now = self.exists_in_cache("img/fixid.png", similarity=0.88)
+
             # ===== FLOATING POPUP CHECKS (กดแล้วทำงานต่อ) =====
             # checkline.png: ลำดับเช็คบล็อกพิเศษ
-            if self.exists_in_cache("img/checkline.png"):
+            if not fixid_now and self.exists_in_cache("img/checkline.png"):
                 self.check_floating_popups()
                 continue
 
             # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png
-            if self.exists_in_cache("img/fixnetv2.png", similarity=0.8):
+            if not fixid_now and self.exists_in_cache("img/fixnetv2.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv2.png detected in login loop, clicking...")
                 self.click("img/fixnetv2.png", similarity=0.8)
                 sleep(0.5)
@@ -8504,7 +8559,7 @@ class RangerGearBot(threading.Thread):
 
             # fixplay.png (PLAY): เช็คตลอดเหมือน fixnet - capture_screen() เคลียร์ให้แล้วทาง NET_POPUPS
             # (กดซ้ำจนหาย แล้วรอกด check-ok1.png ต่อ) ตรงนี้เผื่อหลุดมาถึง ส่งเข้าทางเดียวกัน
-            if self.exists_in_cache("img/fixplay.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
+            if not fixid_now and self.exists_in_cache("img/fixplay.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
                 print(f"[{self.device_id}] [POPUP] fixplay.png detected in login loop, clearing via net-popup path...")
                 self._in_net_check = True
                 try:
@@ -8517,7 +8572,7 @@ class RangerGearBot(threading.Thread):
                 continue
 
             # fixnet1.png: ส่งผ่าน _dismiss_net_popup + _clear_net_popup_loop เพื่อคุมการสลับ Proxy ทางเดียว
-            if self.exists_in_cache("img/fixnet1.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
+            if not fixid_now and self.exists_in_cache("img/fixnet1.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
                 self._in_net_check = True
                 try:
                     self._netpopup_last_click = 0
@@ -8529,9 +8584,9 @@ class RangerGearBot(threading.Thread):
                 continue
 
             # fixnetv3.png Check in login loop
-            if self.exists_in_cache("img/fixnetv3.png", similarity=0.8) and self._wg_request_net_recover("login loop"):
+            if not fixid_now and self.exists_in_cache("img/fixnetv3.png", similarity=0.8) and self._wg_request_net_recover("login loop"):
                 continue                      # ปิดเกม + ปิด/เปิด VPN + เปิดเกมใหม่แล้ว (wg_once=1 จะไม่ทำ -> กดแบบเดิม)
-            if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
+            if not fixid_now and self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
                 if self._maybe_rotate_on_net_popup("fixnetv3"):
                     if getattr(self, "_need_restart", False):
@@ -8541,8 +8596,8 @@ class RangerGearBot(threading.Thread):
                 sleep(0.5)
                 continue
 
-            # === fixokk.png Persistence Check (รอค้างครบ 5 วิ ถึงจะกด) ===
-            if self.exists_in_cache("img/fixokk.png", similarity=0.8):
+            # === fixokk.png Persistence Check (รอค้างครบ 5 วิ ถึงจะกด) — ยกเว้น popup fixid (กดผ่าน _click_fixid_ok ด้านล่าง) ===
+            if not fixid_now and self.exists_in_cache("img/fixokk.png", similarity=0.8):
                 if not hasattr(self, '_fixokk_start_time') or self._fixokk_start_time is None:
                     self._fixokk_start_time = time.time()
                     if getattr(self, '_fixid_seen', False):
@@ -8587,14 +8642,17 @@ class RangerGearBot(threading.Thread):
                 self._alert2_start_time = None
 
             # === fixid1.png → failed ทันที ===
-            if self.exists_in_cache("img/fixid1.png", similarity=0.95):
+            if self.exists_in_cache("img/fixid1.png", similarity=0.9):
                 print(f"[{self.device_id}] Found fixid1.png! -> login-failed immediately")
                 self._login_fixid_count = 0
                 return "failed"
 
-            # === fixid.png Check (เช็คทุกรอบ) -> fixok -> refresh -> check ===
-            if self.exists_in_cache("img/fixid.png", similarity=0.95):
+            # === fixid.png Check (เช็คทุกรอบ) -> กด fixokk/fikcheck/fixok ทันที -> refresh -> check ===
+            if fixid_now:
                 self._fixid_seen = True   # จำไว้: ต่อจากนี้เจอ fixokk กดทันที
+                self._fixokk_start_time = None
+                # 1) กด OK ปิด popup fixid ก่อนเลย (รองรับทั้ง fixokk.png, fikcheck.png, fixok.png)
+                self._click_fixid_ok()
                 # Authentication failed ตอนต่อ VPN = IP นี้โดนบล็อก -> ปิดเกม + เปลี่ยน IP ทันที + เปิดเกมใหม่ (config "wg_fixid_switch")
                 if (int(config.get("wg_fixid_switch", 1) or 0)
                         and self._wg_request_net_recover("Authentication failed", switch_now=True)):
@@ -8602,60 +8660,86 @@ class RangerGearBot(threading.Thread):
                     sleep(2)
                     continue
                 self._login_fixid_count += 1
-                print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), fixok -> refresh -> check...")
+                print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), OK -> refresh -> check...")
+
+                _has_ws_fx = (not _direct_game_only()) and (
+                    _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
+                )
+                if _has_ws_fx and self._login_fixid_count in (2, 4, 6, 8, 10, 12):
+                    self._proxy_verified_ok = False
+                    self._proxy_had_fail = True
+                    self._net_last_rot_ts = time.time()
+                    _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
                 
                 if self._login_fixid_count >= 15:
                     print(f"[{self.device_id}] fixid limit reached (15 times)! Failing...")
+                    if _has_ws_fx:
+                        self._proxy_verified_ok = False
+                        self._proxy_had_fail = True
+                        self._net_last_rot_ts = time.time()
+                        print(f"[{self.device_id}] [WEBSHARE] ติด fixid ครบ 15 รอบ -> สลับ Proxy ทันที!")
+                        _signal_host_vpn_rotate(f"fixid-15 {self.device_id}", device_id=self.device_id)
                     self._wg_auth_failed()
                     self._wg_strike("fixid ครบ 15")
                     self._login_fixid_count = 0
                     return "failed"
                 
-                # 1) กด fikcheck
-                print(f"[{self.device_id}] Step 1: waiting for fikcheck.png (10s timeout)...")
-                sleep(0.5) # ให้หน้าจอเสถียรหลัง re-route
-                for _ in range(10): # Timeout 10s
-                    self.capture_screen()
-                    if self.exists_in_cache("img/fikcheck.png", similarity=0.8):
-                        self.click("img/fikcheck.png", similarity=0.8)
-                        print(f"[{self.device_id}] Clicked fikcheck.png")
-                        sleep(0.5)
-                        break
-                    sleep(0.5)
-                
-                # 2) กด refresh
+                # 2) กด refresh (ถ้าอยู่หน้า Title Screen ไม่มี refresh ก็ไม่เสียเวลารอ check 60 วิ)
                 print(f"[{self.device_id}] Step 2: clicking refresh.png (10s timeout)...")
-                for _ in range(10): # Timeout 10s
+                clicked_refresh = False
+                for _ in range(10): # Timeout ~5-10s
                     self.capture_screen()
                     if self.exists_in_cache("img/refresh.png", similarity=0.8):
                         self.click("img/refresh.png", similarity=0.8)
                         print(f"[{self.device_id}] Clicked refresh.png")
                         self._wg_after_refresh()
+                        clicked_refresh = True
                         sleep(0.5)
                         break
-                    sleep(0.5)
+                    if self.exists_in_cache("img/check.png", similarity=0.85):
+                        clicked_refresh = True
+                        break
+                    if self.exists_in_cache("img/fixid.png", similarity=0.88):
+                        break
+                    sleep(0.4)
                 
-                else:
-                    # ครบเวลาแล้วไม่เจอ refresh.png - เดิมเงียบไปเฉย ๆ ไล่ไม่ได้ว่ารูปไม่แมตช์หรือจอไม่มา
+                if not clicked_refresh:
                     _sc = self._match_score("img/refresh.png")
                     _shot = self._save_debug_screen("refresh-miss")
                     print(f"[{self.device_id}] [REFRESH] ไม่เจอ refresh.png (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
                           + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-                # 3) รอ check.png แล้วกด
-                print(f"[{self.device_id}] Step 3: waiting for check.png (60s timeout)...")
+                    continue
+
+                # 3) รอ check.png (20s timeout เหมือน login.py) แล้วกด
+                print(f"[{self.device_id}] Step 3: waiting for check.png (20s timeout)...")
                 check_wait_start = time.time()
-                while time.time() - check_wait_start < 60:
+                while time.time() - check_wait_start < 20:
                     self.capture_screen()
+                    if self.exists_in_cache("img/fixid.png", similarity=0.88):
+                        print(f"[{self.device_id}] Found fixid.png while waiting for check! Re-routing...")
+                        break
+                    _early_ok = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                    if _early_ok:
+                        print(f"[{self.device_id}] Found {_early_ok[4:]} while waiting for check -> กดและวนต่อ")
+                        self.click(_early_ok, similarity=0.8)
+                        sleep(0.5)
+                        break
                     if self.exists_in_cache("img/check.png"):
                         print(f"[{self.device_id}] Found check.png! Clicking...")
                         self.click("img/check.png")
                         sleep(0.5)
                         # หลังกด check -> รอดู fixid ก่อน 2 วิ
                         found_fixid_after_check = False
-                        for _ in range(2):
+                        for _ in range(4):
                             self.capture_screen()
-                            if self.exists_in_cache("img/fixid.png"):
+                            if self.exists_in_cache("img/fixid.png", similarity=0.88):
                                 print(f"[{self.device_id}] Found fixid.png right after check! Re-routing...")
+                                found_fixid_after_check = True
+                                break
+                            _ok_hit = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                            if _ok_hit:
+                                print(f"[{self.device_id}] Found {_ok_hit[4:]} after check -> กด!")
+                                self.click(_ok_hit, similarity=0.8)
                                 found_fixid_after_check = True
                                 break
                             sleep(0.5)
@@ -8680,8 +8764,17 @@ class RangerGearBot(threading.Thread):
                 sleep(0.5)
                 
                 check_wait_start = time.time()
-                while time.time() - check_wait_start < 60:
+                while time.time() - check_wait_start < 20:
                     self.capture_screen()
+                    if self.exists_in_cache("img/fixid.png", similarity=0.88):
+                        print(f"[{self.device_id}] Found fixid.png while waiting for check! Re-routing...")
+                        break
+                    _early_ok = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                    if _early_ok:
+                        print(f"[{self.device_id}] Found {_early_ok[4:]} while waiting for check -> กดและวนต่อ")
+                        self.click(_early_ok, similarity=0.8)
+                        sleep(0.5)
+                        break
                     if self.exists_in_cache("img/check.png"):
                         print(f"[{self.device_id}] Found check.png! Clicking...")
                         self.click("img/check.png")
@@ -8690,8 +8783,14 @@ class RangerGearBot(threading.Thread):
                         found_fixid_after_check = False
                         for _ in range(4):
                             self.capture_screen()
-                            if self.exists_in_cache("img/fixid.png"):
+                            if self.exists_in_cache("img/fixid.png", similarity=0.88):
                                 print(f"[{self.device_id}] Found fixid.png right after check! Re-routing...")
+                                found_fixid_after_check = True
+                                break
+                            _ok_hit = next((p for p in ("img/fixokk.png", "img/fixok.png") if self.exists_in_cache(p, similarity=0.8)), None)
+                            if _ok_hit:
+                                print(f"[{self.device_id}] Found {_ok_hit[4:]} after check -> กด!")
+                                self.click(_ok_hit, similarity=0.8)
                                 found_fixid_after_check = True
                                 break
                             sleep(0.5)
