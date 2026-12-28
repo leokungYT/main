@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.24"
+BOT_VERSION = "3.2.25"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -5507,11 +5507,11 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
-        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง (sync 1:1 กับ login.py v5.9.144):
-        - รอบที่ 1–5 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ตัด IP ดีทิ้ง)
-        - เกิน 5 รอบแล้วยังติดอยู่ (streak >= 6) -> ส่ง alert2-clear <device_id> ไปที่ ws_proxy_bridge
-          ตัด socket ค้าง + เปลี่ยน IP ทันที
-        - ถ้าสลับ Proxy แล้วยังติดซ้ำเกิน 4 รอบ (หรือ streak >= 15) -> force-stop เปิดแอปใหม่"""
+        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง (Fast Recovery):
+        - รอบที่ 1 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ทิ้ง IP ดีถ้าแค่สะดุดครั้งเดียว)
+        - รอบที่ 2 ใน 45 วิ -> soft-rotate (soft-<tag>, cooldown 2s) สลับ IP ให้คำขอถัดไปทันที
+        - รอบที่ 3, 5, 7 ใน 45 วิ -> hard-rotate (alert2-clear, ตัด socket ค้าง + เปลี่ยน IP ทันที)
+        - ถ้าสลับ hard-rotate ครบ 3 รอบแล้วยังติดซ้ำ -> force-stop เปิดแอปใหม่ทันที (ไม่รอค้าง 15 รอบ)"""
         if _direct_game_only():
             return False
         now = time.time()
@@ -5523,12 +5523,18 @@ class RangerGearBot(threading.Thread):
 
         has_ws_bridge = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
         if has_ws_bridge:
-            if streak <= 5:
+            if streak <= 1:
                 return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
+            if streak == 2:
+                reason = f"soft-{tag} {self.device_id}"
+                if not _rotate_ws_bridge_http(reason, device_id=self.device_id):
+                    _signal_host_vpn_rotate(reason, device_id=self.device_id)
+                print(f"[{self.device_id}] [NET] ติด {tag} รอบ #2 -> soft-rotate สลับ IP ล่วงหน้า")
+                return False
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
-            if streak == 6 or (now - last_rot >= 2.2 and streak in (6, 9, 12, 14)):
+            if streak == 3 or (now - last_rot >= 2.2 and streak in (3, 5, 7, 8)):
                 reason = f"alert2-clear {self.device_id}"
                 rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
                 if not rotated:
@@ -5539,8 +5545,8 @@ class RangerGearBot(threading.Thread):
                 hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                print(f"[{self.device_id}] [NET] ติด {tag} เกิน 5 รอบ (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
-                if hard_cnt >= 4 or streak >= 15:
+                print(f"[{self.device_id}] [NET] ติด {tag} รอบ #{streak} -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
+                if hard_cnt >= 3 or streak >= 8:
                     print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ) -> force-stop เปิดแอปใหม่!")
                     self._net_hard_rotate_count = 0
                     self._net_popup_streak = 0
@@ -5553,7 +5559,7 @@ class RangerGearBot(threading.Thread):
                 return True
             return False
 
-        need = 6 if getattr(self, "_wg_past_login", False) else 5
+        need = 4 if getattr(self, "_wg_past_login", False) else 3
         if streak > need:
             self._net_popup_streak = 0
             self._proxy_verified_ok = False
