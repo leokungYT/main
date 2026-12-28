@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.26"
+BOT_VERSION = "3.2.27"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -524,6 +524,8 @@ if GUI_AVAILABLE:
             # Use after to start the stats loop without blocking the constructor
             self.after(100, self.update_realtime_stats)
             self.after(100, self.process_log_queue)
+            self._auto_scan_busy = False
+            self.after(8000, self._schedule_auto_connect_missing)
             
             # Ensure window is visible
             self.deiconify()
@@ -662,36 +664,78 @@ if GUI_AVAILABLE:
             ctk.CTkButton(bottom_bar, text="🦸 Heroes", width=70, height=22, font=ctk.CTkFont(size=10), fg_color="#555555", command=lambda: subprocess.Popen(f'explorer "{heroes_folder}"')).pack(side="left", padx=3, pady=4)
             ctk.CTkLabel(bottom_bar, text=f"v{BOT_VERSION}", font=ctk.CTkFont(size=10), text_color="#888888").pack(side="right", padx=8)
 
-        def connect_missing_devices(self):
-            """Scan for missing adb connections and start them dynamically"""
-            self.log("INFO", "Scanning for missing emulators...")
-            # Automatically perform port scan before checking devices
-            connect_known_ports()
-            
-            current_devices = get_connected_devices()
-            emulator_devices = [d for d in current_devices if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
-            
-            new_count = 0
+        def _register_new_devices(self, emulator_devices):
+            new_devs = []
             for dev in emulator_devices:
                 if dev not in self.devices:
-                    new_count += 1
                     self.devices.append(dev)
-                    # Add to UI
                     m = DeviceMonitorWidget(self.dev_scroll, dev, len(self.devices))
                     m.pack(fill="x", pady=1)
                     self.device_monitors[dev] = m
-                    
-                    # Start bot thread
                     if getattr(self, 'is_started', False) and not getattr(self.args, 'no_start', False):
                         bot = RangerGearBot(dev, self.args)
+                        bot._ready_q = getattr(self, "_ready_q", None)
                         bot.start()
                         self.bot_threads.append(bot)
                     self.log("SUCCESS", f"Connected new device: {dev}")
-            
-            if new_count > 0:
+                    new_devs.append(dev)
+            if new_devs:
                 self.lbl_status.configure(text=f"   ● ONLINE ({len(self.devices)})")
-            else:
-                self.log("INFO", "No new devices found.")
+            return len(new_devs)
+
+        def _schedule_auto_connect_missing(self):
+            """สแกนหาจอที่เพิ่งบูตเสร็จ/ยังไม่ได้ต่อ ADB อัตโนมัติเป็นระยะ (ไม่ฆ่า ADB server)"""
+            if getattr(self, "_auto_scan_busy", False):
+                self.after(20000, self._schedule_auto_connect_missing)
+                return
+            self._auto_scan_busy = True
+            def _bg():
+                try:
+                    cur = get_connected_devices()
+                    emu_devs = [d for d in cur if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+                    missing_in_adb = False
+                    try:
+                        running_vms = len([x for x in mumu_list_instances() if x.get("running")])
+                        if running_vms and len(emu_devs) < running_vms:
+                            missing_in_adb = True
+                    except Exception:
+                        running_vms = 0
+                    if missing_in_adb or not emu_devs:
+                        connect_known_ports(restart_server=False)
+                        cur = get_connected_devices()
+                        emu_devs = [d for d in cur if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+                    if any(d not in self.devices for d in emu_devs):
+                        self.after(0, lambda devs=emu_devs: self._register_new_devices(devs))
+                except Exception:
+                    pass
+                finally:
+                    self._auto_scan_busy = False
+                    try:
+                        self.after(20000, self._schedule_auto_connect_missing)
+                    except Exception:
+                        pass
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def connect_missing_devices(self):
+            """Scan for missing adb connections and start them dynamically"""
+            if getattr(self, "_auto_scan_busy", False):
+                self.log("INFO", "Already scanning for missing emulators...")
+                return
+            self.log("INFO", "Scanning for missing emulators...")
+            self._auto_scan_busy = True
+            def _bg():
+                try:
+                    connect_known_ports(restart_server=False)
+                    current_devices = get_connected_devices()
+                    emulator_devices = [d for d in current_devices if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+                    def _apply():
+                        n = self._register_new_devices(emulator_devices)
+                        if n == 0:
+                            self.log("INFO", "No new devices found.")
+                    self.after(0, _apply)
+                finally:
+                    self._auto_scan_busy = False
+            threading.Thread(target=_bg, daemon=True).start()
 
         def log(self, level, message): 
             ts = datetime.now().strftime("%H:%M:%S")
@@ -4012,19 +4056,138 @@ def find_adb_executable():
     return False
 
 
-def connect_known_ports():
+_MUMU_VFLAGS = ("-v", "--vmindex")
+_mumu_vflag = {"ok": None}
+_MUMU_MANAGER_CACHE = None
+
+
+def _run_hidden(args, timeout=30):
+    kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+    r = subprocess.run(args, capture_output=True, timeout=timeout, **kwargs)
+    out = (r.stdout or b"").decode("utf-8", "ignore")
+    if not out.strip():
+        out = (r.stderr or b"").decode("utf-8", "ignore")
+    return out, r.returncode
+
+
+def find_mumu_manager():
+    """หา path ของ MuMuManager.exe"""
+    global _MUMU_MANAGER_CACHE
+    if _MUMU_MANAGER_CACHE and os.path.exists(_MUMU_MANAGER_CACHE):
+        return _MUMU_MANAGER_CACHE
+    candidates = []
+    try:
+        if adb_path and str(adb_path).lower().endswith("adb.exe"):
+            root = os.path.dirname(os.path.dirname(adb_path))
+            candidates.append(os.path.join(root, "nx_main", "MuMuManager.exe"))
+            candidates.append(os.path.join(root, "shell", "MuMuManager.exe"))
+    except Exception:
+        pass
+    bases = [r"C:\Program Files\Netease", r"C:\Program Files (x86)\Netease",
+             r"D:\Program Files\Netease", r"E:\Program Files\Netease",
+             r"F:\Program Files\Netease", r"F:\MuMuPlayerGlobal-12.0"]
+    subs = [r"MuMuPlayer\nx_main\MuMuManager.exe",
+            r"MuMuPlayerGlobal-12.0\nx_main\MuMuManager.exe",
+            r"MuMuPlayer-12.0\nx_main\MuMuManager.exe",
+            r"MuMuPlayerGlobal-12.0\shell\MuMuManager.exe",
+            r"MuMu Player 12\shell\MuMuManager.exe",
+            r"MuMuPlayer\shell\MuMuManager.exe"]
+    for b in bases:
+        for s in subs:
+            candidates.append(os.path.join(b, s))
+    try:
+        q_out, _ = _run_hidden(["wmic", "process", "where", "name like 'MuMu%'", "get", "ExecutablePath"], timeout=8)
+        for line in (q_out or "").splitlines():
+            line = line.strip()
+            if line.lower().endswith(".exe") and os.path.exists(line):
+                d = os.path.dirname(line)
+                for r0 in (d, os.path.dirname(d)):
+                    for sub_ in ("MuMuManager.exe", os.path.join("nx_main", "MuMuManager.exe"), os.path.join("shell", "MuMuManager.exe")):
+                        cand = os.path.join(r0, sub_)
+                        if os.path.exists(cand):
+                            candidates.insert(0, cand)
+    except Exception:
+        pass
+    for p in candidates:
+        if os.path.exists(p):
+            _MUMU_MANAGER_CACHE = p
+            return p
+    return None
+
+
+def mumu_list_instances():
+    """รายชื่อ MuMu instance ทั้งหมด คืน list ของ {"index", "name", "running", "adb_port"}"""
+    mgr = find_mumu_manager()
+    if not mgr:
+        return []
+    data = None
+    ok = _mumu_vflag.get("ok")
+    flags = ((ok,) + tuple(f for f in _MUMU_VFLAGS if f != ok)) if ok else _MUMU_VFLAGS
+    for flag in flags:
+        try:
+            out, _rc = _run_hidden([mgr, "info", flag, "all"], timeout=20)
+            if "OVERVIEW:" in (out or "") and "USAGE:" in (out or ""):
+                continue
+            s = (out or "").strip()
+            if s.startswith("{") or s.startswith("["):
+                data = json.loads(s)
+                _mumu_vflag["ok"] = flag
+                break
+        except Exception:
+            continue
+    if data is None:
+        return []
+    if isinstance(data, dict) and ("index" in data or "name" in data) and not any(k.isdigit() for k in data.keys()):
+        items = {str(data.get("index", 0)): data}
+    elif isinstance(data, dict):
+        items = data
+    elif isinstance(data, list):
+        items = {str(i): v for i, v in enumerate(data) if isinstance(v, dict)}
+    else:
+        return []
+    out_list = []
+    for k, v in items.items():
+        if not isinstance(v, dict):
+            continue
+        idx = v.get("index", k)
+        try:
+            idx = int(idx)
+        except Exception:
+            pass
+        running = bool(v.get("is_process_started") or v.get("is_android_started")
+                       or str(v.get("player_state", "")).lower() in ("start_finished", "starting", "running"))
+        adb_p = None
+        try:
+            if v.get("adb_port"):
+                adb_p = int(v.get("adb_port"))
+        except Exception:
+            adb_p = None
+        out_list.append({"index": idx, "name": v.get("name") or f"MuMu-{idx}", "running": running, "adb_port": adb_p})
+    return out_list
+
+
+def connect_known_ports(restart_server=True):
     """Auto-scan ALL emulator ports, connect everything that responds"""
     try:
-        # Kill & start adb server
-        subprocess.run([adb_path, "kill-server"], capture_output=True, timeout=3)
-        time.sleep(0.1)
-        subprocess.run([adb_path, "start-server"], capture_output=True, timeout=3)
-        time.sleep(0.5)
+        if restart_server:
+            subprocess.run([adb_path, "kill-server"], capture_output=True, timeout=3)
+            time.sleep(0.1)
+            subprocess.run([adb_path, "start-server"], capture_output=True, timeout=3)
+            time.sleep(0.5)
 
-        # สแกนพอร์ตคี่ตั้งแต่ 5555-5755 (รองรับ 100 จอ MuMu)
-        ports = list(range(5555, 5756, 2))  # [5555, 5557, 5559, ..., 5755]
+        # สแกนพอร์ตคี่ 5555-5755 + พอร์ต MuMu 12 (16384+32*i) + adb_port จริงจาก MuMuManager
+        ports_set = set(range(5555, 5756, 2))
+        for i in range(32):
+            ports_set.add(16384 + 32 * i)
+        try:
+            for inst in mumu_list_instances():
+                if inst.get("running") and inst.get("adb_port"):
+                    ports_set.add(int(inst["adb_port"]))
+        except Exception:
+            pass
+        ports = sorted(ports_set)
 
-        print(f"\n--- [ADB] Auto-scanning {len(ports)} ports (5555-5755 odd) ---")
+        print(f"\n--- [ADB] Auto-scanning {len(ports)} ports (5555-5755 odd + MuMu12) ---")
         
         connected = []
         
@@ -4034,7 +4197,7 @@ def connect_known_ports():
                 addr = f"127.0.0.1:{port}"
                 result = subprocess.run(
                     [adb_path, "connect", addr],
-                    capture_output=True, timeout=1, text=True
+                    capture_output=True, timeout=2.5, text=True
                 )
                 out = result.stdout.lower()
                 if ("connected" in out or "already connected" in out) and "cannot" not in out:
@@ -4043,7 +4206,6 @@ def connect_known_ports():
                 pass
             return None
 
-        # ยิงเชื่อมต่อพร้อมกัน
         with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
             futures = {executor.submit(try_connect_port, p): p for p in ports}
             for future in concurrent.futures.as_completed(futures):
@@ -4061,8 +4223,36 @@ def connect_known_ports():
         print(f"[ADB] Port scan error: {e}")
 
 
+def _device_adb_port(device_id):
+    if not device_id:
+        return None
+    try:
+        if device_id.startswith("emulator-"):
+            return int(device_id.replace("emulator-", "")) + 1
+        if device_id.startswith("127.0.0.1:"):
+            return int(device_id.split(":", 1)[1])
+    except ValueError:
+        return None
+    return None
+
+
+def _read_vm_boot_id(dev):
+    try:
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        r = subprocess.run(
+            [adb_path, "-s", dev, "shell", "cat", "/proc/sys/kernel/random/boot_id"],
+            capture_output=True, text=True, timeout=3, **kw
+        )
+        bid = (r.stdout or "").strip()
+        if bid and len(bid) >= 16:
+            return bid
+    except Exception:
+        pass
+    return None
+
+
 def get_connected_devices():
-    """ดึงรายชื่อ devices ที่ online จาก adb devices (ไม่จำกัดจำนวน, กรองซ้ำ)"""
+    """ดึงรายชื่อ devices ที่ online จาก adb devices (รองรับทั้ง emulator-* และ 127.0.0.1:* โดยกรองเฉพาะตัวที่เป็น alias จริงผ่าน port + boot_id)"""
     try:
         result = subprocess.run(
             [adb_path, "devices"],
@@ -4077,16 +4267,37 @@ def get_connected_devices():
         
         if not raw_devices:
             return []
-                
-        # เลือกใช้แค่รูปแบบเดียว (ห้ามปน emulator-xxxx กับ 127.0.0.1:xxxx ป้องกันจอซ้ำ/จอลอยกิน IP ทิ้ง)
-        has_emulator_fmt = any(d.startswith("emulator-") for d in raw_devices)
+
+        emu_list = [d for d in raw_devices if d.startswith("emulator-")]
+        tcp_list = [d for d in raw_devices if d.startswith("127.0.0.1:")]
+        emulator_adb_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+
+        # ถ้ามีทั้ง emulator-* และ 127.0.0.1:* ที่พอร์ตไม่ตรงกัน -> เทียบ boot_id จริง (ไม่ตัดจอจริงทิ้ง!)
+        candidate_tcp = [d for d in tcp_list if _device_adb_port(d) not in emulator_adb_ports]
+        dup_tcp_by_boot = set()
+        if emu_list and candidate_tcp:
+            emu_boot_ids = set()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(emu_list) + len(candidate_tcp))) as ex:
+                emu_futs = {ex.submit(_read_vm_boot_id, d): d for d in emu_list}
+                tcp_futs = {ex.submit(_read_vm_boot_id, d): d for d in candidate_tcp}
+                for f in concurrent.futures.as_completed(emu_futs):
+                    bid = f.result()
+                    if bid:
+                        emu_boot_ids.add(bid)
+                for f, d in tcp_futs.items():
+                    bid = f.result()
+                    if bid and bid in emu_boot_ids:
+                        dup_tcp_by_boot.add(d)
+
         final_devices = []
         seen = set()
         for d in raw_devices:
             if d in seen:
                 continue
-            if has_emulator_fmt and d.startswith("127.0.0.1:"):
-                continue
+            if d.startswith("127.0.0.1:"):
+                port = _device_adb_port(d)
+                if port in emulator_adb_ports or d in dup_tcp_by_boot:
+                    continue
             seen.add(d)
             final_devices.append(d)
         
@@ -8202,6 +8413,10 @@ class RangerGearBot(threading.Thread):
         status = "unknown"
         event_passed = False  # หลังเจอ event.png แล้วหยุดเช็ค fixok
         event_popup_count = 0  # กัน event popup เด้งวนไม่จบ (จำกัดจำนวนครั้งที่กด)
+        login_stage_start = time.time()
+        event_first_seen_ts = None
+        event_last_seen_ts = 0.0
+        event_wait_satisfied = False
         
         while True:
             loop_count += 1
@@ -8219,6 +8434,10 @@ class RangerGearBot(threading.Thread):
                 if not pid_result.stdout.strip():
                     print(f"[{self.device_id}] [CRASH] App not running! Relaunching...")
                     self.open_app()
+                    login_stage_start = time.time()
+                    event_first_seen_ts = None
+                    event_last_seen_ts = 0.0
+                    event_wait_satisfied = False
                     sleep(5)
                     continue
             except:
@@ -8313,6 +8532,10 @@ class RangerGearBot(threading.Thread):
                     self.clear_and_restart()
                     self.open_app()
                     self._alert2_start_time = None
+                    login_stage_start = time.time()
+                    event_first_seen_ts = None
+                    event_last_seen_ts = 0.0
+                    event_wait_satisfied = False
                     sleep(1)
                     continue
             else:
@@ -8689,6 +8912,10 @@ class RangerGearBot(threading.Thread):
                 self.open_app()
                 sleep(1)
                 loop_count = 0
+                login_stage_start = time.time()
+                event_first_seen_ts = None
+                event_last_seen_ts = 0.0
+                event_wait_satisfied = False
                 continue
             
             # === fixok.png Check (เช็คตลอด แต่หยุดหลัง event) ===
@@ -8698,30 +8925,58 @@ class RangerGearBot(threading.Thread):
                 sleep(1)
                 continue
 
-            # Event / Popups
-            if self.exists_in_cache("img/event.png"):
-                event_passed = True  # หลังจากนี้หยุดเช็ค fixok
-                event_popup_count += 1
-                if event_popup_count > 15:
-                    # ป๊อปอัพเด้งกลับมาไม่จบ - เลิกกดมัน ปล่อยลูปเดินต่อให้เพดาน
-                    # 500 รอบจัดการแทน (เดิม loop_count -= 1 ตรงนี้ทำให้ตัวนับ
-                    # ไม่ขยับ = ลูปวนตลอดกาล ไม่มีวันถึง timeout)
-                    if event_popup_count == 16:
-                        print(f"[{self.device_id}] Event popup keeps returning (>15) - stop clicking, let timeout handle it")
-                else:
-                    print(f"[{self.device_id}] Event popup detected ({event_popup_count}/15). Clicking then Back...")
-                    self.click("img/event.png")
-                    sleep(0.5)
-                    self.adb_shell("input keyevent 4")  # Back button
-                    sleep(1)
+            # Event / Popups:
+            # 1) ช่วง 10 วินาทีแรกก่อนเจอ stoplogin.png -> ไม่ค้นหา event.png เลย
+            # 2) หลัง 10 วินาที -> ถ้าเจอ event.png ให้จับเวลาก่อน ต้องค้างเกิน 15 วิ ค่อยลองกดแล้วทำงานต่อปกติ
+            if event_wait_satisfied or (time.time() - login_stage_start >= 10.0):
+                if self.exists_in_cache("img/event.png"):
+                    _now_ev = time.time()
+                    if not event_wait_satisfied:
+                        if event_first_seen_ts is None:
+                            event_first_seen_ts = _now_ev
+                            event_last_seen_ts = _now_ev
+                            print(f"[{self.device_id}] [EVENT] พบ event.png -> รอครบ 15 วิ ก่อนลองกด (ยังหา stoplogin ต่อ)...")
+                        else:
+                            event_last_seen_ts = _now_ev
+                            _held = _now_ev - event_first_seen_ts
+                            if _held > 15.0:
+                                event_wait_satisfied = True
+                                event_first_seen_ts = None
+                                event_passed = True
+                                event_popup_count += 1
+                                print(f"[{self.device_id}] [EVENT] เจอ event.png เกิน 15 วิ ({_held:.1f}s) -> ลองกดแล้วทำงานต่อปกติ...")
+                                self.click("img/event.png")
+                                sleep(0.5)
+                                self.adb_shell("input keyevent 4")
+                                sleep(1)
+                                self.capture_screen()
+                                if self.exists_in_cache("img/cancel.png"):
+                                    print(f"[{self.device_id}] Cancel button after event. Clicking...")
+                                    self.click("img/cancel.png")
+                                    sleep(1)
+                                continue
+                    else:
+                        event_passed = True  # หลังจากนี้หยุดเช็ค fixok
+                        event_popup_count += 1
+                        if event_popup_count > 15:
+                            if event_popup_count == 16:
+                                print(f"[{self.device_id}] Event popup keeps returning (>15) - stop clicking, let timeout handle it")
+                        else:
+                            print(f"[{self.device_id}] Event popup detected ({event_popup_count}/15). Clicking then Back...")
+                            self.click("img/event.png")
+                            sleep(0.5)
+                            self.adb_shell("input keyevent 4")  # Back button
+                            sleep(1)
 
-                    # เช็ค cancel.png เฉพาะหลังเจอ event เท่านั้น
-                    self.capture_screen()
-                    if self.exists_in_cache("img/cancel.png"):
-                        print(f"[{self.device_id}] Cancel button after event. Clicking...")
-                        self.click("img/cancel.png")
-                        sleep(1)
-                    continue
+                            # เช็ค cancel.png เฉพาะหลังเจอ event เท่านั้น
+                            self.capture_screen()
+                            if self.exists_in_cache("img/cancel.png"):
+                                print(f"[{self.device_id}] Cancel button after event. Clicking...")
+                                self.click("img/cancel.png")
+                                sleep(1)
+                            continue
+                elif event_first_seen_ts is not None and (time.time() - event_last_seen_ts) > 2.5:
+                    event_first_seen_ts = None
             
             sleep(0.5)
             # ทุก 100 รอบที่ไม่มีการ match (= ค้างหน้า splash/LINE login) -> restart app ครั้งเดียว
@@ -8731,6 +8986,10 @@ class RangerGearBot(threading.Thread):
                 try:
                     self.clear_and_restart()
                     self.open_app()
+                    login_stage_start = time.time()
+                    event_first_seen_ts = None
+                    event_last_seen_ts = 0.0
+                    event_wait_satisfied = False
                     sleep(3)
                 except Exception as e:
                     print(f"[{self.device_id}] [STUCK] relaunch failed: {e}")
@@ -8954,15 +9213,26 @@ if __name__ == "__main__":
     if args.device:
         devices = [args.device]
     else:
-        for attempt in range(3):
-            devices = get_connected_devices()
-            emulator_devices = [d for d in devices if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+        running_vms = 0
+        try:
+            running_vms = len([x for x in mumu_list_instances() if x.get("running")])
+        except Exception:
+            running_vms = 0
+        for attempt in range(5):
+            raw_devs = get_connected_devices()
+            emulator_devices = [d for d in raw_devs if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
             if emulator_devices:
                 devices = emulator_devices
-                break
-            if attempt < 2:
+                if not running_vms or len(devices) >= running_vms:
+                    break
+                print(f"[DEV] เจอแล้ว {len(devices)}/{running_vms} จอ - รอจอที่เหลืออีก 2s แล้วสแกนใหม่...")
+                sleep(2)
+                connect_known_ports(restart_server=False)
+                continue
+            if attempt < 4:
                 print(f"[DEV] Attempt {attempt+1}: No devices found yet, waiting 3s...")
                 sleep(3)
+                connect_known_ports(restart_server=False)
     
     if not devices:
         print("[ERROR] No devices connected. Make sure your emulator is running.")
