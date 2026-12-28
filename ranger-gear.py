@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.28"
+BOT_VERSION = "3.2.29"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1408,8 +1408,9 @@ def _rotate_ws_bridge_http(reason="", device_id=""):
     mgr = _ACTIVE_WEBSHARE_MANAGER
     if mgr is not None:
         try:
-            mgr.rotate_for(reason_s)
-            return True
+            res = mgr.rotate_for(reason_s)
+            if res is not False:
+                return True
         except Exception:
             pass
     try:
@@ -3043,15 +3044,16 @@ class _RustWebshareProxyManager:
 
     def rotate_for(self, reason="", **_kwargs):
         if not self._control_port:
-            return
+            return False
         try:
             import urllib.request as _ur
             import urllib.parse as _up
             url = f"http://127.0.0.1:{self._control_port}/rotate?reason={_up.quote_plus(str(reason or ''))}"
             with _ur.urlopen(url, timeout=1.0) as _r:
                 _r.read(64)
+            return True
         except Exception:
-            pass
+            return False
 
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
@@ -4888,7 +4890,9 @@ class RangerGearBot(threading.Thread):
         # จงใจไม่ให้การกดนี้นับเป็น activity (เหมือน bot-tiket): ถ้าเน็ตหลุดวนไม่จบ
         # ตัวจับเวลากันค้าง 500 วิ จะได้ยังทำงานและเด้งไปไฟล์ถัดไปเอง
         if self._maybe_rotate_on_net_popup("fixnet"):
-            sleep(0.15)
+            if getattr(self, "_need_restart", False):
+                return os.path.basename(path)
+            sleep(0.25)
         self._adb_tap(cx, cy)
         print(f"[{self.device_id}] [NET] พบ {os.path.basename(path)} (score {score:.2f}, x{sc:.2f}) -> adb tap ทันที ({cx}, {cy})")
         return os.path.basename(path)
@@ -4949,7 +4953,9 @@ class RangerGearBot(threading.Thread):
                             self._fixnetv3_count += 1
                             print(f"[{self.device_id}] [MONITOR] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
                             if self._maybe_rotate_on_net_popup("fixnetv3"):
-                                time.sleep(0.15)
+                                if getattr(self, "_need_restart", False):
+                                    continue
+                                time.sleep(0.25)
                             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                             
                             if self._fixnetv3_count >= 8:
@@ -5724,33 +5730,25 @@ class RangerGearBot(threading.Thread):
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง (Fast Recovery):
-        - รอบที่ 1 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ทิ้ง IP ดีถ้าแค่สะดุดครั้งเดียว)
-        - รอบที่ 2 ใน 45 วิ -> soft-rotate (soft-<tag>, cooldown 2s) สลับ IP ให้คำขอถัดไปทันที
-        - รอบที่ 3, 5, 7 ใน 45 วิ -> hard-rotate (alert2-clear, ตัด socket ค้าง + เปลี่ยน IP ทันที)
-        - ถ้าสลับ hard-rotate ครบ 3 รอบแล้วยังติดซ้ำ -> force-stop เปิดแอปใหม่ทันที (ไม่รอค้าง 15 รอบ)"""
+        - ทันทีที่เจอ (#1 เป็นต้นไป และเว้นอย่างน้อย 2.5 วิระหว่างการสลับ) -> ส่ง alert2-clear สลับ IP + ตัด socket ค้างทันที (drop_active=True)
+        - ใช้หน้าต่าง 150 วิ (แทน 45 วิ) กันกรณี spinner ค้างนานแล้ว counter รีเซ็ตจนไม่ยอมสลับ Proxy
+        - ถ้าสลับ Proxy ครบ 3 รอบแล้วยังติดซ้ำ (หรือค้างครบ 8 ครั้ง) -> force-stop เปิดแอปใหม่ทันที"""
         if _direct_game_only():
             return False
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 45.0) else 1
+        streak = (streak + 1) if (now - last_ts <= 150.0) else 1
         self._net_popup_streak = streak
         self._net_popup_streak_ts = now
 
         has_ws_bridge = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
         if has_ws_bridge:
-            if streak <= 1:
-                return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
-            if streak == 2:
-                reason = f"soft-{tag} {self.device_id}"
-                if not _rotate_ws_bridge_http(reason, device_id=self.device_id):
-                    _signal_host_vpn_rotate(reason, device_id=self.device_id)
-                print(f"[{self.device_id}] [NET] ติด {tag} รอบ #2 -> soft-rotate สลับ IP ล่วงหน้า")
-                return False
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
-            if streak == 3 or (now - last_rot >= 2.2 and streak in (3, 5, 7, 8)):
+            rotated_now = False
+            if streak == 1 or (now - last_rot >= 2.5):
                 reason = f"alert2-clear {self.device_id}"
                 rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
                 if not rotated:
@@ -5758,22 +5756,26 @@ class RangerGearBot(threading.Thread):
                 self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 150.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                print(f"[{self.device_id}] [NET] ติด {tag} รอบ #{streak} -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
-                if hard_cnt >= 3 or streak >= 8:
-                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ) -> force-stop เปิดแอปใหม่!")
-                    self._net_hard_rotate_count = 0
-                    self._net_popup_streak = 0
-                    self._need_restart = True
-                    try:
-                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
-                                      "am", "force-stop", "com.linecorp.LGRGS"])
-                    except Exception:
-                        pass
+                rotated_now = True
+                print(f"[{self.device_id}] [NET] พบ {tag} (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
+            else:
+                hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
+
+            if hard_cnt >= 3 or streak >= 8:
+                print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ, #{streak}) -> force-stop เปิดแอปใหม่!")
+                self._net_hard_rotate_count = 0
+                self._net_popup_streak = 0
+                self._need_restart = True
+                try:
+                    self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
+                                  "am", "force-stop", "com.linecorp.LGRGS"])
+                except Exception:
+                    pass
                 return True
-            return False
+            return rotated_now
 
         need = 4 if getattr(self, "_wg_past_login", False) else 3
         if streak > need:
@@ -5787,18 +5789,24 @@ class RangerGearBot(threading.Thread):
     def open_app(self):
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         self.last_activity_time = time.time()
+        self._need_restart = False
+        self._netpopup_count = 0
+        self._fixnetv3_count = 0
         self._net_popup_streak = 0
         self._net_popup_streak_ts = 0.0
+        self._net_hard_rotate_count = 0
         self._wg_past_login = False
         if not _direct_game_only():
             # โหมด Proxy Webshare -> ชี้อีมูไป bridge (ถ้าไม่ได้ใช้โหมด UID-only) + คง IP ดีไว้เว้นแต่รอบก่อนมีปัญหา
-            if _webshare_mode():
+            if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
                 _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
-                if not _uid_only_mode:
+                if not _uid_only_mode and _webshare_mode():
                     _webshare_apply_proxy(self.adb_cmd, self.device_id)
                 if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
                     self._proxy_had_fail = False
-                    _signal_host_vpn_rotate(f"reroll {self.device_id}", device_id=self.device_id)
+                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 2.5:
+                        self._net_last_rot_ts = time.time()
+                        _signal_host_vpn_rotate(f"reroll {self.device_id}", device_id=self.device_id)
             # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
             if _no_proxy_mode():
                 self._force_kill_wg_on_emu()
@@ -7103,7 +7111,10 @@ class RangerGearBot(threading.Thread):
         if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
             self._fixnetv3_count += 1
             print(f"[{self.device_id}] [POPUP] fixnetv3.png detected (#{self._fixnetv3_count})! Tapping (472, 361)...")
-            self._maybe_rotate_on_net_popup("fixnetv3")
+            if self._maybe_rotate_on_net_popup("fixnetv3"):
+                if getattr(self, "_need_restart", False):
+                    return
+                sleep(0.25)
             self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
             sleep(0.5)
             
@@ -8376,6 +8387,7 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] Starting Main Login...")
         self._login_fixid_count = 0  # Reset fixid counter for each new ID
         self._fixid_seen = False
+        self._need_restart = False
         self._wg_net_hits = 0
         self._wg_recover_n = 0       # โควตาเคลียร์แอป+ปิด/เปิด VPN เมื่อเจอ Unstable network (ต่อไอดี)
         
@@ -8415,6 +8427,8 @@ class RangerGearBot(threading.Thread):
             if is_stuck:
                 print(f"[{self.device_id}] [BLACK] Dark screen 15s after launch! (attempt {black_attempt+1}/3) Clearing...")
                 self._wg_strike("จอดำหลังเปิดเกม")
+                self._proxy_verified_ok = False
+                self._proxy_had_fail = True
                 self.clear_and_restart()
                 self.open_app()
                 sleep(1)
@@ -8431,6 +8445,20 @@ class RangerGearBot(threading.Thread):
         event_wait_satisfied = False
         
         while True:
+            if getattr(self, "_need_restart", False):
+                print(f"[{self.device_id}] [RESTART] Monitor/Net-recovery requested app restart -> rotating proxy & relaunching...")
+                self._need_restart = False
+                self._proxy_verified_ok = False
+                self._proxy_had_fail = True
+                self.clear_and_restart()
+                self.open_app()
+                login_stage_start = time.time()
+                event_first_seen_ts = None
+                event_last_seen_ts = 0.0
+                event_wait_satisfied = False
+                sleep(2)
+                continue
+
             loop_count += 1
             if loop_count % 5 == 0:
                 print(f"[{self.device_id}] Login loop iteration {loop_count}")
@@ -8445,6 +8473,8 @@ class RangerGearBot(threading.Thread):
                 )
                 if not pid_result.stdout.strip():
                     print(f"[{self.device_id}] [CRASH] App not running! Relaunching...")
+                    self._proxy_verified_ok = False
+                    self._proxy_had_fail = True
                     self.open_app()
                     login_stage_start = time.time()
                     event_first_seen_ts = None
@@ -8504,7 +8534,9 @@ class RangerGearBot(threading.Thread):
             if self.exists_in_cache("img/fixnetv3.png", similarity=0.8):
                 print(f"[{self.device_id}] [POPUP] fixnetv3.png detected in login loop! Tapping (472, 361)...")
                 if self._maybe_rotate_on_net_popup("fixnetv3"):
-                    sleep(0.15)
+                    if getattr(self, "_need_restart", False):
+                        continue
+                    sleep(0.25)
                 self._adb_tap(472, 361)   # ป๊อปอัพเน็ต: กดผ่าน adb ตรง ๆ เหมือน bot-tiket
                 sleep(0.5)
                 continue
@@ -8536,9 +8568,10 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] Detected alert2.png... waiting 25s to clear app")
                 elif time.time() - self._alert2_start_time >= 25:
                     print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ 25 วินาที! เคลียร์แอพและเข้าใหม่...")
-                    if _webshare_mode():
+                    if not _direct_game_only() and (_webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))):
                         self._proxy_verified_ok = False
-                        self._proxy_had_fail = True
+                        self._proxy_had_fail = False
+                        self._net_last_rot_ts = time.time()
                         _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
                     self._wg_strike("LINE GAME ค้าง")
                     self.clear_and_restart()
@@ -8996,6 +9029,8 @@ class RangerGearBot(threading.Thread):
             if loop_count == 100 and not event_passed:
                 print(f"[{self.device_id}] [STUCK] 100 iter no progress - force relaunch app")
                 try:
+                    self._proxy_verified_ok = False
+                    self._proxy_had_fail = True
                     self.clear_and_restart()
                     self.open_app()
                     login_stage_start = time.time()
