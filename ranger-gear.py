@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.34"
+BOT_VERSION = "3.2.35"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -665,20 +665,38 @@ if GUI_AVAILABLE:
             ctk.CTkLabel(bottom_bar, text=f"v{BOT_VERSION}", font=ctk.CTkFont(size=10), text_color="#888888").pack(side="right", padx=8)
 
         def _register_new_devices(self, emulator_devices):
+            existing_ports = {p for p in (_device_adb_port(d) for d in self.devices) if p is not None}
+            existing_boots = set()
+            if self.devices:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(self.devices))) as ex:
+                    for bid in ex.map(_read_vm_boot_id, self.devices):
+                        if bid:
+                            existing_boots.add(bid)
             new_devs = []
             for dev in emulator_devices:
-                if dev not in self.devices:
-                    self.devices.append(dev)
-                    m = DeviceMonitorWidget(self.dev_scroll, dev, len(self.devices))
-                    m.pack(fill="x", pady=1)
-                    self.device_monitors[dev] = m
-                    if getattr(self, 'is_started', False) and not getattr(self.args, 'no_start', False):
-                        bot = RangerGearBot(dev, self.args)
-                        bot._ready_q = getattr(self, "_ready_q", None)
-                        bot.start()
-                        self.bot_threads.append(bot)
-                    self.log("SUCCESS", f"Connected new device: {dev}")
-                    new_devs.append(dev)
+                if dev in self.devices:
+                    continue
+                dp = _device_adb_port(dev)
+                if dp is not None and dp in existing_ports:
+                    continue
+                bid = _read_vm_boot_id(dev)
+                if bid and bid in existing_boots:
+                    continue
+                self.devices.append(dev)
+                if dp is not None:
+                    existing_ports.add(dp)
+                if bid:
+                    existing_boots.add(bid)
+                m = DeviceMonitorWidget(self.dev_scroll, dev, len(self.devices))
+                m.pack(fill="x", pady=1)
+                self.device_monitors[dev] = m
+                if getattr(self, 'is_started', False) and not getattr(self.args, 'no_start', False):
+                    bot = RangerGearBot(dev, self.args)
+                    bot._ready_q = getattr(self, "_ready_q", None)
+                    bot.start()
+                    self.bot_threads.append(bot)
+                self.log("SUCCESS", f"Connected new device: {dev}")
+                new_devs.append(dev)
             if new_devs:
                 self.lbl_status.configure(text=f"   ● ONLINE ({len(self.devices)})")
             return len(new_devs)
@@ -4291,71 +4309,126 @@ def _device_adb_port(device_id):
 
 
 def _read_vm_boot_id(dev):
-    try:
-        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-        r = subprocess.run(
-            [adb_path, "-s", dev, "shell", "cat", "/proc/sys/kernel/random/boot_id"],
-            capture_output=True, text=True, timeout=3, **kw
-        )
-        bid = (r.stdout or "").strip()
-        if bid and len(bid) >= 16:
-            return bid
-    except Exception:
-        pass
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    for _ in range(2):
+        try:
+            r = subprocess.run(
+                [adb_path, "-s", dev, "shell", "cat", "/proc/sys/kernel/random/boot_id"],
+                capture_output=True, text=True, timeout=5, **kw
+            )
+            bid = (r.stdout or "").strip()
+            if bid and len(bid) >= 16:
+                return bid
+        except Exception:
+            pass
     return None
 
 
+def _parse_online_adb_devices():
+    result = subprocess.run([adb_path, "devices"], capture_output=True, text=True, timeout=10)
+    raw = []
+    for line in result.stdout.strip().split("\n")[1:]:
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            raw.append(parts[0])
+    return raw
+
+
 def get_connected_devices():
-    """ดึงรายชื่อ devices ที่ online จาก adb devices (รองรับทั้ง emulator-* และ 127.0.0.1:* โดยกรองเฉพาะตัวที่เป็น alias จริงผ่าน port + boot_id)"""
+    """ดึงรายชื่อ devices แบบเลือกใช้รูปแบบเดียวทั้งชุด (100% emulator-* หรือ 100% 127.0.0.1:*) และกรองตัวซ้ำด้วย boot_id + port"""
     try:
-        result = subprocess.run(
-            [adb_path, "devices"],
-            capture_output=True, text=True, timeout=10
-        )
-        lines = result.stdout.strip().split("\n")[1:]
-        raw_devices = []
-        for line in lines:
-            parts = line.strip().split()
-            if len(parts) >= 2 and parts[1] == "device":
-                raw_devices.append(parts[0])
-        
+        raw_devices = _parse_online_adb_devices()
         if not raw_devices:
             return []
 
         emu_list = [d for d in raw_devices if d.startswith("emulator-")]
         tcp_list = [d for d in raw_devices if d.startswith("127.0.0.1:")]
-        emulator_adb_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+        other_list = [d for d in raw_devices if d not in emu_list and d not in tcp_list]
 
-        # ถ้ามีทั้ง emulator-* และ 127.0.0.1:* ที่พอร์ตไม่ตรงกัน -> เทียบ boot_id จริง (ไม่ตัดจอจริงทิ้ง!)
-        candidate_tcp = [d for d in tcp_list if _device_adb_port(d) not in emulator_adb_ports]
-        dup_tcp_by_boot = set()
-        if emu_list and candidate_tcp:
-            emu_boot_ids = set()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(emu_list) + len(candidate_tcp))) as ex:
-                emu_futs = {ex.submit(_read_vm_boot_id, d): d for d in emu_list}
-                tcp_futs = {ex.submit(_read_vm_boot_id, d): d for d in candidate_tcp}
-                for f in concurrent.futures.as_completed(emu_futs):
-                    bid = f.result()
-                    if bid:
-                        emu_boot_ids.add(bid)
-                for f, d in tcp_futs.items():
-                    bid = f.result()
-                    if bid and bid in emu_boot_ids:
-                        dup_tcp_by_boot.add(d)
+        boot_map = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devices))) as ex:
+            futs = {ex.submit(_read_vm_boot_id, d): d for d in raw_devices}
+            for f, d in futs.items():
+                boot_map[d] = f.result()
 
-        final_devices = []
-        seen = set()
-        for d in raw_devices:
-            if d in seen:
+        emu_boots = {boot_map[d] for d in emu_list if boot_map.get(d)}
+        emu_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+
+        orphan_tcp = [
+            d for d in tcp_list
+            if (_device_adb_port(d) not in emu_ports)
+            and (not boot_map.get(d) or boot_map[d] not in emu_boots)
+        ]
+
+        # กรณี A: emulator-* ครอบทุก VM จริงครบหมดแล้ว -> ใช้เฉพาะ emulator-* รูปแบบเดียวล้วน!
+        if emu_list and not orphan_tcp:
+            return sorted(emu_list + other_list, key=lambda d: (_device_adb_port(d) or 999999, d))
+
+        # กรณี B: มี VM จริงที่อยู่บน 127.0.0.1:* -> เชื่อม 127.0.0.1:<even+1> ให้ emulator-<even> ทุกตัว
+        # เพื่อให้ทุกจอใช้รูปแบบ 127.0.0.1:* เหมือนกันหมด (ไม่ปน emulator-* + 127.0.0.1:*) และกรองซ้ำด้วย boot_id!
+        if emu_list and tcp_list:
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            need_ports = [
+                _device_adb_port(d) for d in emu_list
+                if _device_adb_port(d) is not None
+                and f"127.0.0.1:{_device_adb_port(d)}" not in tcp_list
+            ]
+            if need_ports:
+                def _conn(p):
+                    try:
+                        subprocess.run([adb_path, "connect", f"127.0.0.1:{p}"], capture_output=True, timeout=2.5, **kw)
+                    except Exception:
+                        pass
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(need_ports))) as ex:
+                    list(ex.map(_conn, need_ports))
+                raw_devices = _parse_online_adb_devices()
+                emu_list = [d for d in raw_devices if d.startswith("emulator-")]
+                tcp_list = [d for d in raw_devices if d.startswith("127.0.0.1:")]
+                other_list = [d for d in raw_devices if d not in emu_list and d not in tcp_list]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devices))) as ex:
+                    futs = {ex.submit(_read_vm_boot_id, d): d for d in raw_devices if d not in boot_map}
+                    for f, d in futs.items():
+                        boot_map[d] = f.result()
+
+        def _tcp_sort(d):
+            p = _device_adb_port(d) or 999999
+            return (0 if p < 10000 else 1, p, d)
+
+        chosen = []
+        seen_boots = set()
+        seen_ports = set()
+
+        for d in sorted(tcp_list, key=_tcp_sort):
+            bid = boot_map.get(d)
+            p = _device_adb_port(d)
+            if bid and bid in seen_boots:
                 continue
-            if d.startswith("127.0.0.1:"):
-                port = _device_adb_port(d)
-                if port in emulator_adb_ports or d in dup_tcp_by_boot:
-                    continue
-            seen.add(d)
-            final_devices.append(d)
-        
-        return final_devices
+            if p is not None and p in seen_ports:
+                continue
+            if bid:
+                seen_boots.add(bid)
+            if p is not None:
+                seen_ports.add(p)
+            chosen.append(d)
+
+        for d in sorted(emu_list, key=lambda x: (_device_adb_port(x) or 999999, x)):
+            bid = boot_map.get(d)
+            p = _device_adb_port(d)
+            if bid and bid in seen_boots:
+                continue
+            if p is not None and p in seen_ports:
+                continue
+            if bid:
+                seen_boots.add(bid)
+            if p is not None:
+                seen_ports.add(p)
+            chosen.append(d)
+
+        for d in other_list:
+            if d not in chosen:
+                chosen.append(d)
+
+        return sorted(chosen, key=lambda d: (_device_adb_port(d) or 999999, d))
     except Exception as e:
         print(f"[ERR] get_connected_devices: {e}")
         return []

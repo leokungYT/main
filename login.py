@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.150"
+BOT_VERSION = "5.9.151"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -7319,38 +7319,127 @@ def _device_adb_port(device_id):
     return None
 
 
+def _read_vm_boot_id(dev):
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    for _ in range(2):
+        try:
+            r = subprocess.run(
+                [adb_path, "-s", dev, "shell", "cat", "/proc/sys/kernel/random/boot_id"],
+                capture_output=True, text=True, timeout=5, **kw
+            )
+            bid = (r.stdout or "").strip()
+            if bid and len(bid) >= 16:
+                return bid
+        except Exception:
+            pass
+    return None
+
+
+def _parse_online_adb_devices():
+    result = subprocess.run([adb_path, "devices"], capture_output=True, text=True, timeout=10)
+    raw = []
+    for line in result.stdout.strip().split("\n")[1:]:
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            raw.append(parts[0])
+    return raw
+
+
 def get_connected_devices():
-    """ดึงรายชื่อ devices ที่ online จาก adb devices (ไม่จำกัดจำนวน, กรองซ้ำ)"""
+    """ดึงรายชื่อ devices แบบเลือกใช้รูปแบบเดียวทั้งชุด (100% emulator-* หรือ 100% 127.0.0.1:*) และกรองตัวซ้ำด้วย boot_id + port"""
     try:
-        result = subprocess.run(
-            [adb_path, "devices"],
-            capture_output=True, text=True, timeout=10
-        )
-        lines = result.stdout.strip().split("\n")[1:]
-        raw_devices = []
-        for line in lines:
-            parts = line.strip().split()
-            if len(parts) >= 2 and parts[1] == "device":
-                raw_devices.append(parts[0])
-        
+        raw_devices = _parse_online_adb_devices()
         if not raw_devices:
             return []
-                
-        # เลือกใช้แค่รูปแบบเดียว (ห้ามปน emulator-xxxx กับ 127.0.0.1:xxxx ป้องกันจอซ้ำ/จอลอยกิน IP ทิ้ง)
-        # - ถ้ามี emulator-* อยู่ -> ใช้เฉพาะ emulator-* ทั้งหมด (ตัด 127.0.0.1:* ออก)
-        # - ถ้าไม่มี emulator-* เลย -> ใช้เฉพาะ 127.0.0.1:*
-        has_emulator_fmt = any(d.startswith("emulator-") for d in raw_devices)
-        final_devices = []
-        seen = set()
-        for d in raw_devices:
-            if d in seen:
+
+        emu_list = [d for d in raw_devices if d.startswith("emulator-")]
+        tcp_list = [d for d in raw_devices if d.startswith("127.0.0.1:")]
+        other_list = [d for d in raw_devices if d not in emu_list and d not in tcp_list]
+
+        boot_map = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devices))) as ex:
+            futs = {ex.submit(_read_vm_boot_id, d): d for d in raw_devices}
+            for f, d in futs.items():
+                boot_map[d] = f.result()
+
+        emu_boots = {boot_map[d] for d in emu_list if boot_map.get(d)}
+        emu_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+
+        orphan_tcp = [
+            d for d in tcp_list
+            if (_device_adb_port(d) not in emu_ports)
+            and (not boot_map.get(d) or boot_map[d] not in emu_boots)
+        ]
+
+        # กรณี A: emulator-* ครอบทุก VM จริงครบหมดแล้ว -> ใช้เฉพาะ emulator-* รูปแบบเดียวล้วน!
+        if emu_list and not orphan_tcp:
+            return sorted(emu_list + other_list, key=lambda d: (_device_adb_port(d) or 999999, d))
+
+        # กรณี B: มี VM จริงที่อยู่บน 127.0.0.1:* -> เชื่อม 127.0.0.1:<even+1> ให้ emulator-<even> ทุกตัว
+        # เพื่อให้ทุกจอใช้รูปแบบ 127.0.0.1:* เหมือนกันหมด (ไม่ปน emulator-* + 127.0.0.1:*) และกรองซ้ำด้วย boot_id!
+        if emu_list and tcp_list:
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            need_ports = [
+                _device_adb_port(d) for d in emu_list
+                if _device_adb_port(d) is not None
+                and f"127.0.0.1:{_device_adb_port(d)}" not in tcp_list
+            ]
+            if need_ports:
+                def _conn(p):
+                    try:
+                        subprocess.run([adb_path, "connect", f"127.0.0.1:{p}"], capture_output=True, timeout=2.5, **kw)
+                    except Exception:
+                        pass
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(need_ports))) as ex:
+                    list(ex.map(_conn, need_ports))
+                raw_devices = _parse_online_adb_devices()
+                emu_list = [d for d in raw_devices if d.startswith("emulator-")]
+                tcp_list = [d for d in raw_devices if d.startswith("127.0.0.1:")]
+                other_list = [d for d in raw_devices if d not in emu_list and d not in tcp_list]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devices))) as ex:
+                    futs = {ex.submit(_read_vm_boot_id, d): d for d in raw_devices if d not in boot_map}
+                    for f, d in futs.items():
+                        boot_map[d] = f.result()
+
+        def _tcp_sort(d):
+            p = _device_adb_port(d) or 999999
+            return (0 if p < 10000 else 1, p, d)
+
+        chosen = []
+        seen_boots = set()
+        seen_ports = set()
+
+        for d in sorted(tcp_list, key=_tcp_sort):
+            bid = boot_map.get(d)
+            p = _device_adb_port(d)
+            if bid and bid in seen_boots:
                 continue
-            if has_emulator_fmt and d.startswith("127.0.0.1:"):
+            if p is not None and p in seen_ports:
                 continue
-            seen.add(d)
-            final_devices.append(d)
-        
-        return final_devices
+            if bid:
+                seen_boots.add(bid)
+            if p is not None:
+                seen_ports.add(p)
+            chosen.append(d)
+
+        for d in sorted(emu_list, key=lambda x: (_device_adb_port(x) or 999999, x)):
+            bid = boot_map.get(d)
+            p = _device_adb_port(d)
+            if bid and bid in seen_boots:
+                continue
+            if p is not None and p in seen_ports:
+                continue
+            if bid:
+                seen_boots.add(bid)
+            if p is not None:
+                seen_ports.add(p)
+            chosen.append(d)
+
+        for d in other_list:
+            if d not in chosen:
+                chosen.append(d)
+
+        return sorted(chosen, key=lambda d: (_device_adb_port(d) or 999999, d))
     except Exception as e:
         print(f"[ERR] get_connected_devices: {e}")
         return []

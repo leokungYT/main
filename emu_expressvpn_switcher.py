@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -259,43 +259,72 @@ def scan_mumu_devices(adb_cmd):
         if len(parts) >= 2 and parts[1] == "device":
             raw_devs.append(parts[0])
 
+    if not raw_devs:
+        return []
+
     emu_list = [d for d in raw_devs if d.startswith("emulator-")]
     tcp_list = [d for d in raw_devs if d.startswith("127.0.0.1:")]
-    emu_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+    boot_map = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devs))) as ex:
+        futs = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in raw_devs}
+        for f, d in futs.items():
+            boot_map[d] = f.result()
 
-    candidate_tcp = [d for d in tcp_list if _device_adb_port(d) not in emu_ports]
-    dup_tcp_by_boot = set()
-    if emu_list and candidate_tcp:
-        emu_boot_ids = set()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(emu_list) + len(candidate_tcp))) as ex:
-            ef = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in emu_list}
-            tf = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in candidate_tcp}
-            for f in concurrent.futures.as_completed(ef):
-                bid = f.result()
-                if bid:
-                    emu_boot_ids.add(bid)
-            for f, d in tf.items():
-                bid = f.result()
-                if bid and bid in emu_boot_ids:
-                    dup_tcp_by_boot.add(d)
+    emu_boots = {boot_map[d] for d in emu_list if boot_map.get(d)}
+    emu_ports = {p for p in (_device_adb_port(d) for d in emu_list) if p is not None}
+    orphan_tcp = [
+        d for d in tcp_list
+        if (_device_adb_port(d) not in emu_ports)
+        and (not boot_map.get(d) or boot_map[d] not in emu_boots)
+    ]
+
+    if emu_list and not orphan_tcp:
+        return sorted(emu_list, key=lambda d: (_device_adb_port(d) or 999999, d))
+
+    if emu_list and tcp_list:
+        need_ports = [
+            _device_adb_port(d) for d in emu_list
+            if _device_adb_port(d) is not None and f"127.0.0.1:{_device_adb_port(d)}" not in tcp_list
+        ]
+        if need_ports:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(need_ports))) as ex:
+                list(ex.map(_connect, need_ports))
+            r2 = adb_run(adb_cmd, None, ["devices"], timeout=8)
+            raw_devs = [ln.strip().split()[0] for ln in (r2.stdout or "").splitlines() if len(ln.strip().split()) >= 2 and ln.strip().split()[1] == "device"]
+            emu_list = [d for d in raw_devs if d.startswith("emulator-")]
+            tcp_list = [d for d in raw_devs if d.startswith("127.0.0.1:")]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(20, len(raw_devs))) as ex:
+                futs = {ex.submit(_read_vm_boot_id, adb_cmd, d): d for d in raw_devs if d not in boot_map}
+                for f, d in futs.items():
+                    boot_map[d] = f.result()
 
     devs = []
-    seen = set()
-    for d in raw_devs:
-        if d in seen:
+    seen_boots = set()
+    seen_ports = set()
+
+    for d in sorted(tcp_list, key=lambda x: (0 if (_device_adb_port(x) or 999999) < 10000 else 1, _device_adb_port(x) or 999999, x)):
+        bid = boot_map.get(d)
+        p = _device_adb_port(d)
+        if (bid and bid in seen_boots) or (p is not None and p in seen_ports):
             continue
-        if d.startswith("127.0.0.1:"):
-            p = _device_adb_port(d)
-            if p in emu_ports or d in dup_tcp_by_boot:
-                continue
-        seen.add(d)
+        if bid:
+            seen_boots.add(bid)
+        if p is not None:
+            seen_ports.add(p)
         devs.append(d)
 
-    def _sort_key(d):
-        digits = "".join(ch for ch in d if ch.isdigit())
-        return (int(digits) if digits else 999999, d)
+    for d in sorted(emu_list, key=lambda x: (_device_adb_port(x) or 999999, x)):
+        bid = boot_map.get(d)
+        p = _device_adb_port(d)
+        if (bid and bid in seen_boots) or (p is not None and p in seen_ports):
+            continue
+        if bid:
+            seen_boots.add(bid)
+        if p is not None:
+            seen_ports.add(p)
+        devs.append(d)
 
-    return sorted(devs, key=_sort_key)
+    return sorted(devs, key=lambda d: (_device_adb_port(d) or 999999, d))
 
 
 # ---------------------------------------------------------------------------
