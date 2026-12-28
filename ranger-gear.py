@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.31"
+BOT_VERSION = "3.2.32"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -4668,7 +4668,7 @@ class RangerGearBot(threading.Thread):
     # ชุดเดิมกระโดดจาก 1.0 ไป 1.33 เลย เครื่องที่วาด UI ใหญ่กว่ารูป 10-25% จึงพลาดทุกสเกลแบบเงียบ ๆ (fixnet ไม่กด)
     NET_SCALES = (1.0, 1.1, 0.9, 1.2, 1.25, 0.8, 1.33, 1.4, 0.75, 1.5, 0.67, 0.6, 1.67, 2.0, 0.5)
     NET_SIM_GREEN = 0.65   # ปุ่มใน NET_POPUPS เป็นปุ่มเขียวสดทั้งหมด: จุดที่เจอเป็นสีเขียวจริง (เช็คจากภาพสี) ยอมรับคะแนนต่ำลงได้
-    NET_NEAR_MISS = 0.55   # คะแนนตั้งแต่นี้แต่ไม่ถึงเกณฑ์ = "เกือบเจอ" -> log + เก็บภาพไว้ให้ดู (ไม่กด)
+    NET_NEAR_MISS = 0.68   # คะแนนตั้งแต่นี้แต่ไม่ถึงเกณฑ์ = "เกือบเจอ" -> log + เก็บภาพไว้ให้ดู (ไม่กด)
     # ป๊อปอัพที่ 'รูปตรวจจับ' กับ 'ปุ่มที่ต้องกด' เป็นคนละรูป: เจอตัวซ้าย -> หาแล้วกดตัวขวา
     NET_DETECT_THEN_TAP = (("img/fixnetv2.png", "img/fixnetv2ok.png"),)
 
@@ -4705,7 +4705,7 @@ class RangerGearBot(threading.Thread):
         while rounds < self.NET_RETRY_ROUNDS:
             if getattr(self, "_need_restart", False):
                 return False
-            sleep(1.2)
+            sleep(2.0)
             if getattr(self, "_need_restart", False):
                 return False
             try:
@@ -5753,7 +5753,7 @@ class RangerGearBot(threading.Thread):
             self._proxy_had_fail = True
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
             rotated_now = False
-            if streak == 1 or (now - last_rot >= 2.5):
+            if streak == 1 or (now - last_rot >= 8.0):
                 reason = f"alert2-clear {self.device_id}"
                 rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
                 if not rotated:
@@ -5761,7 +5761,7 @@ class RangerGearBot(threading.Thread):
                 self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 150.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 180.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
                 rotated_now = True
@@ -5769,11 +5769,13 @@ class RangerGearBot(threading.Thread):
             else:
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
 
-            if hard_cnt >= 3 or streak >= 8:
+            max_hard = 4 if getattr(self, "_wg_past_login", False) else 3
+            if hard_cnt >= max_hard or streak >= 10:
                 print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ, #{streak}) -> force-stop เปิดแอปใหม่!")
                 self._net_hard_rotate_count = 0
                 self._net_popup_streak = 0
                 self._need_restart = True
+                self._need_tproxy_repair = True
                 try:
                     self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
                                   "am", "force-stop", "com.linecorp.LGRGS"])
@@ -5804,13 +5806,18 @@ class RangerGearBot(threading.Thread):
         if not _direct_game_only():
             # โหมด Proxy Webshare -> ชี้อีมูไป bridge (ถ้าไม่ได้ใช้โหมด UID-only) + คง IP ดีไว้เว้นแต่รอบก่อนมีปัญหา
             if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
+                if getattr(self, "_need_tproxy_repair", False):
+                    self._need_tproxy_repair = False
+                    _tp = _webshare_port_for_device(self.device_id)
+                    if _tp:
+                        _webshare_setup_tproxy(self.adb_cmd, self.device_id, _tp)
                 _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
                 if not _uid_only_mode and _webshare_mode():
                     _webshare_apply_proxy(self.adb_cmd, self.device_id)
                 if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
                     _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                     self._proxy_had_fail = False
-                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 2.5:
+                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 4.0:
                         self._net_last_rot_ts = time.time()
                         _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
                         _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)

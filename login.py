@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.147"
+BOT_VERSION = "5.9.148"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -9315,7 +9315,7 @@ class RangerGearBot(threading.Thread):
             self._proxy_had_fail = True
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
             rotated_now = False
-            if streak == 1 or (now - last_rot >= 2.5):
+            if streak == 1 or (now - last_rot >= 8.0):
                 reason = f"alert2-clear {self.device_id}"
                 rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
                 if not rotated:
@@ -9323,7 +9323,7 @@ class RangerGearBot(threading.Thread):
                 self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 150.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 180.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
                 rotated_now = True
@@ -9331,11 +9331,13 @@ class RangerGearBot(threading.Thread):
             else:
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
 
-            if hard_cnt >= 3 or streak >= 8:
+            max_hard = 4 if getattr(self, "_wg_past_login", False) else 3
+            if hard_cnt >= max_hard or streak >= 10:
                 print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ, #{streak}) -> force-stop เปิดแอปใหม่!")
                 self._net_hard_rotate_count = 0
                 self._net_popup_streak = 0
                 self._need_restart = True
+                self._need_tproxy_repair = True
                 try:
                     self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
                                   "am", "force-stop", "com.linecorp.LGRGS"])
@@ -9365,12 +9367,17 @@ class RangerGearBot(threading.Thread):
         if not _direct_game_only():
             self._clear_proxy_for_device()
             if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
+                if getattr(self, "_need_tproxy_repair", False):
+                    self._need_tproxy_repair = False
+                    _tp = _webshare_port_for_device(self.device_id)
+                    if _tp:
+                        _webshare_setup_tproxy(self.adb_cmd, self.device_id, _tp)
                 # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
                 # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail -> alert2-clear) หรือเปิด config proxy_rotate_every_reroll=1
                 if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
                     _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                     self._proxy_had_fail = False
-                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 2.5:
+                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 4.0:
                         self._net_last_rot_ts = time.time()
                         _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
                         _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)
@@ -13787,7 +13794,7 @@ class RangerGearBot(threading.Thread):
         while rounds < limit:
             if getattr(self, "_need_restart", False):
                 return False
-            sleep(1.2)
+            sleep(2.0)
             if getattr(self, "_need_restart", False):
                 return False
             try:
