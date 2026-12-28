@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use rand::seq::SliceRandom;
-use rand::{thread_rng, Rng};
+use rand::thread_rng;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -16,7 +16,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const BRIDGE_VERSION: u32 = 8;
+const BRIDGE_VERSION: u32 = 9;
+const CYCLE_RETIRE_TTL: Duration = Duration::from_secs(86_400);
 
 const JUNK_HOST_SUFFIXES: &[&str] = &[
     "mumu.163.com",
@@ -213,16 +214,6 @@ impl SharedState {
         }
     }
 
-    #[inline]
-    fn low_water_spare(tot: usize, in_use_n: usize) -> usize {
-        let non_active = tot.saturating_sub(in_use_n);
-        if non_active <= 1 {
-            0
-        } else {
-            (non_active / 10).clamp(1, 5)
-        }
-    }
-
     fn prune_and_auto_reset(&self) -> (usize, usize, usize) {
         let now = Instant::now();
         let in_use_keys: HashSet<String> = self
@@ -232,13 +223,12 @@ impl SharedState {
             .unwrap_or_default();
         let in_use_n = in_use_keys.len();
         let tot = self.total_pool.load(Ordering::Relaxed);
-        let low_water = Self::low_water_spare(tot, in_use_n);
         let mut cleared = 0usize;
         let mut bad_n = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
             g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
             let spare = tot.saturating_sub(in_use_n + g.len());
-            if !g.is_empty() && tot > in_use_n && spare <= low_water {
+            if !g.is_empty() && tot > in_use_n && spare == 0 {
                 cleared = g.len();
                 g.clear();
             }
@@ -246,8 +236,8 @@ impl SharedState {
         }
         if cleared > 0 {
             self.log_line(&format!(
-                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองใกล้หมด (<= {}) -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาเวียนใช้ใหม่ทันที!",
-                low_water, cleared
+                "[WEBSHARE-RS] [POOL-RESET] ใช้ครบทั้งพูล {} IP แล้ว (สำรองเหลือ 0) -> ดึง Proxy ทั้งหมด ({} IP) กลับมาสับเวียนใช้ใหม่ทันที!",
+                tot, cleared
             ));
         }
         (in_use_n, bad_n, cleared)
@@ -269,9 +259,7 @@ impl SharedState {
     }
 
     fn mark_bad(&self, raw: &str, ttl: Duration) {
-        if ttl.is_zero() {
-            return;
-        }
+        let effective_ttl = if ttl.is_zero() { CYCLE_RETIRE_TTL } else { ttl.max(CYCLE_RETIRE_TTL) };
         let now = Instant::now();
         let in_use_keys: HashSet<String> = self
             .in_use
@@ -280,23 +268,22 @@ impl SharedState {
             .unwrap_or_default();
         let in_use_n = in_use_keys.len();
         let tot = self.total_pool.load(Ordering::Relaxed);
-        let low_water = Self::low_water_spare(tot, in_use_n);
         let mut cleared = 0usize;
         if let Ok(mut g) = self.bad_proxies.lock() {
             g.retain(|k, &mut exp| exp > now && !in_use_keys.contains(k));
             if !in_use_keys.contains(raw) {
-                g.insert(raw.to_string(), now + ttl);
+                g.insert(raw.to_string(), now + effective_ttl);
             }
             let spare = tot.saturating_sub(in_use_n + g.len());
-            if !g.is_empty() && tot > in_use_n && spare <= low_water {
+            if !g.is_empty() && tot > in_use_n && spare == 0 {
                 cleared = g.len();
                 g.clear();
             }
         }
         if cleared > 0 {
             self.log_line(&format!(
-                "[WEBSHARE-RS] [POOL-RESET] Proxy สำรองใกล้หมด (<= {}) -> ดึง Proxy ที่พักทั้งหมด ({} IP) กลับมาเวียนใช้ใหม่ทันที!",
-                low_water, cleared
+                "[WEBSHARE-RS] [POOL-RESET] ใช้ครบทั้งพูล {} IP แล้ว (สำรองเหลือ 0) -> ดึง Proxy ทั้งหมด ({} IP) กลับมาสับเวียนใช้ใหม่ทันที!",
+                tot, cleared
             ));
         }
     }
@@ -400,9 +387,8 @@ impl DeviceBridge {
         let now = Instant::now();
         let mut fallback_free: Option<ProxyEntry> = None;
         let mut fallback_any: Option<ProxyEntry> = None;
-        // True random start offset every pick so devices pick randomly across the full pool
-        // (while still strictly enforcing in_use lock = zero collisions between devices)
-        let start_idx = if n > 1 { thread_rng().gen_range(0..n) } else { 0 };
+        // ไล่หยิบตาม cursor ต่อเนื่องในพูลที่สับไว้แล้ว -> ใช้ครบทุก IP ก่อนค่อยเวียนซ้ำ
+        let start_idx = if n > 0 { pc.cursor % n } else { 0 };
 
         for step in 0..n {
             let idx = (start_idx + step) % n;
@@ -437,7 +423,7 @@ impl DeviceBridge {
         shared.clear_all_bad(&format!("pick-exhausted {}", device_id));
         pc.pool.shuffle(&mut thread_rng());
         pc.cursor = 0;
-        let start2 = if n > 1 { thread_rng().gen_range(0..n) } else { 0 };
+        let start2 = 0;
         for step in 0..n {
             let idx = (start2 + step) % n;
             let cand = pc.pool[idx].clone();
@@ -499,9 +485,8 @@ impl DeviceBridge {
             let next = Self::pick_next_inner(&self.device_id, &self.shared, &self.pool_cursor, Some(&old_raw));
             let lbl = next.raw.clone();
             *cur = next;
-            if !mark_bad_ttl.is_zero() {
-                self.shared.mark_bad(&old_raw, mark_bad_ttl);
-            }
+            let retire_ttl = if mark_bad_ttl.is_zero() { CYCLE_RETIRE_TTL } else { mark_bad_ttl.max(CYCLE_RETIRE_TTL) };
+            self.shared.mark_bad(&old_raw, retire_ttl);
             lbl
         };
         if drop_active {
@@ -1092,13 +1077,7 @@ fn rotate_for(bridges: &HashMap<String, Arc<DeviceBridge>>, reason: &str) {
         || low.contains("login-failed");
     let is_soft_fast = low.contains("soft-");
     let cd = if is_hard || is_soft_fast { Duration::from_secs(2) } else { Duration::from_secs(12) };
-    let bad_ttl = if (is_hard || is_soft_fast) && !low.contains("reroll") {
-        Duration::from_secs(45)
-    } else if low.contains("reroll") {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(25)
-    };
+    let bad_ttl = CYCLE_RETIRE_TTL;
     let mut matched = false;
     for (dev, br) in bridges {
         if reason.contains(dev) {

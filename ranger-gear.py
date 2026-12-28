@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.35"
+BOT_VERSION = "3.2.36"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -2166,29 +2166,26 @@ class _WebshareProxyBridge:
             self._claim_in_use(chosen["raw"], old_raw=exclude_raw)
             return chosen
 
-    def mark_bad(self, raw, ttl_sec=75.0):
+    def mark_bad(self, raw, ttl_sec=86400.0):
         import time as _t
-        if ttl_sec <= 0:
-            return
+        eff_ttl = max(float(ttl_sec or 0.0), 86400.0)
         now = _t.time()
         with self._in_use_lock:
             in_use_keys = set(self._in_use.keys())
         in_use_n = len(in_use_keys)
         tot = len(self._pool)
-        non_active = max(0, tot - in_use_n)
-        low_water = 0 if non_active <= 1 else max(1, min(5, non_active // 10))
         cleared = 0
         with self._bad_lock:
             for _k in [k for k, exp in self._bad_proxies.items() if exp <= now or k in in_use_keys]:
                 del self._bad_proxies[_k]
             if raw not in in_use_keys:
-                self._bad_proxies[raw] = now + ttl_sec
+                self._bad_proxies[raw] = now + eff_ttl
             spare = max(0, tot - in_use_n - len(self._bad_proxies))
-            if self._bad_proxies and tot > in_use_n and spare <= low_water:
+            if self._bad_proxies and tot > in_use_n and spare == 0:
                 cleared = len(self._bad_proxies)
                 self._bad_proxies.clear()
         if cleared > 0:
-            print(f"[WEBSHARE] [POOL-RESET] Proxy สำรองใกล้หมด (<= {low_water}) -> ดึง Proxy ที่พักทั้งหมด ({cleared} IP) กลับมาเวียนใช้ใหม่ทันที!")
+            print(f"[WEBSHARE] [POOL-RESET] ใช้ครบทั้งพูล {tot} IP แล้ว (สำรองเหลือ 0) -> ดึง Proxy ทั้งหมด ({cleared} IP) กลับมาเวียนใช้ใหม่ทันที!")
 
     def _is_target_dead(self, host, port):
         import time as _t
@@ -2243,8 +2240,7 @@ class _WebshareProxyBridge:
             self._last_rotate_ts = now
             self._current = self._pick_next(exclude_raw=old_raw)
             lbl = self._current["raw"]
-            if mark_current_bad_ttl > 0:
-                self.mark_bad(old_raw, ttl_sec=mark_current_bad_ttl)
+            self.mark_bad(old_raw, ttl_sec=max(float(mark_current_bad_ttl or 0.0), 86400.0))
         if drop_active:
             self._drop_active_upstreams()
         msg = f"[WEBSHARE] [{self.device_id}] สลับ Proxy -> {lbl}" + (f" ({reason})" if reason else "") + "\n"
@@ -2779,7 +2775,7 @@ class _WebshareProxyManager:
         is_hard = any(k in low for k in ("alert2-clear", "reroll", "force-stop", "fixid-15", "login-failed"))
         is_soft_fast = "soft-" in low
         cd = 2.0 if (is_hard or is_soft_fast) else cooldown_sec
-        bad_ttl = 45.0 if ((is_hard or is_soft_fast) and "reroll" not in low) else (0.0 if "reroll" in low else min(float(mark_bad_ttl), 25.0))
+        bad_ttl = max(float(mark_bad_ttl or 0.0), 86400.0)
         do_drop = True if is_hard else drop_active
         matched = False
         for dev, br in self.bridges.items():
@@ -2826,18 +2822,16 @@ class _WebshareProxyManager:
         with self.in_use_lock:
             in_use_keys = set(self.in_use.keys())
         used = max(len(self.bridges), len(in_use_keys)) if self.bridges else len(in_use_keys)
-        non_active = max(0, total - used)
-        low_water = 0 if non_active <= 1 else max(1, min(5, non_active // 10))
         cleared = 0
         with self.bad_lock:
             for _k in [k for k, exp in self.bad_proxies.items() if exp <= now or k in in_use_keys]:
                 del self.bad_proxies[_k]
-            if self.bad_proxies and total > used and max(0, total - used - len(self.bad_proxies)) <= low_water:
+            if self.bad_proxies and total > used and max(0, total - used - len(self.bad_proxies)) == 0:
                 cleared = len(self.bad_proxies)
                 self.bad_proxies.clear()
             bad = len(self.bad_proxies)
         if cleared > 0:
-            print(f"[WEBSHARE] [POOL-RESET] Proxy สำรองใกล้หมด (<= {low_water}) -> ดึง Proxy ที่พักทั้งหมด ({cleared} IP) กลับมาเวียนใช้ใหม่ทันที!")
+            print(f"[WEBSHARE] [POOL-RESET] ใช้ครบทั้งพูล {total} IP แล้ว (สำรองเหลือ 0) -> ดึง Proxy ทั้งหมด ({cleared} IP) กลับมาเวียนใช้ใหม่ทันที!")
         spare = max(0, total - used - bad)
         return {"total": total, "used": used, "bad": bad, "spare": spare}
 
@@ -2854,7 +2848,7 @@ class _RustWebshareProxyManager:
     """เรียกใช้ ws_proxy_bridge.exe (Rust/Tokio async proxy bridge) แทน Python bridge
     - ไม่มี GIL, กิน RAM ต่ำมาก (~10-20MB), รับหลายพัน connection พร้อมกันไม่สะดุด"""
 
-    MIN_BRIDGE_VERSION = 8
+    MIN_BRIDGE_VERSION = 9
 
     @staticmethod
     def _kill_running_bridges():
@@ -3047,9 +3041,7 @@ class _RustWebshareProxyManager:
                     bad = int(data.get("__bad_proxies__", 0) or 0)
                     if data.get("__total_pool__"):
                         total = int(data.get("__total_pool__") or total)
-                    _non_active = max(0, total - used)
-                    _low_water = 0 if _non_active <= 1 else max(1, min(5, _non_active // 10))
-                    if total > used and bad > 0 and max(0, total - used - bad) <= _low_water:
+                    if total > used and bad > 0 and max(0, total - used - bad) == 0:
                         try:
                             with _ur.urlopen(f"http://127.0.0.1:{self._control_port}/reset", timeout=0.5) as _rr:
                                 _rr.read(128)
