@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.30"
+BOT_VERSION = "3.2.31"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -3042,6 +3042,11 @@ class _RustWebshareProxyManager:
         self._stats_cache_ts = now
         return dict(res)
 
+    def rotate(self, target="all"):
+        """หลักการสลับเดียวกับ proxy_injector.py (BridgeController.rotate): ใช้ alert2-clear ตัด socket ค้าง + สลับทันที (cd 2s, bad 45s)."""
+        reason = "alert2-clear all" if target == "all" else f"alert2-clear {target}"
+        return self.rotate_for(reason)
+
     def rotate_for(self, reason="", **_kwargs):
         if not self._control_port:
             return False
@@ -5803,10 +5808,12 @@ class RangerGearBot(threading.Thread):
                 if not _uid_only_mode and _webshare_mode():
                     _webshare_apply_proxy(self.adb_cmd, self.device_id)
                 if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                    _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                     self._proxy_had_fail = False
                     if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 2.5:
                         self._net_last_rot_ts = time.time()
-                        _signal_host_vpn_rotate(f"reroll {self.device_id}", device_id=self.device_id)
+                        _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
+                        _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)
             # KILL_VPN mode: ปิด WireGuard app + ลบ tunnel config บน emulator ก่อน
             if _no_proxy_mode():
                 self._force_kill_wg_on_emu()
@@ -9037,7 +9044,7 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] Login failed (login-failed.png detected)")
                 self._proxy_verified_ok = False
                 self._proxy_had_fail = True
-                _signal_host_vpn_rotate(f"login-failed {self.device_id}")
+                _signal_host_vpn_rotate(f"alert2-clear login-failed {self.device_id}", device_id=self.device_id)
                 self._wg_strike("login failed")
                 self._login_fixid_count = 0
                 return "failed"
@@ -9143,7 +9150,7 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] Login timeout after 300 iterations (~2.5 min)")
                 self._proxy_verified_ok = False
                 self._proxy_had_fail = True
-                _signal_host_vpn_rotate(f"login-timeout {self.device_id}")
+                _signal_host_vpn_rotate(f"alert2-clear login-timeout {self.device_id}", device_id=self.device_id)
                 status = "timeout"
                 return status
         
@@ -9437,12 +9444,9 @@ if __name__ == "__main__":
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
-            # ติดตั้ง iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมเฉพาะ UID แอปเกมถ้าเปิด proxy_game_uid_only=1)
+            # ติดตั้ง iptables transparent proxy แบบเดียวกับ proxy_injector.py ทุกจอพร้อมกัน
             _ws_threads = []
-            _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
             for _d in devices:
-                if not _uid_only_mode:
-                    _webshare_apply_proxy(adb_path, _d)
                 _p = _webshare_port_for_device(_d)
                 if _p:
                     _t = threading.Thread(target=_webshare_setup_tproxy, args=(adb_path, _d, _p), daemon=True)

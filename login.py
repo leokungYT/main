@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.146"
+BOT_VERSION = "5.9.147"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -107,8 +107,9 @@ def _rotate_ws_bridge_http(reason="", device_id=""):
     mgr = _ACTIVE_WEBSHARE_MANAGER
     if mgr is not None:
         try:
-            mgr.rotate_for(reason_s)
-            return True
+            res = mgr.rotate_for(reason_s)
+            if res is not False:
+                return True
         except Exception:
             pass
     try:
@@ -2030,17 +2031,23 @@ class _RustWebshareProxyManager:
         self._stats_cache_ts = now
         return dict(res)
 
+    def rotate(self, target="all"):
+        """หลักการสลับเดียวกับ proxy_injector.py (BridgeController.rotate): ใช้ alert2-clear ตัด socket ค้าง + สลับทันที (cd 2s, bad 45s)."""
+        reason = "alert2-clear all" if target == "all" else f"alert2-clear {target}"
+        return self.rotate_for(reason)
+
     def rotate_for(self, reason="", **_kwargs):
         if not self._control_port:
-            return
+            return False
         try:
             import urllib.request as _ur
             import urllib.parse as _up
             url = f"http://127.0.0.1:{self._control_port}/rotate?reason={_up.quote_plus(str(reason or ''))}"
             with _ur.urlopen(url, timeout=1.0) as _r:
                 _r.read(64)
+            return True
         except Exception:
-            pass
+            return False
 
     def stop(self):
         global _ACTIVE_WEBSHARE_MANAGER
@@ -9177,7 +9184,8 @@ class RangerGearBot(threading.Thread):
         if _direct_game_only():
             return True
         if _webshare_mode():
-            _webshare_apply_proxy(self.adb_cmd, self.device_id)
+            if not bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0)):
+                _webshare_apply_proxy(self.adb_cmd, self.device_id)
             return True
         if _iter_ws_bridge_control_ports(device_id=self.device_id):
             return True
@@ -9288,31 +9296,26 @@ class RangerGearBot(threading.Thread):
             return True
 
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
-        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง:
-        - รอบที่ 1–5 ใน 45 วิ -> กด RETRY ตามปกติ (ยังไม่ตัด IP ดีทิ้ง)
-        - เกิน 5 รอบแล้วยังติดอยู่ (streak >= 6) -> สลับ Proxy ทันทีด้วยหลักการเดียวกับ proxy_injector.py
-          (ส่ง alert2-clear <device_id> ไปที่ ws_proxy_bridge HTTP /rotate ตัด socket ค้าง + เปลี่ยน IP ทันที)
-          รองรับทั้งโหมด Proxy Webshare ใน login.py และกรณีเปิด proxy_injector.py คุมจากภายนอก
-        - ถ้าสลับ Proxy แล้วยังติดซ้ำเกิน ~14 รอบ -> force-stop เปิดแอปใหม่
-        คืนค่า True ถ้าสั่ง hard-rotate (drop_active) เพื่อให้ caller หน่วงสั้น ๆ ก่อนกด RETRY"""
+        """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง — ใช้หลักการสลับเดียวกับ proxy_injector.py:
+        - ทันทีที่เจอ (#1 เป็นต้นไป และเว้นอย่างน้อย 2.5 วิระหว่างการสลับ) -> ส่ง alert2-clear สลับ IP + ตัด socket ค้างทันที (drop_active=True)
+        - ใช้หน้าต่าง 150 วิ กันกรณี spinner ค้างนานแล้ว counter รีเซ็ตจนไม่ยอมสลับ Proxy
+        - ถ้าสลับ Proxy ครบ 3 รอบแล้วยังติดซ้ำ (หรือค้างครบ 8 ครั้ง) -> force-stop เปิดแอปใหม่ทันที"""
         if _direct_game_only():
             return False
         now = time.time()
         last_ts = getattr(self, "_net_popup_streak_ts", 0.0)
         streak = getattr(self, "_net_popup_streak", 0)
-        streak = (streak + 1) if (now - last_ts <= 45.0) else 1
+        streak = (streak + 1) if (now - last_ts <= 150.0) else 1
         self._net_popup_streak = streak
         self._net_popup_streak_ts = now
 
         has_ws_bridge = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
         if has_ws_bridge:
-            if streak <= 5:
-                return False
             self._proxy_verified_ok = False
             self._proxy_had_fail = True
             last_rot = getattr(self, "_net_last_rot_ts", 0.0)
-            # เกิน 5 รอบแล้ว -> ใช้ alert2-clear <device_id> เหมือน BridgeController.rotate() ของ proxy_injector.py
-            if streak == 6 or (now - last_rot >= 2.2 and streak in (6, 9, 12, 14)):
+            rotated_now = False
+            if streak == 1 or (now - last_rot >= 2.5):
                 reason = f"alert2-clear {self.device_id}"
                 rotated = _rotate_ws_bridge_http(reason, device_id=self.device_id)
                 if not rotated:
@@ -9320,22 +9323,26 @@ class RangerGearBot(threading.Thread):
                 self._net_last_rot_ts = now
                 hard_ts = getattr(self, "_net_hard_rotate_ts", 0.0)
                 hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
-                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 90.0) else 1
+                hard_cnt = (hard_cnt + 1) if (now - hard_ts <= 150.0) else 1
                 self._net_hard_rotate_count = hard_cnt
                 self._net_hard_rotate_ts = now
-                print(f"[{self.device_id}] [NET] ติด {tag} เกิน 5 รอบ (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
-                if hard_cnt >= 4 or streak >= 15:
-                    print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ) -> force-stop เปิดแอปใหม่!")
-                    self._net_hard_rotate_count = 0
-                    self._net_popup_streak = 0
-                    self._need_restart = True
-                    try:
-                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
-                                      "am", "force-stop", "com.linecorp.LGRGS"])
-                    except Exception:
-                        pass
+                rotated_now = True
+                print(f"[{self.device_id}] [NET] พบ {tag} (#{streak}) -> สลับ Proxy ทันที (alert2-clear, รอบสลับ #{hard_cnt})")
+            else:
+                hard_cnt = getattr(self, "_net_hard_rotate_count", 0)
+
+            if hard_cnt >= 3 or streak >= 8:
+                print(f"[{self.device_id}] [NET] สลับ Proxy แล้วยังติด {tag} วนซ้ำ ({hard_cnt} รอบ, #{streak}) -> force-stop เปิดแอปใหม่!")
+                self._net_hard_rotate_count = 0
+                self._net_popup_streak = 0
+                self._need_restart = True
+                try:
+                    self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
+                                  "am", "force-stop", "com.linecorp.LGRGS"])
+                except Exception:
+                    pass
                 return True
-            return False
+            return rotated_now
 
         need = 6 if getattr(self, "_wg_past_login", False) else 5
         if streak > need:
@@ -9348,17 +9355,25 @@ class RangerGearBot(threading.Thread):
 
     def open_app(self):
         self.last_activity_time = time.time()
+        self._need_restart = False
+        self._netpopup_count = 0
+        self._fixnetv3_count = 0
         self._net_popup_streak = 0
         self._net_popup_streak_ts = 0.0
+        self._net_hard_rotate_count = 0
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         if not _direct_game_only():
             self._clear_proxy_for_device()
-            if _webshare_mode():
+            if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
                 # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
-                # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail) หรือเปิด config proxy_rotate_every_reroll=1
+                # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail -> alert2-clear) หรือเปิด config proxy_rotate_every_reroll=1
                 if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                    _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                     self._proxy_had_fail = False
-                    _signal_host_vpn_rotate(f"reroll {self.device_id}")
+                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 2.5:
+                        self._net_last_rot_ts = time.time()
+                        _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
+                        _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)
             # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
             if _no_proxy_mode():
                 self._force_kill_wg_on_emu()
@@ -16651,10 +16666,11 @@ class RangerGearBot(threading.Thread):
                     _a2_elapsed = time.time() - self._alert2_start_time
                     if _a2_elapsed >= _a2_timeout:
                         print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {_a2_timeout:.0f} วินาที! เคลียร์แอพและเข้าใหม่...")
-                        if _webshare_mode():
+                        if not _direct_game_only() and (_webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))):
                             self._proxy_verified_ok = False
-                            self._proxy_had_fail = True
-                            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}")
+                            self._proxy_had_fail = False
+                            self._net_last_rot_ts = time.time()
+                            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
                         self._wg_strike("LINE GAME ค้าง")
                         self.clear_and_restart()
                         _abort = self._open_app_or_abort("alert2")
@@ -16666,8 +16682,9 @@ class RangerGearBot(threading.Thread):
                         continue
                     elif _a2_elapsed >= max(8.0, _a2_timeout * 0.48) and not getattr(self, "_alert2_soft_rotated", False):
                         self._alert2_soft_rotated = True
-                        if _webshare_mode():
-                            _signal_host_vpn_rotate(f"soft-alert2 {self.device_id}")
+                        if not _direct_game_only() and (_webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))):
+                            self._net_last_rot_ts = time.time()
+                            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
             else:
                 self._alert2_start_time = None
                 self._alert2_soft_rotated = False
@@ -16756,18 +16773,20 @@ class RangerGearBot(threading.Thread):
                 try:
                     self._login_fixid_count += 1
                     print(f"[{self.device_id}] Found fixid.png ({self._login_fixid_count}/15), fixok -> refresh -> check...")
-                    if _webshare_mode() and self._login_fixid_count in (3, 6, 9, 12):
+                    if (_webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))) and self._login_fixid_count in (2, 4, 6, 8, 10, 12):
                         self._proxy_verified_ok = False
                         self._proxy_had_fail = True
-                        _signal_host_vpn_rotate(f"fixid-{self._login_fixid_count} {self.device_id}")
+                        self._net_last_rot_ts = time.time()
+                        _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
                     
                     if self._login_fixid_count >= 15:
                         print(f"[{self.device_id}] fixid limit reached (15 times)! Failing...")
-                        if _webshare_mode():
+                        if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
                             self._proxy_verified_ok = False
                             self._proxy_had_fail = True
+                            self._net_last_rot_ts = time.time()
                             print(f"[{self.device_id}] [WEBSHARE] ติด fixid ครบ 15 รอบ -> สลับ Proxy ทันที!")
-                            _signal_host_vpn_rotate(f"fixid-15 {self.device_id}")
+                            _signal_host_vpn_rotate(f"alert2-clear fixid-15 {self.device_id}", device_id=self.device_id)
                         self._fixid_fail = True   # ครบเงื่อนไข fixid -> ส่ง login-failed ได้
                         self._wg_auth_failed()
                         self._wg_strike("fixid ครบ 15")
@@ -19578,13 +19597,10 @@ if __name__ == "__main__":
             _ws_manager = _create_webshare_manager(devices, _ws_pool)
             import atexit as _atexit
             _atexit.register(_ws_manager.stop)
-            # ติดตั้ง iptables transparent proxy ให้ทุกจอพร้อมกัน (คุมเฉพาะ UID แอปเกมถ้าเปิด proxy_game_uid_only=1)
+            # ติดตั้ง iptables transparent proxy แบบเดียวกับ proxy_injector.py ทุกจอพร้อมกัน
             import threading as _ws_thr
             _ws_threads = []
-            _uid_only_mode = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
             for _d in devices:
-                if not _uid_only_mode:
-                    _webshare_apply_proxy(adb_path, _d)
                 _p = _webshare_port_for_device(_d)
                 if _p:
                     _t = _ws_thr.Thread(target=_webshare_setup_tproxy, args=(adb_path, _d, _p), daemon=True)
