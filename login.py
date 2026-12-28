@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.145"
+BOT_VERSION = "5.9.146"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -801,9 +801,15 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
                 cfg.update(_disk_cfg)
     except Exception:
         pass
+    out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     u = _clean_webshare_base_user(username if username is not None else cfg.get("webshare_username", ""))
     p = str(password if password is not None else cfg.get("webshare_password", "") or "").strip()
-    if not u or not p:
+    if not u or not p or int(cfg.get("direct_game_only", 0) or 0):
+        try:
+            if os.path.isfile(out_path):
+                os.remove(out_path)
+        except OSError:
+            pass
         return None
     try:
         st = max(1, int(ip_start if ip_start is not None else (cfg.get("webshare_ip_start", 1) or 1)))
@@ -818,7 +824,6 @@ def ensure_webshare_backbone_file(username=None, password=None, ip_start=None, i
         bb_port = int(_raw_port or 3128)
     except Exception:
         bb_port = 3128
-    out_path = os.path.join(_script_dir, ".webshare_backbone_pool.txt")
     bb_ips = _resolve_webshare_backbone_ips()
     lines = []
     for i in range(st, st + cnt):

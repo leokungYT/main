@@ -149,5 +149,8 @@
     "kaibycheck": 0,
     "debug_ocr": 1,
     "adb_backoff_delay": 1.0,
-    "adb_backoff_sec": 60
+    "adb_backoff_sec": 60,
+    "webshare_username": "",
+    "webshare_password": "",
+    "direct_game_only": 1
 }
