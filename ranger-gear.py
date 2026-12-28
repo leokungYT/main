@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.22"
+BOT_VERSION = "3.2.23"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -1057,8 +1057,17 @@ def load_config(quiet=False):
     # no_proxy_mode=1 -> kill switch ชนะทุก flag อื่น (รวม wg_enabled=1 ที่ค้างจากรอบเก่า)
     # use_host_vpn=1 -> ข้ามทั้งหมด (VPN อยู่บน Windows host)
     if _direct_game_only():
+        config["wg_enabled"] = 0
+        config["use_host_vpn"] = 0
+        config["windscribe_autostart"] = 0
+        config["warp_autostart"] = 0
+        config["wg_auto_gen"] = 0
         if not quiet:
             print("[CONFIG] direct_game_only=1 - ปิด Proxy/VPN ทั้งหมด (เข้าเกมตรง ๆ ไม่ตั้งค่าเครือข่ายใด ๆ)")
+    elif os.environ.get("LGR_NET_MODE", "").strip() == "3":
+        config["no_proxy_mode"] = 0
+        config["use_host_vpn"] = 0
+        config["wg_enabled"] = 1
     elif _no_proxy_mode():
         if not quiet:
             print("[CONFIG] no_proxy_mode / KILL_VPN=on - ข้าม wg_profile/FORCE Proton/wg_gen ทุกอย่าง (ใช้ IP เครื่องตรง ๆ)")
@@ -3057,8 +3066,22 @@ def _webshare_port_for_device(device_id):
     return 0
 
 
+_WEBSHARE_DEVICE_ENDPOINTS = {}
+
+
 def _webshare_apply_proxy(adb_cmd, device_id):
     if not _webshare_mode():
+        return
+    ep = _WEBSHARE_DEVICE_ENDPOINTS.get(device_id)
+    if ep:
+        prefix = _adb_prefix(adb_cmd, device_id)
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        for k in ("http_proxy", "https_proxy"):
+            try:
+                subprocess.run([*prefix, "shell", "settings", "put", "global", k, ep],
+                               capture_output=True, timeout=6, check=False, **kw)
+            except Exception:
+                pass
         return
     port = _webshare_port_for_device(device_id)
     if port:
@@ -3123,6 +3146,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
         host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
         endpoint = f"{host_ip}:{int(local_port)}"
+        _WEBSHARE_DEVICE_ENDPOINTS[device_id] = endpoint
         uid_only_pref = bool(int(config.get("proxy_game_uid_only", 0) if config.get("proxy_game_uid_only", 0) is not None else 0))
 
         # หา UID ของ com.linecorp.LGRGS ฝั่ง Python ล่วงหน้า (ไม่ใช้ single-quote ซ้อนใน su -c)
@@ -4456,7 +4480,11 @@ class RangerGearBot(threading.Thread):
         """
         rounds = 1
         while rounds < self.NET_RETRY_ROUNDS:
+            if getattr(self, "_need_restart", False):
+                return False
             sleep(1.2)
+            if getattr(self, "_need_restart", False):
+                return False
             try:
                 self._raw_capture()
             except Exception:
@@ -4464,9 +4492,10 @@ class RangerGearBot(threading.Thread):
             self._netpopup_last_click = 0          # ให้กดซ้ำได้ทันที ไม่ติด cooldown
             hit = self._dismiss_net_popup(self._screen, scales=(getattr(self, "_net_scale", 1.0),))
             if not hit:
-                print(f"[{self.device_id}] [NET] {first_hit} หายแล้วหลังกด {rounds} ครั้ง")
-                self._net_followup(first_hit)   # เช่น PLAY หายแล้วต้องรอกด OK ต่อ (NET_FOLLOWUP)
-                return True
+                if not getattr(self, "_need_restart", False):
+                    print(f"[{self.device_id}] [NET] {first_hit} หายแล้วหลังกด {rounds} ครั้ง")
+                    self._net_followup(first_hit)   # เช่น PLAY หายแล้วต้องรอกด OK ต่อ (NET_FOLLOWUP)
+                return not getattr(self, "_need_restart", False)
             rounds += 1
         print(f"[{self.device_id}] [NET] กด {first_hit} ไป {rounds} ครั้งแล้วยังไม่หาย (เน็ตยังไม่กลับมา) - ปล่อยให้รอบถัดไปลองต่อ")
         return False
