@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.149"
+BOT_VERSION = "5.9.150"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -2272,6 +2272,13 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             f"iptables -A LGR_TPROXY_UDP -d 192.168.0.0/16 -j RETURN; "
             f"{udp_block}"
             f"iptables -I OUTPUT 1 -j LGR_TPROXY_UDP; "
+            f"sysctl -w net.ipv6.conf.all.disable_ipv6=1 2>/dev/null || true; "
+            f"ip6tables -D OUTPUT -j LGR_IP6DROP 2>/dev/null || true; "
+            f"ip6tables -N LGR_IP6DROP 2>/dev/null || true; "
+            f"ip6tables -F LGR_IP6DROP 2>/dev/null || true; "
+            f"ip6tables -A LGR_IP6DROP -d ::1 -j RETURN 2>/dev/null || true; "
+            f"ip6tables -A LGR_IP6DROP -j DROP 2>/dev/null || true; "
+            f"ip6tables -I OUTPUT 1 -j LGR_IP6DROP 2>/dev/null || true; "
             f"{end_echo}"
         )
         res = subprocess.run([*prefix, "shell", f"su -c '{tproxy_script}'"],
@@ -2310,6 +2317,9 @@ def _webshare_clear_tproxy(adb_cmd, device_id):
         "iptables -D OUTPUT -j LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
+        "ip6tables -D OUTPUT -j LGR_IP6DROP 2>/dev/null || true; "
+        "ip6tables -F LGR_IP6DROP 2>/dev/null || true; "
+        "ip6tables -X LGR_IP6DROP 2>/dev/null || true; "
         "iptables -t nat -S POSTROUTING 2>/dev/null | grep \"10\\.0\\.2\\.2\" | sed \"s/^-A /-D /\" | while read r; do iptables -t nat $r 2>/dev/null || true; done; "
         "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true; "
         "conntrack -F 2>/dev/null || true; "
@@ -2322,8 +2332,8 @@ def _webshare_clear_tproxy(adb_cmd, device_id):
         pass
 
 
-def _webshare_reset_and_reinject_device(adb_cmd, device_id, local_port=0, rotate_reason=""):
-    """ล้าง Proxy เดิมบนอีมูฯ ให้หมด (iptables + http_proxy + reverse + DNS/conntrack) -> สลับ IP ใหม่ -> ฉีด Proxy กลับเข้าไปใหม่สะอาด ๆ"""
+def _webshare_reset_and_reinject_device(adb_cmd, device_id, local_port=0, rotate_reason="", clear_app_cache=True):
+    """ล้าง Proxy เดิมบนอีมูฯ ให้หมด (iptables + http_proxy + reverse + DNS/conntrack + app cache) -> สลับ IP ใหม่ -> ฉีด Proxy กลับเข้าไปใหม่สะอาด ๆ"""
     import time as _t
     lp = int(local_port or _webshare_port_for_device(device_id) or 0)
     if lp <= 0:
@@ -2331,6 +2341,16 @@ def _webshare_reset_and_reinject_device(adb_cmd, device_id, local_port=0, rotate
     print(f"[WEBSHARE] [{device_id}] 🧹 ล้าง Proxy เดิม + สลับ IP + ฉีด Proxy ใหม่ (port={lp})...")
     _webshare_clear_tproxy(adb_cmd, device_id)
     _emu_clear_proxy(adb_cmd, device_id)
+    if clear_app_cache:
+        prefix = _adb_prefix(adb_cmd, device_id)
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        try:
+            subprocess.run(
+                [*prefix, "shell", "su -c 'rm -rf /data/data/com.linecorp.LGRGS/cache/* /data/data/com.linecorp.LGRGS/code_cache/* /data/data/com.linecorp.LGRGS/app_webview/Default/Cache/* 2>/dev/null || true'"],
+                capture_output=True, timeout=6, check=False, **kw,
+            )
+        except Exception:
+            pass
     _t.sleep(0.3)
     if rotate_reason:
         if not _rotate_ws_bridge_http(rotate_reason, device_id=device_id):
@@ -9392,38 +9412,46 @@ class RangerGearBot(threading.Thread):
         self._net_hard_rotate_count = 0
         """เปิดแอป LINE Rangers ด้วยคำสั่ง am start / monkey (เร็วกว่าคลิก icon.png)"""
         if not _direct_game_only():
-            self._clear_proxy_for_device()
-            if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
-                if getattr(self, "_need_tproxy_repair", False):
-                    self._need_tproxy_repair = False
-                    try:
-                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
-                    except Exception:
-                        pass
-                    _rot_on_repair = ""
-                    if getattr(self, "_proxy_had_fail", False) or int(config.get("proxy_rotate_every_reroll", 0) or 0):
+            self._pause_monitor_cap = True
+            self._screen = None
+            self._screen_ts = time.time()
+            try:
+                self._clear_proxy_for_device()
+                if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
+                    if getattr(self, "_need_tproxy_repair", False):
+                        self._need_tproxy_repair = False
+                        try:
+                            self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+                        except Exception:
+                            pass
+                        _rot_on_repair = ""
+                        if getattr(self, "_proxy_had_fail", False) or int(config.get("proxy_rotate_every_reroll", 0) or 0):
+                            self._proxy_had_fail = False
+                            if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 3.0:
+                                self._net_last_rot_ts = time.time()
+                                _rot_on_repair = f"alert2-clear {self.device_id}"
+                        _webshare_reset_and_reinject_device(self.adb_cmd, self.device_id, rotate_reason=_rot_on_repair)
+                    # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
+                    # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail -> alert2-clear) หรือเปิด config proxy_rotate_every_reroll=1
+                    elif int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                        _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                         self._proxy_had_fail = False
-                        if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 3.0:
+                        if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 4.0:
                             self._net_last_rot_ts = time.time()
-                            _rot_on_repair = f"alert2-clear {self.device_id}"
-                    _webshare_reset_and_reinject_device(self.adb_cmd, self.device_id, rotate_reason=_rot_on_repair)
-                # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
-                # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail -> alert2-clear) หรือเปิด config proxy_rotate_every_reroll=1
-                elif int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
-                    _had_fail_rot = getattr(self, "_proxy_had_fail", False)
-                    self._proxy_had_fail = False
-                    if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 4.0:
-                        self._net_last_rot_ts = time.time()
-                        _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
-                        _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)
-            # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
-            if _no_proxy_mode():
-                self._force_kill_wg_on_emu()
-            elif int(config.get("wg_after_login", 0) or 0):
-                self._wg_down()          # wg_after_login: ส่งไฟล์+ล็อกอินด้วยเน็ตปกติ แล้วค่อยต่อ VPN หลังเข้าเกม
-            else:
-                self._wg_must_be_up()    # wg_enabled: ต่อ VPN แยกของจอนี้ (IP ไม่ซ้ำจออื่น) - ไม่ขึ้นห้ามเปิดเกม
-            sleep(0.5)
+                            _rot_reason = f"alert2-clear {self.device_id}" if _had_fail_rot else f"reroll {self.device_id}"
+                            _signal_host_vpn_rotate(_rot_reason, device_id=self.device_id)
+                # KILL_VPN mode: ฆ่า WG app + ลบ tunnel ค้างบน emulator (ใช้ ExpressVPN บน Windows แทน)
+                if _no_proxy_mode():
+                    self._force_kill_wg_on_emu()
+                elif int(config.get("wg_after_login", 0) or 0):
+                    self._wg_down()          # wg_after_login: ส่งไฟล์+ล็อกอินด้วยเน็ตปกติ แล้วค่อยต่อ VPN หลังเข้าเกม
+                else:
+                    self._wg_must_be_up()    # wg_enabled: ต่อ VPN แยกของจอนี้ (IP ไม่ซ้ำจออื่น) - ไม่ขึ้นห้ามเปิดเกม
+                sleep(0.5)
+            finally:
+                self._screen = None
+                self._screen_ts = time.time()
+                self._pause_monitor_cap = False
         if not self._check_device_identity():
             print(f"[{self.device_id}] [DEVICE-FP] หยุด login: device identity ซ้ำ/clone -> ข้ามไฟล์นี้ไป")
             return False
