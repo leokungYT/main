@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -52,8 +52,7 @@ _OLD_DEFAULT_COUNTRIES_V1 = (
     "Malaysia, Vietnam, Thailand, Indonesia, Philippines, Australia"
 )
 
-# ประเทศลึก / คนใช้น้อย ~90+ ประเทศใน ExpressVPN (ลด IP ชนกันทั้งในเครื่องเดียวและข้ามเครื่อง)
-DEFAULT_COUNTRIES = (
+_OLD_DEFAULT_COUNTRIES_V2 = (
     "Albania, Algeria, Andorra, Argentina, Armenia, Austria, Azerbaijan, "
     "Bahamas, Bangladesh, Barbados, Belarus, Belgium, Belize, Bermuda, Bhutan, Bolivia, "
     "Bosnia and Herzegovina, Brazil, Brunei, Bulgaria, Cambodia, Cayman Islands, "
@@ -68,6 +67,18 @@ DEFAULT_COUNTRIES = (
     "Puerto Rico, Qatar, Romania, Serbia, Slovakia, Slovenia, South Africa, "
     "Spain, Sri Lanka, Sweden, Switzerland, Taiwan, Thailand, Trinidad and Tobago, "
     "Tunisia, Turkey, Ukraine, Uruguay, Uzbekistan, Venezuela, Vietnam"
+)
+
+# รายชื่อประเทศที่มีจริงบน ExpressVPN Android เกือบทุกเวอร์ชัน (ตัดประเทศกลุ่มย่อยที่มักขึ้น No Results ออก)
+DEFAULT_COUNTRIES = (
+    "Argentina, Australia, Austria, Belgium, Brazil, Bulgaria, Cambodia, Canada, "
+    "Chile, Colombia, Costa Rica, Croatia, Cyprus, Czech Republic, Denmark, Egypt, "
+    "Estonia, Finland, France, Georgia, Germany, Greece, Hong Kong, Hungary, "
+    "Iceland, Indonesia, Ireland, Israel, Italy, Japan, Laos, Latvia, "
+    "Lithuania, Luxembourg, Macau, Malaysia, Malta, Mexico, Moldova, Mongolia, "
+    "Morocco, Netherlands, New Zealand, Norway, Philippines, Poland, Portugal, Romania, "
+    "Serbia, Singapore, Slovakia, Slovenia, South Africa, South Korea, Spain, Sweden, "
+    "Switzerland, Taiwan, Thailand, Turkey, Ukraine, United Kingdom, United States, Vietnam"
 )
 
 
@@ -730,6 +741,23 @@ def _is_evpn_main_screen(bgr, nodes=None):
     return False
 
 
+_REGION_HEADERS = {
+    "asia pacific", "americas", "europe", "middle east and africa", "middle east & africa",
+    "all locations", "recommended", "recent locations", "vpn locations", "smart location",
+}
+
+
+def _is_evpn_search_screen(nodes):
+    """ตรวจว่ากำลังอยู่หน้าช่อง Search ของ ExpressVPN หรือไม่"""
+    for n in (nodes or []):
+        cls = (n.get("cls") or "").lower()
+        rid = (n.get("res_id") or "").lower()
+        txt = (n.get("text") or "").lower()
+        if "edittext" in cls or "search_src_text" in rid or "no results" in txt:
+            return True
+    return False
+
+
 class ExpressVpnController:
     def __init__(self, adb_cmd, log_fn, matcher):
         self.adb_cmd = adb_cmd
@@ -743,6 +771,7 @@ class ExpressVpnController:
         self._active_countries = {}   # device_id -> country (lowercase) ห้ามสองจอถือประเทศซ้ำกันเด็ดขาด
         self._bad_countries = {}      # country_lower -> expire_ts (90s หลังเด้ง fixnet)
         self._unsupported_countries = set()
+        self._discovered_countries = []  # ประเทศที่มีจริงที่สแกนเจอจาก All Locations ของแอป
         try:
             host = socket.gethostname() or "host"
         except Exception:
@@ -811,11 +840,142 @@ class ExpressVpnController:
             self._active_countries[device_id] = country_name.strip().lower()
             self._last_country[device_id] = country_name.strip()
 
+    def _clear_evpn_search_box(self, device_id, w, h, nodes):
+        """ล้างข้อความค้างในช่อง Search ExpressVPN ก่อนพิมพ์ค้นหา ป้องกันคำต่อกันเป็น ParaguayLuxembourg"""
+        ed = None
+        for n in (nodes or []):
+            cls = (n.get("cls") or "").lower()
+            rid = (n.get("res_id") or "").lower()
+            if "edittext" in cls or "search_src_text" in rid or "search_plate" in rid:
+                ed = n
+                break
+        txt = (ed.get("text") or "").strip() if ed else ""
+        has_real_txt = bool(txt and txt.lower() not in ("search", "search locations", "ค้นหา"))
+        clear_btn = find_node(
+            nodes or [],
+            id_pats=("clear", "search_close", "close_btn"),
+            desc_pats=("clear", "close"),
+            clickable_only=True,
+        )
+        if clear_btn and clear_btn["cy"] <= 0.18 * h and clear_btn["cx"] >= 0.70 * w:
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(clear_btn["cx"]), str(clear_btn["cy"])], timeout=5)
+            time.sleep(0.3)
+        elif has_real_txt:
+            # ปุ่ม '×' มุมขวาบนของแถบ Search (จากภาพ: ~0.93*W, 0.09*H)
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(int(w * 0.93)), str(int(h * 0.09))], timeout=5)
+            time.sleep(0.3)
+        # เผื่อยังมีข้อความเหลือ -> โฟกัสช่องค้นหาแล้วยิง MOVE_END + DEL 24 ครั้ง
+        nodes_chk = dump_ui_nodes(self.adb_cmd, device_id)
+        ed2 = next((n for n in nodes_chk if "edittext" in n["cls"].lower() or "search_src_text" in n["res_id"].lower()), ed)
+        txt2 = (ed2.get("text") or "").strip() if ed2 else ""
+        if txt2 and txt2.lower() not in ("search", "search locations", "ค้นหา"):
+            if ed2:
+                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(ed2["cx"]), str(ed2["cy"])], timeout=5)
+                time.sleep(0.2)
+            dels = " ".join(["67"] * max(16, len(txt2) + 4))
+            adb_run(self.adb_cmd, device_id, ["shell", f"input keyevent 123; input keyevent {dels}"], timeout=6)
+            time.sleep(0.25)
+
+    def _exit_evpn_search(self, device_id, w, h, nodes=None):
+        """กดลูกศร '←' หรือ Back เพื่อออกจากหน้า Search กลับไปหน้า Location Picker ปกติ"""
+        cur = nodes if nodes is not None else dump_ui_nodes(self.adb_cmd, device_id)
+        if not _is_evpn_search_screen(cur):
+            return cur
+        back_btn = find_node(cur, desc_pats=("navigate up", "back", "collapse"), id_pats=("back", "navigate", "up"), clickable_only=True)
+        if back_btn and back_btn["cy"] <= 0.18 * h and back_btn["cx"] <= 0.20 * w:
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(back_btn["cx"]), str(back_btn["cy"])], timeout=5)
+        else:
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(int(w * 0.065)), str(int(h * 0.09))], timeout=5)
+        time.sleep(0.45)
+        cur2 = dump_ui_nodes(self.adb_cmd, device_id)
+        if _is_evpn_search_screen(cur2):
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "keyevent", "4"], timeout=4)
+            time.sleep(0.45)
+            cur2 = dump_ui_nodes(self.adb_cmd, device_id)
+        return cur2
+
+    def scan_available_countries(self, device_id):
+        """เปิด ExpressVPN หน้า All Locations เพื่อดึงรายชื่อประเทศที่มีจริงในแอป"""
+        pkg = self.pkg_for(device_id)
+        self.launch_app(device_id, pkg)
+        time.sleep(1.2)
+        w, h, bgr = get_screen_dims(self.adb_cmd, device_id)
+        nodes = dump_ui_nodes(self.adb_cmd, device_id)
+
+        if _is_evpn_search_screen(nodes):
+            nodes = self._exit_evpn_search(device_id, w, h, nodes)
+            _, _, bgr = get_screen_dims(self.adb_cmd, device_id)
+
+        if _is_evpn_main_screen(bgr, nodes):
+            loc_x, loc_y, _ = find_location_card_xy(nodes, w, h)
+            chev_x, chev_y = _evpn_chevron_xy(w, h)
+            for tx, ty in ((loc_x, loc_y), (chev_x, chev_y), (int(w * 0.50), int(h * 0.62))):
+                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(tx), str(ty)], timeout=5)
+                time.sleep(1.0)
+                _, _, bgr2 = get_screen_dims(self.adb_cmd, device_id)
+                nodes2 = dump_ui_nodes(self.adb_cmd, device_id)
+                if not _is_evpn_main_screen(bgr2, nodes2):
+                    nodes = nodes2
+                    break
+
+        all_tab = find_node(nodes, text_pats=("all locations", "all"), desc_pats=("all locations",))
+        if all_tab and all_tab["cy"] <= 0.28 * h:
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(all_tab["cx"]), str(all_tab["cy"])], timeout=5)
+            time.sleep(0.7)
+            nodes = dump_ui_nodes(self.adb_cmd, device_id)
+
+        found = []
+        seen = set()
+
+        def _harvest(nd_list):
+            for n in nd_list:
+                if not n["clickable"] or not (0.20 * h <= n["cy"] <= 0.90 * h) or n["w"] < 0.25 * w:
+                    continue
+                lbl = (n["text"] or n["desc"] or "").strip()
+                if not lbl:
+                    continue
+                base = lbl.split(" - ")[0].split("\n")[0].strip()
+                bl = base.lower()
+                if not base or bl in _REGION_HEADERS or "fastest" in bl or "smart" in bl or "search" in bl or "no results" in bl:
+                    continue
+                if len(base) <= 32 and bl not in seen:
+                    seen.add(bl)
+                    found.append(base)
+
+        # ถ้าเจอหัวข้อทวีป ให้ลองกดขยายก่อน แล้วเลื่อนเก็บรายชื่อประเทศจริง
+        for reg_name in ("asia pacific", "europe", "americas", "middle east"):
+            rn = find_node(nodes, text_pats=(reg_name,), desc_pats=(reg_name,))
+            if rn and 0.18 * h <= rn["cy"] <= 0.85 * h:
+                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(rn["cx"]), str(rn["cy"])], timeout=5)
+                time.sleep(0.5)
+
+        for _ in range(6):
+            cur = dump_ui_nodes(self.adb_cmd, device_id)
+            _harvest(cur)
+            adb_run(
+                self.adb_cmd,
+                device_id,
+                ["shell", "input", "swipe", str(int(w * 0.5)), str(int(h * 0.78)), str(int(w * 0.5)), str(int(h * 0.22)), "260"],
+                timeout=5,
+            )
+            time.sleep(0.35)
+
+        if found:
+            with self._pool_lock:
+                self._discovered_countries = list(found)
+        return found
+
     def _pick_country(self, device_id, country_list, random_pick=True):
         """เลือกประเทศให้จอนี้โดย 'ห้ามซ้ำกับจออื่นที่กำลังใช้อยู่' และเว้นประเทศที่เพิ่งเด้ง fixnet"""
         pool = []
         seen_c = set()
-        for c in (country_list or []):
+        src_list = country_list if country_list else (self._discovered_countries or [c.strip() for c in DEFAULT_COUNTRIES.split(",")])
+        if self._discovered_countries:
+            disc_low = {c.lower() for c in self._discovered_countries}
+            filtered = [c for c in src_list if c.strip().lower() in disc_low]
+            if filtered:
+                src_list = filtered
+        for c in (src_list or []):
             s = c.strip()
             if s and s.lower() not in seen_c:
                 seen_c.add(s.lower())
@@ -889,22 +1049,30 @@ class ExpressVpnController:
         if _is_evpn_main_screen(bgr, nodes):
             return None
 
-        # 1) ถ้ามีเป้าหมายประเทศและเจอปุ่ม/ช่อง Search -> พิมพ์ค้นหาประเทศแล้วจิ้มผลลัพธ์
+        # 1) ถ้ามีเป้าหมายประเทศและเจอปุ่ม/ช่อง Search -> ล้างข้อความเก่าให้เกลี้ยงก่อนพิมพ์ค้นหา
         if target_country:
             search_node = find_node(
                 nodes,
                 desc_pats=("search",),
                 text_pats=("search",),
-                id_pats=("search", "menu_search", "filter"),
+                id_pats=("search", "menu_search", "filter", "search_src_text"),
                 clickable_only=False,
             )
+            if not search_node and _is_evpn_search_screen(nodes):
+                search_node = next(
+                    (n for n in nodes if "edittext" in n["cls"].lower() or "search_src_text" in n["res_id"].lower()),
+                    None,
+                )
             if search_node:
                 adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(search_node["cx"]), str(search_node["cy"])], timeout=5)
-                time.sleep(0.6)
+                time.sleep(0.45)
+                nodes_ed = dump_ui_nodes(self.adb_cmd, device_id)
+                self._clear_evpn_search_box(device_id, w, h, nodes_ed)
+
                 token = target_country.strip()
                 safe_txt = token.replace(" ", "%s")
                 adb_run(self.adb_cmd, device_id, ["shell", "input", "text", safe_txt], timeout=6)
-                time.sleep(1.0)
+                time.sleep(1.1)
                 nodes2 = dump_ui_nodes(self.adb_cmd, device_id)
                 tl = token.lower()
                 results = [
@@ -912,29 +1080,57 @@ class ExpressVpnController:
                     if 0.16 * h <= n["cy"] <= 0.90 * h
                     and (tl in n["text"].lower() or tl in n["desc"].lower())
                     and "search" not in n["res_id"].lower()
+                    and "edittext" not in n["cls"].lower()
+                    and "no results" not in n["text"].lower()
                 ]
                 if results:
                     results.sort(key=lambda n: n["cy"])
                     pick = results[0]
                     adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
                     lbl = pick["text"] or pick["desc"] or token
+                    time.sleep(0.6)
+                    # เผื่อเป็นโฟลเดอร์ประเทศที่กดแล้วแตกเป็นเมืองย่อย -> จิ้มแถวเมืองแรกต่อ
+                    n_sub = dump_ui_nodes(self.adb_cmd, device_id)
+                    if not _is_evpn_main_screen(None, n_sub) and not find_node(n_sub, text_pats=("connecting", "protected")):
+                        sub_rows = [
+                            n for n in n_sub
+                            if n["clickable"] and 0.18 * h <= n["cy"] <= 0.85 * h and n["w"] >= 0.28 * w
+                            and "edittext" not in n["cls"].lower()
+                            and (n["text"] or n["desc"]).strip().lower() not in _REGION_HEADERS
+                        ]
+                        if sub_rows and len(sub_rows) <= 15:
+                            sub_rows.sort(key=lambda n: n["cy"])
+                            first_txt = (sub_rows[0]["text"] or sub_rows[0]["desc"] or "").strip()
+                            if first_txt and first_txt.lower() != lbl.strip().lower():
+                                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(sub_rows[0]["cx"]), str(sub_rows[0]["cy"])], timeout=5)
+                                lbl = first_txt
                     self._claim_country(device_id, token)
                     return lbl
-                # ไม่พบประเทศนี้ในแอป ExpressVPN เวอร์ชันนี้ -> จำไว้ข้ามครั้งหน้า + กด Back ออกจาก Search
+                # ไม่พบประเทศนี้ (No Results) -> จำไว้ข้ามครั้งหน้า + ออกหน้า Search ให้สนิท
                 with self._pool_lock:
                     self._unsupported_countries.add(tl)
-                adb_run(self.adb_cmd, device_id, ["shell", "input", "keyevent", "4"], timeout=4)
-                time.sleep(0.5)
-                nodes = dump_ui_nodes(self.adb_cmd, device_id)
+                nodes = self._exit_evpn_search(device_id, w, h, nodes2)
 
-        # 2) ลองสลับไปแท็บ "All Locations" ถ้ามี แล้วเลือกแถวที่ไม่ซ้ำกับจออื่นบนหน้าจอ
+        # 2) ลองสลับไปแท็บ "All Locations" ที่มีอยู่จริงในแอป -> ขยายหัวข้อทวีปถ้ามี -> เลือกแถวที่ไม่ซ้ำกับจออื่น
         all_tab = find_node(nodes, text_pats=("all locations", "all"), desc_pats=("all locations",))
         if all_tab and all_tab["cy"] <= 0.28 * h:
             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(all_tab["cx"]), str(all_tab["cy"])], timeout=5)
-            time.sleep(0.8)
+            time.sleep(0.7)
+            nodes = dump_ui_nodes(self.adb_cmd, device_id)
 
-        # สุ่ม scroll ลึก 1-5 หน้า เพื่อกระจายไปโซนประเทศลึกๆ ใน All Locations
-        swipes = random.randint(1, 5)
+        # ถ้าเจอแค่หัวข้อภูมิภาค (Asia Pacific / Europe / Americas) ให้แตะขยายก่อน
+        reg_rows = [
+            n for n in nodes
+            if n["clickable"] and 0.18 * h <= n["cy"] <= 0.85 * h
+            and (n["text"] or n["desc"]).strip().lower() in ("asia pacific", "europe", "americas", "middle east and africa", "middle east & africa")
+        ]
+        if reg_rows:
+            reg_pick = random.choice(reg_rows)
+            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(reg_pick["cx"]), str(reg_pick["cy"])], timeout=5)
+            time.sleep(0.6)
+
+        # สุ่ม scroll 1-3 หน้า เพื่อกระจายไปประเทศที่มีอยู่จริงในรายการ
+        swipes = random.randint(1, 3)
         for _ in range(swipes):
             adb_run(
                 self.adb_cmd,
@@ -949,20 +1145,23 @@ class ExpressVpnController:
         with self._pool_lock:
             used_other = {cname for d, cname in self._active_countries.items() if d != device_id and cname}
 
+        def _is_country_row(n):
+            lbl = (n["text"] or n["desc"] or "").strip()
+            ll = lbl.lower()
+            if not n["clickable"] or not (0.20 * h <= n["cy"] <= 0.88 * h) or n["w"] < 0.28 * w or n["h"] < 24:
+                return False
+            if not ll or ll in _REGION_HEADERS or "edittext" in n["cls"].lower() or "no results" in ll:
+                return False
+            return True
+
         rows = [
             n for n in nodes3
-            if n["clickable"]
-            and 0.20 * h <= n["cy"] <= 0.88 * h
-            and n["w"] >= 0.28 * w
-            and n["h"] >= 24
+            if _is_country_row(n)
             and (not last_loc or last_loc not in (n["text"] + " " + n["desc"]).lower())
             and not any(u in (n["text"] + " " + n["desc"]).lower() for u in used_other)
         ]
         if not rows:
-            rows = [
-                n for n in nodes3
-                if n["clickable"] and 0.20 * h <= n["cy"] <= 0.88 * h and n["w"] >= 0.28 * w and n["h"] >= 24
-            ]
+            rows = [n for n in nodes3 if _is_country_row(n)]
         if rows:
             pick = random.choice(rows[:8])
             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
@@ -1139,16 +1338,23 @@ class ExpressVpnController:
                         tap_candidates.append((int(w * 0.50), int(h * 0.62), "card-center"))
 
                     in_picker = False
-                    nodes_p, bgr_p = [], None
-                    for tx, ty, tsrc in tap_candidates:
-                        self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ({tx},{ty} via {tsrc})...")
-                        adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(tx), str(ty)], timeout=5)
-                        time.sleep(1.0)
-                        _, _, bgr_p = get_screen_dims(self.adb_cmd, device_id)
-                        nodes_p = dump_ui_nodes(self.adb_cmd, device_id)
-                        if not _is_evpn_main_screen(bgr_p, nodes_p):
-                            in_picker = True
-                            break
+                    nodes_p, bgr_p = nodes, bgr
+                    if not _is_evpn_main_screen(bgr, nodes):
+                        if _is_evpn_search_screen(nodes):
+                            nodes_p = self._exit_evpn_search(device_id, w, h, nodes)
+                            _, _, bgr_p = get_screen_dims(self.adb_cmd, device_id)
+                        in_picker = not _is_evpn_main_screen(bgr_p, nodes_p)
+
+                    if not in_picker:
+                        for tx, ty, tsrc in tap_candidates:
+                            self.log(f"[{device_id}] [EVPN] เปิดหน้าเลือก Location ({tx},{ty} via {tsrc})...")
+                            adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(tx), str(ty)], timeout=5)
+                            time.sleep(1.0)
+                            _, _, bgr_p = get_screen_dims(self.adb_cmd, device_id)
+                            nodes_p = dump_ui_nodes(self.adb_cmd, device_id)
+                            if not _is_evpn_main_screen(bgr_p, nodes_p):
+                                in_picker = True
+                                break
 
                     if in_picker:
                         target_c = self._pick_country(device_id, country_list or [], random_pick=random_pick)
@@ -1249,7 +1455,7 @@ class EmuExpressVpnApp(tk.Tk):
 
         cfg = self._load_cfg()
         saved_countries = str(cfg.get("countries", "") or "").strip()
-        if not saved_countries or saved_countries == _OLD_DEFAULT_COUNTRIES_V1:
+        if not saved_countries or saved_countries in (_OLD_DEFAULT_COUNTRIES_V1, _OLD_DEFAULT_COUNTRIES_V2):
             saved_countries = DEFAULT_COUNTRIES
         self.mode_var = tk.StringVar(value=cfg.get("mode", "location"))
         self.countries_var = tk.StringVar(value=saved_countries)
@@ -1363,8 +1569,12 @@ class EmuExpressVpnApp(tk.Tk):
             bg=self.CARD, fg=self.FG, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9),
         ).pack(side="left", padx=(0, 6))
         self._btn(
-            r1, "🌍 ประเทศลึกทั้งหมด", lambda: self.countries_var.set(DEFAULT_COUNTRIES),
+            r1, "🌍 ประเทศที่มี", lambda: self.countries_var.set(DEFAULT_COUNTRIES),
             "#334155", padx=8, pady=3,
+        ).pack(side="left", padx=(0, 4))
+        self._btn(
+            r1, "📥 ดึงจากแอป", self.scan_app_countries_async,
+            "#0f766e", padx=8, pady=3,
         ).pack(side="left")
 
         # --- Row 2: Timings & Options ---
@@ -1642,6 +1852,28 @@ class EmuExpressVpnApp(tk.Tk):
             target=lambda: self.evpn.return_to_game(dev, restart_game=False, auto_retry=True),
             daemon=True,
         ).start()
+
+    def scan_app_countries_async(self):
+        selected = [d for d, info in self.device_rows.items() if info["var"].get()] or list(self.devices)
+        if not selected:
+            messagebox.showwarning("แจ้งเตือน", "กรุณาสแกนหรือเลือกอย่างน้อย 1 จอ")
+            return
+        dev = selected[0]
+        self.log(f"[{dev}] [COUNTRY-SCAN] กำลังอ่านรายชื่อประเทศที่มีจริงในแอป ExpressVPN...")
+
+        def _work():
+            found = self.evpn.scan_available_countries(dev)
+            if found:
+                joined = ", ".join(found)
+                def _apply():
+                    self.countries_var.set(joined)
+                    self._save_cfg()
+                self.after(0, _apply)
+                self.log(f"[{dev}] [COUNTRY-SCAN] ✓ ดึงประเทศที่มีจริงได้ {len(found)} ประเทศ: {', '.join(found[:12])}{'...' if len(found) > 12 else ''}")
+            else:
+                self.log(f"[{dev}] [COUNTRY-SCAN] ⚠️ ดึงรายชื่อประเทศจาก UI ไม่สำเร็จ — ใช้รายชื่อมาตรฐานในช่องแทน")
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def dump_first_ui_async(self):
         selected = [d for d, info in self.device_rows.items() if info["var"].get()] or list(self.devices)
