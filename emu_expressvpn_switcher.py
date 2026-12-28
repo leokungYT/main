@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -788,13 +788,27 @@ class ExpressVpnController:
             self._pkg_cache[device_id] = detect_expressvpn_pkg(self.adb_cmd, device_id)
         return self._pkg_cache[device_id]
 
-    def launch_app(self, device_id, pkg):
+    def launch_app(self, device_id, pkg, force_reset=False, wait_ready=False):
+        if force_reset:
+            adb_run(self.adb_cmd, device_id, ["shell", "am", "force-stop", pkg], timeout=6)
+            time.sleep(0.5)
         adb_run(
             self.adb_cmd,
             device_id,
             ["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
             timeout=8,
         )
+        if wait_ready or force_reset:
+            time.sleep(1.3)
+            deadline = time.time() + 5.5
+            while time.time() < deadline:
+                nodes_r = dump_ui_nodes(self.adb_cmd, device_id)
+                _, _, bgr_r = get_screen_dims(self.adb_cmd, device_id)
+                if _is_evpn_main_screen(bgr_r, nodes_r):
+                    break
+                if len(nodes_r) >= 4 and any(n.get("pkg") == pkg for n in nodes_r):
+                    break
+                time.sleep(0.6)
 
     def return_to_game(self, device_id, restart_game=False, auto_retry=True):
         if restart_game:
@@ -897,8 +911,7 @@ class ExpressVpnController:
     def scan_available_countries(self, device_id):
         """เปิด ExpressVPN หน้า All Locations เพื่อดึงรายชื่อประเทศที่มีจริงในแอป"""
         pkg = self.pkg_for(device_id)
-        self.launch_app(device_id, pkg)
-        time.sleep(1.2)
+        self.launch_app(device_id, pkg, force_reset=True, wait_ready=True)
         w, h, bgr = get_screen_dims(self.adb_cmd, device_id)
         nodes = dump_ui_nodes(self.adb_cmd, device_id)
 
@@ -1260,12 +1273,13 @@ class ExpressVpnController:
         restart_game=False,
         auto_retry=True,
         require_confirm=True,
+        reset_app=True,
         confirm_timeout=30.0,
         max_attempts=2,
         progress_cb=None,
         reason="manual",
     ):
-        """สลับ ExpressVPN บนอีมูฯ ตัวเดียว พร้อมรอยืนยันว่าสลับติดจริงก่อนกลับเข้าเกม"""
+        """สลับ ExpressVPN บนอีมูฯ ตัวเดียว (รีเซ็ตปิดแอปเปิดใหม่ก่อนสลับได้ + ยืนยันสลับติดก่อนกลับเกม)"""
         lk = self.lock_for(device_id)
         if not lk.acquire(blocking=False):
             self.log(f"[{device_id}] กำลังสลับ ExpressVPN อยู่แล้ว - ข้ามรอบซ้ำ")
@@ -1273,12 +1287,14 @@ class ExpressVpnController:
 
         try:
             pkg = self.pkg_for(device_id)
-            self.log(f"[{device_id}] [EVPN] เริ่มสลับ ExpressVPN ({reason}, mode={mode})...")
+            self.log(f"[{device_id}] [EVPN] เริ่มสลับ ExpressVPN ({reason}, mode={mode}, reset={int(bool(reset_app))})...")
 
             connected = False
             new_ip = None
             chosen_label = "-"
             pre_ip = None
+            if is_android_vpn_up(self.adb_cmd, device_id):
+                pre_ip = get_device_ip_fast(self.adb_cmd, device_id)
             attempts = max(1, int(max_attempts))
 
             for attempt in range(1, attempts + 1):
@@ -1287,11 +1303,13 @@ class ExpressVpnController:
                     if chosen_label and chosen_label not in ("-", "Reconnect", "Power-Connect"):
                         with self._pool_lock:
                             self._bad_countries[chosen_label.split(" - ")[0].strip().lower()] = time.time() + 90.0
-                    adb_run(self.adb_cmd, device_id, ["shell", "input", "keyevent", "4"], timeout=4)
-                    time.sleep(0.4)
 
-                self.launch_app(device_id, pkg)
-                time.sleep(1.4)
+                if reset_app or attempt > 1:
+                    self.log(f"[{device_id}] [EVPN] ปิด ExpressVPN เพื่อ Reset แล้วเปิดใหม่...")
+                    self.launch_app(device_id, pkg, force_reset=True, wait_ready=True)
+                else:
+                    self.launch_app(device_id, pkg)
+                    time.sleep(1.4)
 
                 w, h, bgr = get_screen_dims(self.adb_cmd, device_id)
                 nodes = dump_ui_nodes(self.adb_cmd, device_id)
@@ -1466,6 +1484,7 @@ class EmuExpressVpnApp(tk.Tk):
         self.include_v3_var = tk.BooleanVar(value=bool(cfg.get("include_v3", True)))
         self.auto_retry_var = tk.BooleanVar(value=bool(cfg.get("auto_retry", True)))
         self.require_confirm_var = tk.BooleanVar(value=bool(cfg.get("require_confirm", True)))
+        self.reset_evpn_var = tk.BooleanVar(value=bool(cfg.get("reset_evpn", True)))
         self.restart_game_var = tk.BooleanVar(value=bool(cfg.get("restart_game", False)))
         self.status_banner_var = tk.StringVar(value="● หยุดเฝ้า (กด ▶ เริ่มเฝ้า fixnet1 หรือกดสลับรายจอ)")
 
@@ -1495,6 +1514,7 @@ class EmuExpressVpnApp(tk.Tk):
             "include_v3": bool(self.include_v3_var.get()),
             "auto_retry": bool(self.auto_retry_var.get()),
             "require_confirm": bool(self.require_confirm_var.get()),
+            "reset_evpn": bool(self.reset_evpn_var.get()),
             "restart_game": bool(self.restart_game_var.get()),
         }
         try:
@@ -1592,20 +1612,26 @@ class EmuExpressVpnApp(tk.Tk):
                 relief="flat", font=("Consolas", 9),
             ).pack(side="left", padx=(4, 10), ipady=3)
 
+        r3 = tk.Frame(hdr, bg=self.CARD)
+        r3.pack(fill="x", pady=(4, 0))
         tk.Checkbutton(
-            r2, text="จับ fixnet / fixnetv3 ด้วย", variable=self.include_v3_var,
+            r3, text="จับ fixnet / fixnetv3 ด้วย", variable=self.include_v3_var,
             bg=self.CARD, fg=self.FG, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9),
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 10))
         tk.Checkbutton(
-            r2, text="กลับเกมกด RETRY อัตโนมัติ", variable=self.auto_retry_var,
+            r3, text="กลับเกมกด RETRY อัตโนมัติ", variable=self.auto_retry_var,
             bg=self.CARD, fg=self.GREEN, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 10))
         tk.Checkbutton(
-            r2, text="รอยืนยันสลับติดก่อนกลับเกม", variable=self.require_confirm_var,
+            r3, text="รอยืนยันสลับติดก่อนกลับเกม", variable=self.require_confirm_var,
             bg=self.CARD, fg=self.BLUE, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 10))
         tk.Checkbutton(
-            r2, text="Force-stop เปิดเกมใหม่หลังสลับ", variable=self.restart_game_var,
+            r3, text="ปิด ExpressVPN เปิดใหม่ทุกครั้ง (Reset)", variable=self.reset_evpn_var,
+            bg=self.CARD, fg=self.PURPLE, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 10))
+        tk.Checkbutton(
+            r3, text="Force-stop เปิดเกมใหม่หลังสลับ", variable=self.restart_game_var,
             bg=self.CARD, fg=self.ORANGE, selectcolor=self.BG, activebackground=self.CARD, font=("Segoe UI", 9),
         ).pack(side="left")
 
@@ -1777,6 +1803,7 @@ class EmuExpressVpnApp(tk.Tk):
             "include_v3": bool(self.include_v3_var.get()),
             "auto_retry": bool(self.auto_retry_var.get()),
             "require_confirm": bool(self.require_confirm_var.get()),
+            "reset_evpn": bool(self.reset_evpn_var.get()),
             "restart_game": bool(self.restart_game_var.get()),
         }
 
@@ -1805,6 +1832,7 @@ class EmuExpressVpnApp(tk.Tk):
                 restart_game=opts["restart_game"],
                 auto_retry=opts["auto_retry"],
                 require_confirm=opts["require_confirm"],
+                reset_app=opts["reset_evpn"],
                 progress_cb=lambda s, i: self._update_row_ui(dev, state=s, state_color=self.ORANGE, info_text=i),
                 reason=reason,
             )
