@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.9.148"
+BOT_VERSION = "5.9.149"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -672,11 +672,15 @@ def _emu_set_proxy(adb_cmd, device_id, port):
 
 def _emu_clear_proxy(adb_cmd, device_id):
     prefix = _adb_prefix(adb_cmd, device_id)
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     for c in (["shell", "settings", "put", "global", "http_proxy", ":0"],
               ["shell", "settings", "delete", "global", "http_proxy"],
-              ["shell", "settings", "delete", "global", "https_proxy"]):
+              ["shell", "settings", "delete", "global", "https_proxy"],
+              ["shell", "settings", "delete", "global", "global_http_proxy_host"],
+              ["shell", "settings", "delete", "global", "global_http_proxy_port"],
+              ["shell", "settings", "delete", "global", "proxy_exclusion_list"]):
         try:
-            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False)
+            subprocess.run([*prefix, *c], capture_output=True, timeout=6, check=False, **kw)
         except Exception:
             pass
 
@@ -2171,9 +2175,11 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
             except Exception:
                 pass
 
-        # ปิด gost เก่าถ้ามีค้างจากเวอร์ชั่นก่อน
+        # ปิด gost เก่า + ล้าง proxy/reverse ค้างบนจอก่อนฉีดใหม่เสมอ
         subprocess.run([*prefix, "shell", "su -c 'pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true'"],
                        capture_output=True, timeout=6, check=False, **kw)
+        subprocess.run([*prefix, "reverse", "--remove-all"], capture_output=True, timeout=5, check=False, **kw)
+        _emu_clear_proxy(adb_cmd, device_id)
 
         host_ip, use_reverse = _webshare_detect_host_ip(adb_cmd, device_id, local_port)
         endpoint = f"{host_ip}:{int(local_port)}"
@@ -2293,7 +2299,7 @@ def _webshare_setup_tproxy(adb_cmd, device_id, local_port):
 
 
 def _webshare_clear_tproxy(adb_cmd, device_id):
-    """ล้างเฉพาะ iptables LGR_TPROXY + LGR_TPROXY_UDP + rule 10.0.2.2 + gost ที่บอทฉีดไว้ (ไม่แตะ VPN ของผู้ใช้)"""
+    """ล้างเฉพาะ iptables LGR_TPROXY + LGR_TPROXY_UDP + rule 10.0.2.2 + adb reverse + DNS/conntrack + gost (ไม่แตะ VPN ของผู้ใช้)"""
     prefix = _adb_prefix(adb_cmd, device_id)
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     cmd = (
@@ -2305,12 +2311,33 @@ def _webshare_clear_tproxy(adb_cmd, device_id):
         "iptables -F LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -X LGR_TPROXY_UDP 2>/dev/null || true; "
         "iptables -t nat -S POSTROUTING 2>/dev/null | grep \"10\\.0\\.2\\.2\" | sed \"s/^-A /-D /\" | while read r; do iptables -t nat $r 2>/dev/null || true; done; "
-        "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true"
+        "pkill -f \"/[d]ata/local/tmp/gost\" 2>/dev/null || killall -9 gost 2>/dev/null || true; "
+        "conntrack -F 2>/dev/null || true; "
+        "ndc resolver flushdefaultif 2>/dev/null || true"
     )
     try:
         subprocess.run([*prefix, "shell", f"su -c '{cmd}'"], capture_output=True, timeout=10, check=False, **kw)
+        subprocess.run([*prefix, "reverse", "--remove-all"], capture_output=True, timeout=5, check=False, **kw)
     except Exception:
         pass
+
+
+def _webshare_reset_and_reinject_device(adb_cmd, device_id, local_port=0, rotate_reason=""):
+    """ล้าง Proxy เดิมบนอีมูฯ ให้หมด (iptables + http_proxy + reverse + DNS/conntrack) -> สลับ IP ใหม่ -> ฉีด Proxy กลับเข้าไปใหม่สะอาด ๆ"""
+    import time as _t
+    lp = int(local_port or _webshare_port_for_device(device_id) or 0)
+    if lp <= 0:
+        return False
+    print(f"[WEBSHARE] [{device_id}] 🧹 ล้าง Proxy เดิม + สลับ IP + ฉีด Proxy ใหม่ (port={lp})...")
+    _webshare_clear_tproxy(adb_cmd, device_id)
+    _emu_clear_proxy(adb_cmd, device_id)
+    _t.sleep(0.3)
+    if rotate_reason:
+        if not _rotate_ws_bridge_http(rotate_reason, device_id=device_id):
+            _signal_host_vpn_rotate(rotate_reason, device_id=device_id)
+        _t.sleep(0.2)
+    _webshare_setup_tproxy(adb_cmd, device_id, lp)
+    return True
 
 
 def _cleanup_bot_injected_proxies(adb_cmd, devices, stop_game=False):
@@ -9369,12 +9396,20 @@ class RangerGearBot(threading.Thread):
             if _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id)):
                 if getattr(self, "_need_tproxy_repair", False):
                     self._need_tproxy_repair = False
-                    _tp = _webshare_port_for_device(self.device_id)
-                    if _tp:
-                        _webshare_setup_tproxy(self.adb_cmd, self.device_id, _tp)
+                    try:
+                        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+                    except Exception:
+                        pass
+                    _rot_on_repair = ""
+                    if getattr(self, "_proxy_had_fail", False) or int(config.get("proxy_rotate_every_reroll", 0) or 0):
+                        self._proxy_had_fail = False
+                        if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 3.0:
+                            self._net_last_rot_ts = time.time()
+                            _rot_on_repair = f"alert2-clear {self.device_id}"
+                    _webshare_reset_and_reinject_device(self.adb_cmd, self.device_id, rotate_reason=_rot_on_repair)
                 # Sticky Good Proxy: ถ้า Proxy ตัวปัจจุบันเพิ่งผ่าน warmup หรือเพิ่งเข้าเกมสำเร็จ ไม่ต้องทิ้ง IP ดีไปสุ่มเสี่ยงตัวใหม่
                 # จะหมุนเฉพาะเมื่อรอบก่อนมีปัญหา (_proxy_had_fail -> alert2-clear) หรือเปิด config proxy_rotate_every_reroll=1
-                if int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
+                elif int(config.get("proxy_rotate_every_reroll", 0) or 0) or getattr(self, "_proxy_had_fail", False):
                     _had_fail_rot = getattr(self, "_proxy_had_fail", False)
                     self._proxy_had_fail = False
                     if (time.time() - getattr(self, "_net_last_rot_ts", 0.0)) >= 4.0:
@@ -13916,6 +13951,8 @@ class RangerGearBot(threading.Thread):
                         if self._netpopup_count >= self.NET_POPUP_LIMIT:
                             print(f"[{self.device_id}] [MONITOR] {hit} กดไป {self.NET_POPUP_LIMIT} ครั้งแล้วยังไม่หาย - เด้งแอปใหม่")
                             self._need_restart = True
+                            self._need_tproxy_repair = True
+                            self._proxy_had_fail = True
                             self.adb_run([self.adb_cmd, "-s", self.device_id, "shell",
                                           "am", "force-stop", "com.linecorp.LGRGS"])
                             self._netpopup_count = 0
@@ -16675,9 +16712,8 @@ class RangerGearBot(threading.Thread):
                         print(f"[{self.device_id}] ⚠️ alert2.png ค้างอยู่ครบ {_a2_timeout:.0f} วินาที! เคลียร์แอพและเข้าใหม่...")
                         if not _direct_game_only() and (_webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))):
                             self._proxy_verified_ok = False
-                            self._proxy_had_fail = False
-                            self._net_last_rot_ts = time.time()
-                            _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
+                            self._proxy_had_fail = True
+                            self._need_tproxy_repair = True
                         self._wg_strike("LINE GAME ค้าง")
                         self.clear_and_restart()
                         _abort = self._open_app_or_abort("alert2")
