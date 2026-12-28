@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -644,16 +644,17 @@ def find_power_button_xy(nodes, w, h):
         id_pats=("connect", "power", "vpn_button", "toggle", "status_button"),
         clickable_only=True,
     )
-    if btn and 0.20 * w <= btn["cx"] <= 0.80 * w and 0.20 * h <= btn["cy"] <= 0.65 * h:
+    if btn and 0.38 * w <= btn["cx"] <= 0.62 * w and 0.35 * h <= btn["cy"] <= 0.56 * h:
         return btn["cx"], btn["cy"], "uiautomator"
 
-    # หาปุ่มกลมขนาดใหญ่ตรงกลางเหนือการ์ด Location
+    # หาปุ่มกลมขนาดใหญ่ตรงกลางเหนือการ์ด Location (ไม่เอา FrameLayout เต็มจอ)
     cands = [
         n for n in nodes
         if n["clickable"]
-        and 0.35 * w <= n["cx"] <= 0.65 * w
-        and 0.25 * h <= n["cy"] <= 0.58 * h
-        and min(n["w"], n["h"]) >= 0.08 * min(w, h)
+        and 0.38 * w <= n["cx"] <= 0.62 * w
+        and 0.35 * h <= n["cy"] <= 0.56 * h
+        and 0.08 * min(w, h) <= min(n["w"], n["h"])
+        and n["w"] <= 0.35 * w
     ]
     if cands:
         cands.sort(key=lambda n: n["w"] * n["h"], reverse=True)
@@ -1048,6 +1049,33 @@ class ExpressVpnController:
             self._last_country[device_id] = choice
             return choice
 
+    def _tap_city_subrow_if_open(self, device_id, w, h, parent_label):
+        """ถ้ากดประเทศแล้วเปิดหน้ารายชื่อเมืองย่อย ให้จิ้มเมืองแรกให้อัตโนมัติ"""
+        time.sleep(0.6)
+        n_sub = dump_ui_nodes(self.adb_cmd, device_id)
+        if not n_sub:
+            return parent_label
+        if _is_evpn_main_screen(None, n_sub) or find_node(n_sub, text_pats=("connecting", "protected")):
+            return parent_label
+        # ถ้ายังอยู่หน้า All Locations/Recommended ปกติ (เห็นแท็บ All Locations) ไม่ใช่หน้าเมืองย่อย
+        if find_node(n_sub, text_pats=("all locations",), desc_pats=("all locations",)):
+            return parent_label
+        sub_rows = [
+            n for n in n_sub
+            if n["clickable"]
+            and 0.18 * h <= n["cy"] <= 0.85 * h
+            and n["w"] >= 0.28 * w
+            and "edittext" not in n["cls"].lower()
+            and (n["text"] or n["desc"]).strip().lower() not in _REGION_HEADERS
+        ]
+        if sub_rows and len(sub_rows) <= 15:
+            sub_rows.sort(key=lambda n: n["cy"])
+            first_txt = (sub_rows[0]["text"] or sub_rows[0]["desc"] or "").strip()
+            if first_txt and first_txt.lower() != (parent_label or "").strip().lower():
+                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(sub_rows[0]["cx"]), str(sub_rows[0]["cy"])], timeout=5)
+                return first_txt
+        return parent_label
+
     def _pick_location_in_picker(self, device_id, w, h, target_country=None, nodes=None, bgr=None):
         """เลือกประเทศ/เซิร์ฟเวอร์ในหน้า Location Picker ของ ExpressVPN Android (ไม่ให้ซ้ำจออื่น)"""
         if nodes is None:
@@ -1099,22 +1127,7 @@ class ExpressVpnController:
                     pick = results[0]
                     adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
                     lbl = pick["text"] or pick["desc"] or token
-                    time.sleep(0.6)
-                    # เผื่อเป็นโฟลเดอร์ประเทศที่กดแล้วแตกเป็นเมืองย่อย -> จิ้มแถวเมืองแรกต่อ
-                    n_sub = dump_ui_nodes(self.adb_cmd, device_id)
-                    if not _is_evpn_main_screen(None, n_sub) and not find_node(n_sub, text_pats=("connecting", "protected")):
-                        sub_rows = [
-                            n for n in n_sub
-                            if n["clickable"] and 0.18 * h <= n["cy"] <= 0.85 * h and n["w"] >= 0.28 * w
-                            and "edittext" not in n["cls"].lower()
-                            and (n["text"] or n["desc"]).strip().lower() not in _REGION_HEADERS
-                        ]
-                        if sub_rows and len(sub_rows) <= 15:
-                            sub_rows.sort(key=lambda n: n["cy"])
-                            first_txt = (sub_rows[0]["text"] or sub_rows[0]["desc"] or "").strip()
-                            if first_txt and first_txt.lower() != lbl.strip().lower():
-                                adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(sub_rows[0]["cx"]), str(sub_rows[0]["cy"])], timeout=5)
-                                lbl = first_txt
+                    lbl = self._tap_city_subrow_if_open(device_id, w, h, lbl)
                     self._claim_country(device_id, token)
                     return lbl
                 # ไม่พบประเทศนี้ (No Results) -> จำไว้ข้ามครั้งหน้า + ออกหน้า Search ให้สนิท
@@ -1177,6 +1190,7 @@ class ExpressVpnController:
             pick = random.choice(rows[:8])
             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(pick["cx"]), str(pick["cy"])], timeout=5)
             lbl = pick["text"] or pick["desc"] or "Selected Location"
+            lbl = self._tap_city_subrow_if_open(device_id, w, h, lbl)
             self._claim_country(device_id, lbl.split(" - ")[0].strip())
             return lbl
 
@@ -1195,11 +1209,14 @@ class ExpressVpnController:
         chosen_label="",
         timeout_sec=30.0,
         progress_cb=None,
+        allow_connect_tap=True,
     ):
-        """รอยืนยันจนกว่าจะมั่นใจว่าสลับ VPN ติดจริง (tun/connectivity UP + ยืนยัน IP หรือ tunnel คงที่)"""
+        """รอยืนยันจนกว่าจะมั่นใจว่าสลับ VPN ติดจริง (ถ้ายังอยู่หน้า Unprotected จะกดปุ่ม Connect ให้อัตโนมัติ)"""
         start = time.time()
         deadline = start + max(8.0, float(timeout_sec))
         disconn_since = None
+        connect_taps = 0
+        last_tap_ts = 0.0
 
         while time.time() < deadline:
             elapsed = int(time.time() - start)
@@ -1212,7 +1229,7 @@ class ExpressVpnController:
                 continue
 
             tun_up = is_android_vpn_up(self.adb_cmd, device_id)
-            _, _, bgr_wait = get_screen_dims(self.adb_cmd, device_id)
+            w_s, h_s, bgr_wait = get_screen_dims(self.adb_cmd, device_id)
             col_w = _evpn_state_by_color(bgr_wait)
             st_w, ui_ip, ui_loc = analyze_evpn_nodes(n_wait)
 
@@ -1220,10 +1237,20 @@ class ExpressVpnController:
             if "unable to connect" in txt_joined or "connection failed" in txt_joined:
                 return False, None, ui_loc
 
-            if not tun_up and col_w == "disconnected":
+            if not tun_up and (col_w == "disconnected" or st_w == "disconnected"):
+                now = time.time()
+                if allow_connect_tap and connect_taps < 2 and (now - last_tap_ts) >= 3.5:
+                    px, py, psrc = find_power_button_xy(n_wait, w_s, h_s)
+                    self.log(f"[{device_id}] [EVPN] หน้ายัง Unprotected -> กดปุ่ม Connect ({px},{py} via {psrc})...")
+                    adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(px), str(py)], timeout=5)
+                    connect_taps += 1
+                    last_tap_ts = now
+                    disconn_since = now
+                    time.sleep(1.2)
+                    continue
                 if disconn_since is None:
-                    disconn_since = time.time()
-                elif time.time() - disconn_since >= 9.0:
+                    disconn_since = now
+                elif now - disconn_since >= 9.0:
                     return False, None, ui_loc
             else:
                 disconn_since = None
@@ -1387,17 +1414,18 @@ class ExpressVpnController:
                     else:
                         self.log(f"[{device_id}] [EVPN] เลือกเซิร์ฟเวอร์: {chosen_label} -> รอยืนยันการเชื่อมต่อ...")
 
-                    time.sleep(2.2)
+                    time.sleep(1.4)
                     if not is_android_vpn_up(self.adb_cmd, device_id):
                         n_chk = dump_ui_nodes(self.adb_cmd, device_id)
                         handle_android_vpn_permission(self.adb_cmd, device_id, n_chk)
                         st_chk, _, _ = analyze_evpn_nodes(n_chk)
                         _, _, bgr_chk = get_screen_dims(self.adb_cmd, device_id)
-                        if st_chk == "unknown":
-                            st_chk = _evpn_state_by_color(bgr_chk)
-                        if st_chk == "disconnected":
-                            px2, py2, _ = find_power_button_xy(n_chk, w, h)
+                        col_chk = _evpn_state_by_color(bgr_chk)
+                        if st_chk == "disconnected" or col_chk == "disconnected":
+                            px2, py2, psrc2 = find_power_button_xy(n_chk, w, h)
+                            self.log(f"[{device_id}] [EVPN] เลือกประเทศแล้ว -> กดเชื่อม ({px2},{py2} via {psrc2})...")
                             adb_run(self.adb_cmd, device_id, ["shell", "input", "tap", str(px2), str(py2)], timeout=5)
+                            time.sleep(0.8)
 
                 connected, new_ip, new_loc = self._verify_vpn_connected(
                     device_id,
