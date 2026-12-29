@@ -33,7 +33,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.5.26"
+BOT_VERSION = "3.5.27"
 import argparse
 import colorama
 from colorama import Fore, Style
