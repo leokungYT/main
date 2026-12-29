@@ -1071,7 +1071,17 @@ config = {
     "pos_cache": 1,          # 1 = remember where each button was found, re-check only that spot
     "pos_cache_margin": 12,  # px of slack around the remembered spot
     "scan_interval": 1.0,    # sec between full popup/error sweeps (0 = every frame, old behaviour)
-    "loop_delay": None       # override the wait-loop poll delay; None = each loop's own default
+    "loop_delay": None,      # override the wait-loop poll delay; None = each loop's own default
+    "screen_check": 1,
+    "screen_auto_apply_all": 1,
+    "screen_restart_mumu": 1,
+    "screen_auto_relaunch": 1,
+    "screen_clear_wm_override": 1,
+    "screen_width": 960,
+    "screen_height": 540,
+    "screen_dpi": 160,
+    "screen_boot_wait": 180,
+    "screen_max_relaunch": 2
 }
 
 adb_path = "adb"
@@ -4306,6 +4316,433 @@ def mumu_list_instances():
             adb_p = None
         out_list.append({"index": idx, "name": v.get("name") or f"MuMu-{idx}", "running": running, "adb_port": adb_p})
     return out_list
+
+
+# =========================================================
+# ตรวจ/ตั้งค่าความละเอียดหน้าจออีมูเลเตอร์ (default 960x540 dpi 160) - พอร์ตจาก login.py
+# =========================================================
+MUMU_KEEPALIVE_KEY = "app_keptlive"
+
+
+def _adb_out(dev, args, timeout=15):
+    kwargs = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+    try:
+        r = subprocess.run([adb_path, "-s", dev] + args, capture_output=True,
+                           text=True, timeout=timeout, **kwargs)
+        return (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return ""
+
+
+def get_device_screen(dev):
+    """อ่านขนาดจอ+dpi ของเครื่องนี้ คืน dict หรือ None ถ้าอ่านไม่ได้"""
+    size_out = _adb_out(dev, ["shell", "wm", "size"])
+    den_out = _adb_out(dev, ["shell", "wm", "density"])
+    w = h = dpi = None
+    override = False
+    for line in size_out.splitlines():
+        m = re.search(r"(Override|Physical) size:\s*(\d+)x(\d+)", line)
+        if m:
+            if m.group(1) == "Override":
+                override = True
+            if m.group(1) == "Override" or w is None:
+                w, h = int(m.group(2)), int(m.group(3))
+    for line in den_out.splitlines():
+        m = re.search(r"(Override|Physical) density:\s*(\d+)", line)
+        if m:
+            if m.group(1) == "Override":
+                override = True
+            if m.group(1) == "Override" or dpi is None:
+                dpi = int(m.group(2))
+    if w and h and dpi:
+        return {"size": (w, h), "dpi": dpi, "override": override}
+    return None
+
+
+def reset_wm_override(dev):
+    """ล้าง wm size/density ที่ถูกสั่งทับไว้ ให้กลับไปใช้ค่าของ MuMu เอง"""
+    _adb_out(dev, ["shell", "wm", "size", "reset"], timeout=25)
+    _adb_out(dev, ["shell", "wm", "density", "reset"], timeout=25)
+    print(f"[SCREEN] {dev} ล้าง wm size/density override แล้ว (กลับไปใช้ค่าของ MuMu)")
+
+
+def wait_devices_boot(devs, timeout=180):
+    """รอให้เครื่องที่รีไปบูตเสร็จ (sys.boot_completed = 1) ภายในเวลาที่กำหนด"""
+    deadline = time.time() + timeout
+    left = list(devs)
+    while left and time.time() < deadline:
+        for d in list(left):
+            try:
+                subprocess.run([adb_path, "connect", d], capture_output=True, timeout=10,
+                               **({'creationflags': 0x08000000} if os.name == 'nt' else {}))
+            except Exception:
+                pass
+            if "1" in _adb_out(d, ["shell", "getprop", "sys.boot_completed"], timeout=10):
+                print(f"[SCREEN] {d} บูตเสร็จแล้ว")
+                left.remove(d)
+        if left:
+            time.sleep(5)
+    if left:
+        print(f"[SCREEN] รอบูตไม่ครบ ({', '.join(left)}) - ไปต่อเลย")
+    return not left
+
+
+def _mumu_is_help(out):
+    t = out or ""
+    return ("OVERVIEW:" in t and "USAGE:" in t) or "error !!!" in t
+
+
+def _mumu_vflag_order():
+    ok = _mumu_vflag.get("ok")
+    if ok:
+        return (ok,) + tuple(f for f in _MUMU_VFLAGS if f != ok)
+    return _MUMU_VFLAGS
+
+
+def _mumu_run_v(mgr, subcmd, vvalue, *rest, timeout=60):
+    last_out, last_rc = "", -1
+    for flag in _mumu_vflag_order():
+        out, rc = _run_hidden([mgr, subcmd, flag, str(vvalue), *rest], timeout=timeout)
+        if not _mumu_is_help(out):
+            _mumu_vflag["ok"] = flag
+            return out, rc, flag
+        last_out, last_rc = out, rc
+    return last_out, last_rc, None
+
+
+def _mumu_json(out):
+    if not out:
+        return None
+    text = out.strip().lstrip("\ufeff").strip("\x00")
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+    if not starts:
+        return None
+    start = min(starts)
+    for end in sorted((text.rfind("}"), text.rfind("]")), reverse=True):
+        if end > start:
+            try:
+                return json.loads(text[start:end + 1])
+            except Exception:
+                continue
+    return None
+
+
+def _mumu_apply_kv(mgr, targets, kv, timeout=180):
+    done, errors = [], []
+    idxs = [str(x["index"]) for x in targets]
+    bulk_ok = False
+    try:
+        out, rc, flag = _mumu_run_v(mgr, "setting", ",".join(idxs), *kv, timeout=timeout)
+        if flag is not None and rc == 0:
+            done = [x["index"] for x in targets]
+            bulk_ok = True
+        elif flag is not None:
+            errors.append(f"ตั้งค่ารวมไม่ผ่าน ({' '.join((out or '').split())[:70]})")
+    except Exception as e:
+        errors.append(f"ตั้งค่ารวมไม่สำเร็จ: {e}")
+
+    if not bulk_ok:
+        for inst in targets:
+            idx = inst["index"]
+            try:
+                out, rc, flag = _mumu_run_v(mgr, "setting", idx, *kv, timeout=60)
+                if flag is None:
+                    errors.append(f"จอ {idx}: ไม่รับคำสั่ง setting ({' '.join((out or '').split())[:60]})")
+                elif rc != 0:
+                    errors.append(f"จอ {idx}: ตั้งค่าไม่สำเร็จ ({' '.join((out or '').split())[:60]})")
+                else:
+                    done.append(idx)
+            except Exception as e:
+                errors.append(f"จอ {idx}: {e}")
+    return done, errors
+
+
+def _mumu_get_setting(mgr, idx, key):
+    try:
+        out, _rc, flag = _mumu_run_v(mgr, "setting", idx, "-k", key, timeout=30)
+        if flag is None:
+            return None
+        data = _mumu_json(out)
+        if isinstance(data, dict):
+            if key in data:
+                return str(data[key])
+            if "value" in data:
+                return str(data["value"])
+            for v in data.values():
+                if isinstance(v, dict) and key in v:
+                    return str(v[key])
+        txt = " ".join((out or "").split())
+        return txt[:60] or None
+    except Exception:
+        return None
+
+
+def _mumu_get_all_settings(mgr, idx):
+    try:
+        out, _rc, flag = _mumu_run_v(mgr, "setting", idx, "-aw", timeout=30)
+        if flag is None:
+            return {}
+        data = _mumu_json(out)
+        if isinstance(data, dict):
+            if str(idx) in data and isinstance(data[str(idx)], dict):
+                data = data[str(idx)]
+            return {str(k): str(v) for k, v in data.items() if not isinstance(v, (dict, list))}
+    except Exception:
+        pass
+    return {}
+
+
+def _as_bool(v):
+    t = str(v if v is not None else "").strip().lower()
+    if t == "":
+        return None
+    if t in ("1", "true", "yes", "on", "เปิด"):
+        return True
+    if t in ("0", "false", "no", "off", "ปิด"):
+        return False
+    return None
+
+
+def _as_int(v):
+    try:
+        t = str(v if v is not None else "").strip()
+        return int(float(t)) if t else None
+    except Exception:
+        return None
+
+
+def _as_renderer(v):
+    t = str(v or "").strip().lower()
+    if t in ("dx", "directx", "d3d"):
+        return "dx"
+    if t in ("vk", "vulkan"):
+        return "vk"
+    return None
+
+
+def mumu_display_config():
+    return {
+        "width": _as_int(config.get("screen_width", 960)),
+        "height": _as_int(config.get("screen_height", 540)),
+        "dpi": _as_int(config.get("screen_dpi", 160)),
+        "fps": _as_int(config.get("mumu_fps", "")),
+        "cpu": _as_int(config.get("mumu_cpu", "")),
+        "ram": _as_int(config.get("mumu_ram", "")),
+        "root": _as_bool(config.get("mumu_root", "")),
+        "renderer": _as_renderer(config.get("mumu_renderer", "")),
+        "keepalive": _as_bool(config.get("mumu_app_running", "")),
+    }
+
+
+def _mumu_wanted_kv(c):
+    kv, want = [], {}
+    if c["width"] and c["height"] and c["dpi"]:
+        want.update({"resolution_mode": "custom",
+                     "resolution_width.custom": str(c["width"]),
+                     "resolution_height.custom": str(c["height"]),
+                     "resolution_dpi.custom": str(c["dpi"])})
+    if c["fps"]:
+        want["max_frame_rate"] = str(c["fps"])
+    if c["cpu"] or c["ram"]:
+        want["performance_mode"] = "custom"
+        if c["cpu"]:
+            want["performance_cpu.custom"] = str(c["cpu"])
+        if c["ram"]:
+            want["performance_mem.custom"] = str(c["ram"])
+    if c["root"] is not None:
+        want["root_permission"] = "true" if c["root"] else "false"
+    if c["keepalive"] is not None:
+        want[MUMU_KEEPALIVE_KEY] = "true" if c["keepalive"] else "false"
+    for k, v in want.items():
+        kv += ["-k", k, "-val", v]
+    return kv, want
+
+
+def _same_setting(cur, want):
+    a, b = str(cur).strip(), str(want).strip()
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return a.lower() == b.lower()
+
+
+def mumu_set_display(targets=None, restart=True):
+    """ตั้งค่าจอ MuMu ตาม config (default 960x540 dpi 160)"""
+    res = {"changed": [], "restarted": [], "errors": []}
+    mgr = find_mumu_manager()
+    if not mgr:
+        res["errors"].append("หา MuMuManager.exe ไม่เจอ")
+        return res
+
+    insts = mumu_list_instances()
+    if not insts:
+        res["errors"].append("อ่านรายชื่อจอจาก MuMuManager ไม่ได้")
+        return res
+    if targets:
+        want_idx = {str(i) for i in targets}
+        insts = [x for x in insts if str(x["index"]) in want_idx]
+    if not insts:
+        return res
+
+    c = mumu_display_config()
+    kv, want = _mumu_wanted_kv(c)
+    renderer = c["renderer"]
+    if not kv and not renderer:
+        return res
+
+    todo, todo_renderer = [], []
+    for inst in insts:
+        cur = _mumu_get_all_settings(mgr, inst["index"])
+        if want:
+            if not cur or any(not _same_setting(cur.get(k, ""), v) for k, v in want.items()):
+                todo.append(inst)
+        if renderer:
+            cur_r = cur.get("renderer_mode") if cur else _mumu_get_setting(mgr, inst["index"], "renderer_mode")
+            if not cur_r or renderer not in str(cur_r).lower():
+                todo_renderer.append(inst)
+
+    if kv and todo:
+        done, errs = _mumu_apply_kv(mgr, todo, kv)
+        res["changed"] += done
+        res["errors"] += errs
+
+    if renderer and todo_renderer:
+        rdone, rerrs = _mumu_apply_kv(mgr, todo_renderer, ["-k", "renderer_mode", "-val", renderer])
+        res["errors"] += ["renderer: " + e for e in rerrs]
+        if rdone:
+            res["changed"] += [i for i in rdone if i not in res["changed"]]
+
+    if res["changed"]:
+        parts = []
+        if c["width"] and c["height"] and c["dpi"]:
+            parts.append(f"{c['width']}x{c['height']} dpi {c['dpi']}")
+        if c["fps"]:
+            parts.append(f"{c['fps']} FPS")
+        if c["cpu"]:
+            parts.append(f"CPU {c['cpu']} core")
+        if c["ram"]:
+            parts.append(f"RAM {c['ram']} GB")
+        if c["root"] is not None:
+            parts.append("เปิด root" if c["root"] else "ปิด root")
+        if c["keepalive"] is not None:
+            parts.append("เปิด App running" if c["keepalive"] else "ปิด App running")
+        if renderer:
+            parts.append("Vulkan" if renderer == "vk" else "DirectX")
+        print(f"[SCREEN] ตั้งค่า MuMu {len(set(res['changed']))} จอ: {', '.join(parts)}")
+
+    if restart and res["changed"]:
+        run_idxs = [x["index"] for x in insts if x.get("running") and x["index"] in res["changed"]]
+        if run_idxs:
+            csv = ",".join(str(i) for i in run_idxs)
+            try:
+                _out, rc, flag = _mumu_run_v(mgr, "control", csv, "restart", timeout=180)
+                if flag is not None and rc == 0:
+                    res["restarted"] = list(run_idxs)
+                else:
+                    for i in run_idxs:
+                        _o, rc2, fl2 = _mumu_run_v(mgr, "control", i, "restart", timeout=60)
+                        if fl2 is not None and rc2 == 0:
+                            res["restarted"].append(i)
+            except Exception as e:
+                res["errors"].append(f"รีสตาร์ทไม่สำเร็จ: {e}")
+            print(f"[SCREEN] รีสตาร์ท {len(res['restarted'])} จอให้ค่าใหม่มีผล")
+    for e in res["errors"]:
+        print(f"[SCREEN] ! {e}")
+    return res
+
+
+def apply_display_to_all_devices(devices=None):
+    if devices is None:
+        devices = get_connected_devices()
+    if not devices:
+        return {"changed": [], "restarted": [], "errors": ["No connected devices"]}
+    try:
+        result = mumu_set_display(targets=None, restart=bool(config.get("screen_restart_mumu", 1)))
+        if result.get("changed"):
+            print(f"[SCREEN] auto apply to all devices: {len(set(result['changed']))} device(s) updated")
+        return result
+    except Exception as e:
+        print(f"[SCREEN] apply_display_to_all_devices failed: {e}")
+        return {"changed": [], "restarted": [], "errors": [str(e)]}
+
+
+def _report_screen_mismatch(devices):
+    c = mumu_display_config()
+    if not (c["width"] and c["height"] and c["dpi"]):
+        return
+    want = tuple(sorted((c["width"], c["height"])))
+    for dev in devices:
+        cur = get_device_screen(dev)
+        if not cur:
+            continue
+        got = tuple(sorted(cur["size"]))
+        if got != want or cur["dpi"] != c["dpi"]:
+            print(f"[SCREEN] {dev} จอ {cur['size'][0]}x{cur['size'][1]} dpi {cur['dpi']} "
+                  f"ยังไม่ตรงกับที่ตั้งไว้ ({c['width']}x{c['height']} dpi {c['dpi']}) "
+                  f"- ลองปิด/เปิดจอนี้ใน MuMu ใหม่อีกที")
+
+
+def ensure_screen_resolution(devices):
+    """ตั้งค่าจอ MuMu ให้ตรง config ก่อนเริ่มงาน คืน True ถ้ามีการรีจอ"""
+    if not config.get("screen_check", 1):
+        return False
+
+    if bool(config.get("screen_auto_apply_all", 1)):
+        apply_display_to_all_devices(devices)
+
+    if config.get("screen_clear_wm_override", 1):
+        for dev in devices:
+            cur = get_device_screen(dev)
+            if cur and cur["override"]:
+                reset_wm_override(dev)
+
+    restarted = []
+    try:
+        r = mumu_set_display(restart=bool(config.get("screen_restart_mumu", 1)))
+        restarted = r["restarted"]
+    except Exception as e:
+        print(f"[SCREEN] ตั้งค่า MuMu ไม่สำเร็จ: {e}")
+        return False
+
+    if not restarted:
+        _report_screen_mismatch(devices)
+        return False
+
+    print(f"[SCREEN] รอจอที่รีสตาร์ท {len(restarted)} จอ บูตกลับมา...")
+    time.sleep(8)
+    connect_known_ports()
+    wait_devices_boot(devices, timeout=int(config.get("screen_boot_wait", 180)))
+    return True
+
+
+def relaunch_self(reason=""):
+    if not config.get("screen_auto_relaunch", 1):
+        print("[SCREEN] screen_auto_relaunch=0 - ไม่รันใหม่ ไปต่อเลย")
+        return False
+    rounds = int(os.environ.get("LGR_SCREEN_FIX_ROUND", "0"))
+    if rounds >= int(config.get("screen_max_relaunch", 2)):
+        print("[SCREEN] ตั้งจอ+รันใหม่ครบจำนวนรอบแล้ว ยังไม่ตรงอีก - ไปต่อเลย")
+        return False
+    os.environ["LGR_SCREEN_FIX_ROUND"] = str(rounds + 1)
+    print(f"[SCREEN] {reason} -> รันโปรแกรมใหม่ (รอบที่ {rounds + 1})")
+    sys.stdout.flush()
+    try:
+        script = os.path.abspath(__file__)
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        subprocess.Popen([sys.executable, script] + sys.argv[1:],
+                         cwd=os.path.dirname(script), env=os.environ.copy(), **kwargs)
+    except Exception as e:
+        print(f"[SCREEN] รันใหม่ไม่สำเร็จ: {e} - ไปต่อด้วยโปรเซสเดิม")
+        return False
+    return True
 
 
 def connect_known_ports(restart_server=True):
@@ -9867,6 +10304,19 @@ if __name__ == "__main__":
         sys.exit(1)
 
     print(f"[INFO] Connected Devices ({len(devices)}): {', '.join(devices)}")
+
+    # === ตั้งค่าจอ MuMu ให้ตรง config ก่อนเริ่ม (default 960x540 dpi 160) ===
+    try:
+        if ensure_screen_resolution(devices):
+            if relaunch_self("ตั้งค่าจอใหม่แล้ว"):
+                sys.exit(0)
+            redetect = [d for d in get_connected_devices()
+                        if d.startswith("emulator-") or d.startswith("127.0.0.1:")]
+            if redetect:
+                devices = redetect
+                print(f"[INFO] Devices after screen fix ({len(devices)}): {', '.join(devices)}")
+    except Exception as e:
+        print(f"[SCREEN] ตั้งค่าจอไม่สำเร็จ: {e} - ไปต่อตามปกติ")
 
     # === ตั้งค่า Proxy Webshare หรือล้าง Proxy เก่า (เหมือน login.py เป๊ะ) ===
     _ws_manager = None
