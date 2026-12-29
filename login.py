@@ -5108,14 +5108,22 @@ if GUI_AVAILABLE:
                         if not config.get("swap_shop", 0):
                             hero_data["✅ สำเร็จ (Success)"] = not_found_count
                     
+                    rows_changed = False
+                    counts_changed = False
                     for hero, count in hero_data.items():
                         if hero not in self.hero_stats_labels:
                             # Color coding: Red for failures, Green for others
                             # Only Login Failed, Cannot Gacha, and Kaiby are real errors
                             is_error_row = "Login Failed" in hero or "สุ่มไม่ได้" in hero or "ไก่บี้" in hero
                             self.add_hero_row(hero, is_error_row)
+                            rows_changed = True
                         
-                        self.hero_stats_labels[hero].configure(text=str(count))
+                        _c_str = str(count)
+                        _prev_c = getattr(self, "_hero_last_counts", {}).get(hero)
+                        if _prev_c != _c_str:
+                            self.__dict__.setdefault("_hero_last_counts", {})[hero] = _c_str
+                            self.hero_stats_labels[hero].configure(text=_c_str)
+                            counts_changed = True
                     
                     # Explicitly hide rows based on conditions
                     to_hide = ["ไม่เจอ", "❌ ไม่เจอ"]
@@ -5124,8 +5132,18 @@ if GUI_AVAILABLE:
                         if old_key in self.hero_rows:
                             self.hero_rows[old_key].pack_forget()
                     
-                    # Update Filter
-                    self.filter_heroes()
+                    # Update Filter only when rows changed (avoid repacking 100 widgets every tick)
+                    if rows_changed:
+                        self.filter_heroes()
+                    elif counts_changed and hasattr(self, 'lbl_filter_count'):
+                        total_filtered = 0
+                        for _h in self.hero_rows:
+                            if not self.hero_filter_text or self.hero_filter_text in _h.lower():
+                                try:
+                                    total_filtered += int(self.__dict__.get("_hero_last_counts", {}).get(_h, "0"))
+                                except Exception:
+                                    pass
+                        self.lbl_filter_count.configure(text=f"Filtered: {total_filtered}")
                     
                     # Update Proxy / Net Mode counter on DEVICES header
                     if hasattr(self, "lbl_proxy_stats"):
@@ -19710,9 +19728,30 @@ def run_bot_process(device_id, cli_args_dict, ready_q=None):
         raise
 
 
+def _disable_console_quick_edit():
+    """ปิด Windows Console QuickEdit Mode กันเผลอคลิกหน้าต่างดำแล้วบอทค้างทั้งแผง"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        STD_INPUT_HANDLE = -10
+        ENABLE_QUICK_EDIT_MODE = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+        h = ctypes.windll.kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if not h or h == -1:
+            return
+        mode = ctypes.c_uint32()
+        if ctypes.windll.kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+            ctypes.windll.kernel32.SetConsoleMode(h, new_mode)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()  # จำเป็นสำหรับ Windows multiprocessing
+    _disable_console_quick_edit()
 
     # เก็บ log ทุกบรรทัดลงไฟล์ .txt แยกราย device ในโฟลเดอร์ logs/
     # (คอนโซล/GUI แสดงผลเหมือนเดิม แค่จดลงไฟล์เพิ่ม)

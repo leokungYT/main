@@ -9,6 +9,7 @@ except Exception:
     pass
 import struct
 import hashlib
+import gc
 import time
 from time import sleep
 import sys
@@ -64,6 +65,26 @@ colorama.init(autoreset=True)
 
 # Fix SSL certificate error for downloading EasyOCR models
 ssl._create_default_https_context = ssl._create_unverified_context
+
+def _disable_console_quick_edit():
+    """ปิด Windows Console QuickEdit Mode กันเผลอคลิกหน้าต่างดำแล้วบอทค้างทั้งแผง"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        STD_INPUT_HANDLE = -10
+        ENABLE_QUICK_EDIT_MODE = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+        h = ctypes.windll.kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if not h or h == -1:
+            return
+        mode = ctypes.c_uint32()
+        if ctypes.windll.kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+            ctypes.windll.kernel32.SetConsoleMode(h, new_mode)
+    except Exception:
+        pass
+
 
 # =========================================================
 # Statistics and GUI Tracking
@@ -470,8 +491,12 @@ if GUI_AVAILABLE:
 
         def update_state(self, status=None, **kwargs):
             if status:
+                txt = status.upper()
+                if getattr(self, "_last_status_txt", None) == txt:
+                    return
+                self._last_status_txt = txt
                 color_map = {'working': "#4caf50", 'waiting': "#ff9800", 'error': "#e53935", 'idle': "#888"}
-                self.lbl_status.configure(text=status.upper(), text_color=color_map.get(status, "#888"))
+                self.lbl_status.configure(text=txt, text_color=color_map.get(status, "#888"))
 
     class ConsoleRedirector:
         """Redirect print() output to both console AND GUI log area"""
@@ -482,11 +507,16 @@ if GUI_AVAILABLE:
         def write(self, message):
             if self.original_stdout:
                 self.original_stdout.write(message)
-            # Only queue non-empty, non-newline messages
+            # Only queue non-empty, non-newline messages (bounded queue prevents RAM bloat)
             if message and message.strip():
                 try:
+                    if self.log_queue.full():
+                        try:
+                            self.log_queue.get_nowait()
+                        except Exception:
+                            pass
                     self.log_queue.put_nowait(message.strip())
-                except:
+                except Exception:
                     pass
         
         def flush(self):
@@ -507,6 +537,9 @@ if GUI_AVAILABLE:
             self.device_monitors = {}
             self.hero_stats_labels = {}
             self.hero_rows = {}
+            self._hero_last_counts = {}
+            self._ui_last_vals = {}
+            self._hero_filter_dirty = False
             self.hero_filter_text = ""
             self.is_started = False
             
@@ -515,7 +548,7 @@ if GUI_AVAILABLE:
             # Setup console redirect to GUI log
             # ครอบ sys.stdout "ตัวปัจจุบัน" (DeviceLogTee) ไม่ใช่ sys.__stdout__
             # ไม่งั้นตัวเก็บ log ราย device จะโดนถอดออกทันทีที่ GUI เปิด
-            self._log_queue = queue.Queue()
+            self._log_queue = queue.Queue(maxsize=500)
             sys.stdout = ConsoleRedirector(sys.stdout, self._log_queue)
             
             # Handle window close
@@ -767,17 +800,27 @@ if GUI_AVAILABLE:
             self.log_text.configure(state="disabled")
 
         def process_log_queue(self):
-            """Process pending log messages from bot threads"""
+            """Process pending log messages from bot threads in a single textbox batch"""
             try:
-                max_per_tick = 20  # Process up to 20 messages per tick to avoid freezing
-                count = 0
-                while not self._log_queue.empty() and count < max_per_tick:
-                    msg = self._log_queue.get_nowait()
-                    self.log("BOT", msg)
-                    count += 1
-            except:
+                batch = []
+                ts = datetime.now().strftime("%H:%M:%S")
+                while len(batch) < 100:
+                    try:
+                        msg = self._log_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    batch.append(f"[{ts}] {msg}")
+                if batch:
+                    self.log_text.configure(state="normal")
+                    self.log_text.insert("end", "\n".join(batch) + "\n")
+                    line_count = int(self.log_text.index('end-1c').split('.')[0])
+                    if line_count > 500:
+                        self.log_text.delete('1.0', f'{line_count - 400}.0')
+                    self.log_text.see("end")
+                    self.log_text.configure(state="disabled")
+            except Exception:
                 pass
-            self.after(200, self.process_log_queue)
+            self.after(250, self.process_log_queue)
 
         def _start_single_bot(self, device_id):
             bot = RangerGearBot(device_id, self.args)
@@ -887,15 +930,25 @@ if GUI_AVAILABLE:
                 ui_stats.load_shared()
                 if hasattr(self, "lbl_proxy_status"):
                     _ptxt, _pcol = self._get_proxy_status_display()
-                    self.lbl_proxy_status.configure(text=_ptxt, text_color=_pcol)
+                    if self._ui_last_vals.get("proxy") != (_ptxt, _pcol):
+                        self._ui_last_vals["proxy"] = (_ptxt, _pcol)
+                        self.lbl_proxy_status.configure(text=_ptxt, text_color=_pcol)
                 
                 with ui_stats.lock:
                     # Get cached file count from background thread
                     qsize = getattr(self, "qsize", 0)
-                    
-                    self.lbl_file_count.configure(text=f"📁 {qsize}")
-                    self.lbl_succ_count.configure(text=f"✅ {ui_stats.success_count}")
-                    self.lbl_fail_count.configure(text=f"❌ {ui_stats.fail_count}")
+                    _fc_txt = f"📁 {qsize}"
+                    _sc_txt = f"✅ {ui_stats.success_count}"
+                    _fl_txt = f"❌ {ui_stats.fail_count}"
+                    if self._ui_last_vals.get("file") != _fc_txt:
+                        self._ui_last_vals["file"] = _fc_txt
+                        self.lbl_file_count.configure(text=_fc_txt)
+                    if self._ui_last_vals.get("succ") != _sc_txt:
+                        self._ui_last_vals["succ"] = _sc_txt
+                        self.lbl_succ_count.configure(text=_sc_txt)
+                    if self._ui_last_vals.get("fail") != _fl_txt:
+                        self._ui_last_vals["fail"] = _fl_txt
+                        self.lbl_fail_count.configure(text=_fl_txt)
                     
                     for dev, stat in ui_stats.device_statuses.items():
                         if dev in self.device_monitors:
@@ -914,25 +967,50 @@ if GUI_AVAILABLE:
                     if not_found_success > 0:
                         hero_data["🔍 สแกนไม่เจอ (Not Found)"] = not_found_success
                     
+                    rows_changed = False
+                    counts_changed = False
                     for hero, count in hero_data.items():
                         if hero not in self.hero_stats_labels:
                             # Color coding: Red for failures/not found, Green for success
                             is_error_row = any(x in hero for x in ["เข้าไม่ได้", "สแกนไม่เจอ"])
                             self.add_hero_row(hero, is_error_row)
+                            rows_changed = True
                         
-                        self.hero_stats_labels[hero].configure(text=str(count))
+                        _c_str = str(count)
+                        if self._hero_last_counts.get(hero) != _c_str:
+                            self._hero_last_counts[hero] = _c_str
+                            self.hero_stats_labels[hero].configure(text=_c_str)
+                            counts_changed = True
                     
                     # Explicitly hide old "ไม่เจอ" or "❌ ไม่เจอ" rows if they exist from previous versions
                     for old_key in ["ไม่เจอ", "❌ ไม่เจอ"]:
                         if old_key in self.hero_rows:
                             self.hero_rows[old_key].pack_forget()
                     
-                    # Update Filter
-                    self.filter_heroes()
+                    # Update Filter only when rows/counts or filter text changed (avoid repacking 100 widgets every tick)
+                    if rows_changed or getattr(self, "_hero_filter_dirty", False):
+                        self._hero_filter_dirty = False
+                        self.filter_heroes()
+                    elif counts_changed:
+                        self._update_filtered_total()
             except Exception as e:
                 print(f"[GUI] Update error: {e}")
             
-            self.after(500, self.update_realtime_stats)
+            self.after(1000, self.update_realtime_stats)
+
+        def _update_filtered_total(self):
+            total_filtered = 0
+            for hero in self.hero_rows:
+                if not self.hero_filter_text or self.hero_filter_text in hero.lower():
+                    try:
+                        total_filtered += int(self._hero_last_counts.get(hero, "0"))
+                    except Exception:
+                        pass
+            if hasattr(self, 'lbl_filter_count'):
+                _ftxt = f"Filtered: {total_filtered}"
+                if self._ui_last_vals.get("filtered") != _ftxt:
+                    self._ui_last_vals["filtered"] = _ftxt
+                    self.lbl_filter_count.configure(text=_ftxt)
 
         def on_filter_changed(self):
             self.hero_filter_text = self.ent_filter.get().lower()
@@ -4672,6 +4750,9 @@ class RangerGearBot(threading.Thread):
         # minitouch is started lazily on the first tap so startup stays fast.
         self._minitouch = None
         self._minitouch_tried = False
+        self._cap_lock = threading.Lock()
+        self._hung_restarting = False
+        self._cap_timeouts = 0
 
         # Start background monitor thread
         self.monitor_thread = threading.Thread(target=self._popup_monitor_loop, daemon=True)
@@ -6368,6 +6449,14 @@ class RangerGearBot(threading.Thread):
                     
                     # Always ensure lock is removed after processing (handle_success/failure moves the file)
                     self._release_file_lock(xml_file)
+                    self._screen = None
+                    self._screen_color = None
+                    self._screen_raw_png = None
+                    self._screen_rgba = None
+                    _now_gc = time.time()
+                    if _now_gc - getattr(RangerGearBot, "_last_global_gc_ts", 0.0) >= 180.0:
+                        RangerGearBot._last_global_gc_ts = _now_gc
+                        gc.collect()
                     
                 except Exception as e:
                     print(f"[{self.device_id}] Critical Error with {xml_file}: {e}")
@@ -6671,7 +6760,11 @@ class RangerGearBot(threading.Thread):
 
     def clear_and_restart(self):
         """Clear app and prepare for next file"""
-        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"], timeout=10)
+        self._screen = None
+        self._screen_color = None
+        self._screen_raw_png = None
+        self._screen_rgba = None
         sleep(0.5)
 
     def _click_fixid_ok(self, max_wait=3.0):
@@ -6758,14 +6851,15 @@ class RangerGearBot(threading.Thread):
         return cls._template_cache_cls[template_path]
 
     def adb_run(self, args, timeout=30, **kwargs):
-        # Raise normal screencap timeout to 30 seconds
-        return subprocess.run(args, capture_output=True, timeout=30, **kwargs)
+        if os.name == "nt" and "creationflags" not in kwargs:
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        return subprocess.run(args, capture_output=True, timeout=timeout, **kwargs)
 
     def adb_shell(self, shell_cmd, timeout=30):
-        # Raise raw screencap timeout to 30 seconds
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         return subprocess.run(
             [self.adb_cmd, "-s", self.device_id, "shell", shell_cmd],
-            capture_output=True, timeout=timeout)
+            capture_output=True, timeout=timeout, **kw)
 
     def _decode_raw_screencap(self, raw_data):
         """Decode a raw (un-encoded) screencap frame.
@@ -6807,17 +6901,20 @@ class RangerGearBot(threading.Thread):
 
     def capture_screen(self):
         """Capture screen and load into RAM (raw screencap + lazy color decode)"""
+        if getattr(self, "_hung_restarting", False):
+            return
         try:
             kwargs = {}
             if os.name == 'nt':
                 kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
 
             # ไม่มี -p = ไม่ encode PNG บนเครื่อง Android และไม่ต้อง decode ฝั่งนี้
-            # timeout 10 -> 20 วิ (หลายจอแย่ง adb บน host บางรอบใช้ 12-15 วิ)
-            result = subprocess.run(
-                [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 1) or 0) else []),
-                capture_output=True, timeout=30, **kwargs
-            )
+            # serialize ต่อ device ด้วย _cap_lock กัน monitor กับ main thread ยิง screencap ชนกัน
+            with self._cap_lock:
+                result = subprocess.run(
+                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                    capture_output=True, timeout=25, **kwargs
+                )
 
             if result.returncode == 0 and len(result.stdout) > 100:
                 if not self._decode_raw_screencap(result.stdout):
@@ -6839,6 +6936,7 @@ class RangerGearBot(threading.Thread):
             self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
             self._screen_gen += 1
             self._cap_fail = 0
+            self._cap_timeouts = 0
             # === fixnet1/fixnet/fixplay (NET_POPUPS): เช็คก่อนทุกอย่าง ทุกครั้งที่จับจอ (แบบ bot-tiket) ===
             # ป๊อปอัพเน็ตหลุดบังทุกอย่าง จึงเคลียร์ตรงนี้ก่อนคืนภาพให้ใครใช้ - ครอบคลุม
             # ทุกลูป/ทุกฟังก์ชันในไฟล์อัตโนมัติ เจอก็กด รอให้หาย แล้วจับใหม่ให้ผู้เรียก
@@ -6866,6 +6964,10 @@ class RangerGearBot(threading.Thread):
             print(f"[{self.device_id}] Capture error: {e}")
             if "timed out" in str(e):
                 self._adb_slow_until = time.time() + float(config.get("adb_backoff_sec", 60))
+                self._cap_timeouts = getattr(self, "_cap_timeouts", 0) + 1
+                if self._cap_timeouts >= int(config.get("hung_restart_after", 6) or 0) > 0:
+                    self._cap_timeouts = 0
+                    self._restart_hung_instance()
             # นับ screencap ที่ล้มติดกัน - ล้มแล้ว _screen ยังเป็นภาพเก่า บอทจะ 'มองไม่เห็น' ป๊อปอัพ/ปุ่มใด ๆ
             # (เคสจริง: 20 เครื่องแย่ง adb กัน screencap ค้างเกิน 10 วิ) บอกให้ชัดและลอง reconnect เครื่องนั้น
             self._cap_fail = getattr(self, "_cap_fail", 0) + 1
@@ -7320,14 +7422,17 @@ class RangerGearBot(threading.Thread):
 
     def _raw_capture(self):
         """Capture screen WITHOUT triggering popup checks (ป้องกันวนซ้อน)"""
+        if getattr(self, "_hung_restarting", False):
+            return
         try:
             kwargs = {}
             if os.name == 'nt':
                 kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-            result = subprocess.run(
-                [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 1) or 0) else []),
-                capture_output=True, timeout=30, **kwargs
-            )
+            with self._cap_lock:
+                result = subprocess.run(
+                    [self.adb_cmd, "-s", self.device_id, "exec-out", "screencap"] + (["-p"] if int(config.get("screencap_png", 0) or 0) else []),
+                    capture_output=True, timeout=25, **kwargs
+                )
             if result.returncode == 0 and len(result.stdout) > 100:
                 if not self._decode_raw_screencap(result.stdout):
                     img_array = np.frombuffer(result.stdout, np.uint8)
@@ -7344,6 +7449,7 @@ class RangerGearBot(threading.Thread):
                 self._screen_color = cv2.imread(self.filename, cv2.IMREAD_COLOR)
             self._normalize_frame()   # ให้เฟรมเป็น 960x540 เสมอ (template ทุกรูปตัดจากขนาดนี้)
             self._screen_gen += 1
+            self._cap_timeouts = 0
             # === fixnet1/fixnet/fixplay (NET_POPUPS): เช็คก่อนทุกอย่าง ทุกครั้งที่จับจอ (แบบ bot-tiket) ===
             # ป๊อปอัพเน็ตหลุดบังทุกอย่าง จึงเคลียร์ตรงนี้ก่อนคืนภาพให้ใครใช้ - ครอบคลุม
             # ทุกลูป/ทุกฟังก์ชันในไฟล์อัตโนมัติ เจอก็กด รอให้หาย แล้วจับใหม่ให้ผู้เรียก
@@ -7359,6 +7465,57 @@ class RangerGearBot(threading.Thread):
             print(f"[{self.device_id}] Raw capture error: {e}")
             if "timed out" in str(e):
                 self._adb_slow_until = time.time() + float(config.get("adb_backoff_sec", 60))
+                self._cap_timeouts = getattr(self, "_cap_timeouts", 0) + 1
+                if self._cap_timeouts >= int(config.get("hung_restart_after", 6) or 0) > 0:
+                    self._cap_timeouts = 0
+                    self._restart_hung_instance()
+
+    def _restart_hung_instance(self):
+        """จอค้าง (adb screencap timeout ติดกัน) -> สั่ง MuMu รีสตาร์ทจอนี้"""
+        if getattr(self, "_hung_restarting", False):
+            return
+        now = time.time()
+        if now - getattr(self, "_hung_restart_t", 0) < float(config.get("hung_device_cooldown", 600)):
+            return
+        mgr = find_mumu_manager()
+        idx = None
+        try:
+            if self.device_id.startswith("emulator-"):
+                idx = (int(self.device_id.split("-")[1]) - 5554) // 2
+            else:
+                port = int(self.device_id.rsplit(":", 1)[1])
+                if port >= 16384:
+                    idx = (port - 16384) // 32
+                elif 5555 <= port <= 5755:
+                    idx = (port - 5555) // 2
+        except Exception:
+            idx = None
+        if idx is None or idx < 0 or not mgr:
+            return
+        self._hung_restart_t = now
+        self._hung_restarting = True
+        self._pause_monitor_cap = True
+        try:
+            print(f"[{self.device_id}] [HUNG] จอค้าง (screencap timeout ติดกัน) - สั่ง MuMu รีสตาร์ทจอ #{idx}...")
+            _mumu_run_v(mgr, "control", idx, "restart", timeout=120)
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                _real_sleep(5)
+                try:
+                    if not self.device_id.startswith("emulator-"):
+                        self.adb_run([self.adb_cmd, "connect", self.device_id], timeout=8)
+                    r = self.adb_shell("getprop sys.boot_completed", timeout=8)
+                    if b"1" in (r.stdout or b""):
+                        _real_sleep(5)
+                        print(f"[{self.device_id}] [HUNG] จอ #{idx} กลับมาพร้อมแล้ว")
+                        break
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"[{self.device_id}] [HUNG] รีสตาร์ทจอไม่สำเร็จ: {e}")
+        finally:
+            self._hung_restarting = False
+            self._pause_monitor_cap = False
 
     def _app_is_gone(self):
         """True when the game process is not running.
@@ -8561,7 +8718,11 @@ class RangerGearBot(threading.Thread):
 
     def clear_and_restart(self):
         """Clear app and prepare for next file"""
-        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"])
+        self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"], timeout=10)
+        self._screen = None
+        self._screen_color = None
+        self._screen_raw_png = None
+        self._screen_rgba = None
         sleep(0.5)
 
     def _click_fixid_ok(self, max_wait=3.0):
@@ -9407,6 +9568,7 @@ class DeviceLogTee:
 
 
 if __name__ == "__main__":
+    _disable_console_quick_edit()
     # เก็บ log ทุกบรรทัดลงไฟล์ .txt แยกราย device ในโฟลเดอร์ logs/
     # (คอนโซล/GUI แสดงผลเหมือนเดิม แค่จดลงไฟล์เพิ่ม)
     sys.stdout = DeviceLogTee(sys.stdout)
