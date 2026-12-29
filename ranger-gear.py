@@ -32,7 +32,7 @@ import queue
 import concurrent.futures
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit ranger-gear.py
-BOT_VERSION = "3.2.36"
+BOT_VERSION = "3.5.26"
 import argparse
 import colorama
 from colorama import Fore, Style
@@ -4534,6 +4534,10 @@ def check_critical_errors(bot, adb_img, context=""):
         # ตรวจสอบ fixnet1.png / fixnet.png (ปัญหาเน็ตหลุดเด้งป๊อปอัพ)
         fixnet_pos = ImgSearchADB(adb_img, 'img/fixnet1.png') or ImgSearchADB(adb_img, 'img/fixnet.png')
         if fixnet_pos:
+            if ImgSearchADB(adb_img, 'img/fixnet1.png') and hasattr(bot, "_handle_fixnet1_recover"):
+                print(f"[{bot.device_id}] 📶 พบ fixnet1.png ใน {context} -> ปิดแอพ + backup กลับ input-id + ลบ shared_prefs + ฉีด IP ใหม่ + start เกม")
+                bot._handle_fixnet1_recover(f"fixnet1-{context}")
+                return "fixnet1_requeue"
             print(f"[{bot.device_id}] 📶 พบปัญหาการเชื่อมต่อ (fixnet1/fixnet) ใน {context} - กำลังกด OK...")
             if hasattr(bot, "_maybe_rotate_on_net_popup"):
                 bot._maybe_rotate_on_net_popup(f"fixnet-{context}")
@@ -4815,10 +4819,10 @@ class RangerGearBot(threading.Thread):
         """
         rounds = 1
         while rounds < self.NET_RETRY_ROUNDS:
-            if getattr(self, "_need_restart", False):
+            if getattr(self, "_need_restart", False) or getattr(self, "_fixnet1_requeued", False):
                 return False
             sleep(2.0)
-            if getattr(self, "_need_restart", False):
+            if getattr(self, "_need_restart", False) or getattr(self, "_fixnet1_requeued", False):
                 return False
             try:
                 self._raw_capture()
@@ -5000,6 +5004,10 @@ class RangerGearBot(threading.Thread):
             if getattr(self, "_net_scale", None) is not None or sc != 1.0:
                 print(f"[{self.device_id}] [NET] ป๊อปอัพเน็ตบนเครื่องนี้สเกล x{sc:.2f} ของรูป - จำไว้ใช้ทุกครั้ง")
             self._net_scale = sc   # จำเสมอ (รวม 1.0) monitor จะได้เลิกกวาดทุกสเกลทุกรอบ
+        # fixnet1: ปิดแอพ -> backup กลับ input-id -> ลบ shared_prefs ทั้งโฟลเดอร์ -> ฉีด IP ใหม่ -> start เกม
+        if os.path.basename(path) == "fixnet1.png":
+            if self._handle_fixnet1_recover("fixnet1"):
+                return "fixnet1.png"
         # fixnet1 บนจอที่ต่อ VPN -> ไม่กด RETRY: ปิดเกม + เปลี่ยน IP ทันที + เปิดเกมใหม่ (config "wg_fixnet1_switch")
         if (os.path.basename(path) in ("fixnet1.png", "fixnet.png") and int(config.get("wg_fixnet1_switch", 1) or 0)
                 and self._wg_request_net_recover("fixnet1", switch_now=True)):
@@ -5049,7 +5057,10 @@ class RangerGearBot(threading.Thread):
                             sweep = self.NET_SCALES if (learned is None or self._mon_round % 5 == 0) else (learned,)
                             hit = self._dismiss_net_popup(mon_screen, scales=sweep)
                             if hit:
-                                self._clear_net_popup_loop(hit)   # กดซ้ำจนหาย (แล้วรอกดปุ่มต่อท้ายถ้ามี)
+                                if hit == "fixnet1.png" or getattr(self, "_fixnet1_requeued", False):
+                                    hit = None
+                                else:
+                                    self._clear_net_popup_loop(hit)   # กดซ้ำจนหาย (แล้วรอกดปุ่มต่อท้ายถ้ามี)
                         finally:
                             self._in_net_check = False
                     if hit:
@@ -5856,6 +5867,128 @@ class RangerGearBot(threading.Thread):
                 return
         print(f"[{self.device_id}] [WG] สั่งต่อแล้วแต่ยังไม่เห็น tunnel ภายใน 10 วิ ({os.path.basename(conf)})")
 
+    def _handle_fixnet1_recover(self, where="fixnet1"):
+        """เมื่อติด fixnet1:
+        1. ปิดแอพ (force-stop + killall)
+        2. backup _LINE_COCOS_PREF_KEY.xml กลับไปใส่ input-id/<ชื่อเดิม> ก่อนลบ
+        3. ลบโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs ทั้งโฟลเดอร์
+        4. ฉีด IP ใหม่เข้าไป (Webshare / Host VPN / WG VPN)
+        5. start เกมใหม่ และตั้ง flag _fixnet1_requeued เพื่อคืนไฟล์เข้าคิว
+        """
+        lock = self.__dict__.setdefault("_fixnet1_recover_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return True
+        if getattr(self, "_fixnet1_requeued", False):
+            lock.release()
+            return True
+
+        prev_pause = getattr(self, "_pause_monitor_cap", False)
+        self._pause_monitor_cap = True
+        try:
+            print(f"[{self.device_id}] [FIXNET1] พบ {where} -> เริ่มขั้นตอนกู้คืน (ปิดแอพ -> backup -> ลบ shared_prefs -> ฉีด IP ใหม่ -> start เกม)")
+            self.last_activity_time = time.time()
+
+            # 1. ปิดแอพก่อน
+            try:
+                self.adb_run([self.adb_cmd, "-s", self.device_id, "shell", "am", "force-stop", "com.linecorp.LGRGS"], timeout=10)
+            except Exception as e:
+                print(f"[{self.device_id}] [FIXNET1] force-stop warn: {e}")
+            try:
+                self.adb_shell("su -c 'killall -9 com.linecorp.LGRGS 2>/dev/null || true'", timeout=10)
+            except Exception:
+                pass
+            _real_sleep(0.5)
+
+            # 2. Backup _LINE_COCOS_PREF_KEY.xml กลับ input-id ชื่อเดิมก่อนลบ
+            orig_name = getattr(self, "current_original_filename", None)
+            orig_xml_path = getattr(self, "current_xml_path", None)
+            if orig_name:
+                try:
+                    script_dir = os.path.dirname(os.path.abspath(__file__))
+                    input_dir = os.path.join(script_dir, "input-id")
+                    os.makedirs(input_dir, exist_ok=True)
+                    dest_path = os.path.join(input_dir, orig_name)
+                    source_path = "/data/data/com.linecorp.LGRGS/shared_prefs/_LINE_COCOS_PREF_KEY.xml"
+                    temp_path = f"/data/local/tmp/fixnet1_bak_{self.device_id.replace(':', '_')}.xml"
+                    self.adb_shell(f"su -c 'cp {source_path} {temp_path} && chmod 666 {temp_path}'", timeout=15)
+                    subprocess.run([self.adb_cmd, "-s", self.device_id, "pull", temp_path, dest_path],
+                                   capture_output=True, timeout=15)
+                    self.adb_shell(f"su -c 'rm -f {temp_path}'", timeout=10)
+                    if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+                        print(f"[{self.device_id}] [FIXNET1] 💾 Backup กลับ input-id สำเร็จ: {dest_path}")
+                        if orig_xml_path and os.path.abspath(orig_xml_path) != os.path.abspath(dest_path) and os.path.exists(orig_xml_path):
+                            try:
+                                os.remove(orig_xml_path)
+                            except OSError:
+                                pass
+                    else:
+                        print(f"[{self.device_id}] [FIXNET1] ⚠️ Backup กลับ input-id ไม่พบไฟล์ต้นทางบนเครื่อง (คงไฟล์เดิมในคิวไว้)")
+                except Exception as e:
+                    print(f"[{self.device_id}] [FIXNET1] ⚠️ Backup error: {e}")
+
+            # 3. ลบทั้งโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs
+            try:
+                self.adb_shell("su -c 'rm -rf /data/data/com.linecorp.LGRGS/shared_prefs'", timeout=15)
+                print(f"[{self.device_id}] [FIXNET1] 🗑️ ลบโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs แล้ว")
+            except Exception as e:
+                print(f"[{self.device_id}] [FIXNET1] ⚠️ ลบ shared_prefs error: {e}")
+
+            # 4. ฉีด IP ใหม่เข้าไป
+            try:
+                _emu_clear_proxy(self.adb_cmd, self.device_id)
+            except Exception:
+                pass
+            if not _direct_game_only():
+                has_ws = _webshare_mode() or bool(_iter_ws_bridge_control_ports(device_id=self.device_id))
+                if has_ws:
+                    self._proxy_verified_ok = False
+                    self._proxy_had_fail = False
+                    self._net_last_rot_ts = time.time()
+                    _webshare_reset_and_reinject_device(
+                        self.adb_cmd, self.device_id,
+                        rotate_reason=f"alert2-clear {self.device_id}",
+                        clear_app_cache=True,
+                    )
+                elif int(config.get("use_host_vpn", 0) or 0):
+                    _signal_host_vpn_rotate(f"fixnet1 {self.device_id}", device_id=self.device_id)
+                    _real_sleep(2.0)
+                elif not _no_proxy_mode() and int(config.get("wg_enabled", 0) or 0) and getattr(self, "_wg_conf_applied", None):
+                    try:
+                        self._wg_down(force=True)
+                        cur = getattr(self, "_wg_last_conf", None)
+                        if cur:
+                            self.__dict__.setdefault("_wg_bad", set()).add(cur)
+                            self._wg_conf_written = None
+                        self._wg_must_be_up()
+                    except Exception as e:
+                        print(f"[{self.device_id}] [FIXNET1] ⚠️ สลับ WG VPN ไม่สำเร็จ: {e}")
+                else:
+                    _signal_host_vpn_rotate(f"alert2-clear {self.device_id}", device_id=self.device_id)
+
+            # 5. Start เกมใหม่
+            try:
+                self.adb_run([
+                    self.adb_cmd, "-s", self.device_id, "shell",
+                    "am", "start", "-S", "-n",
+                    "com.linecorp.LGRGS/com.linecorp.common.activity.LineActivity"
+                ], timeout=15)
+                self.last_activity_time = time.time()
+                print(f"[{self.device_id}] [FIXNET1] 🚀 Start เกมใหม่เรียบร้อย")
+                _real_sleep(2.0)
+            except Exception as e:
+                print(f"[{self.device_id}] [FIXNET1] ⚠️ Start เกมไม่สำเร็จ: {e}")
+
+            self._fixnet1_requeued = True
+            self._need_restart = False
+            self._net_popup_streak = 0
+            self._net_hard_rotate_count = 0
+            self._screen = None
+            self._screen_ts = time.time()
+            return True
+        finally:
+            self._pause_monitor_cap = prev_pause
+            lock.release()
+
     def _maybe_rotate_on_net_popup(self, tag="fixnet"):
         """เจอป๊อปอัพเน็ต (fixnet / fixnet1 / fixnetv2 / fixnetv3) ระหว่างทาง (Fast Recovery):
         - ทันทีที่เจอ (#1 เป็นต้นไป และเว้นอย่างน้อย 2.5 วิระหว่างการสลับ) -> ส่ง alert2-clear สลับ IP + ตัด socket ค้างทันที (drop_active=True)
@@ -6167,6 +6300,7 @@ class RangerGearBot(threading.Thread):
                 try:
                     # Store original filename
                     self.current_original_filename = os.path.basename(xml_file)
+                    self.current_xml_path = xml_file
                     
                     # 1. Check First Loop Process Toggle
                     current_first_loop_enabled = config.get("first_loop", True)
@@ -6208,6 +6342,9 @@ class RangerGearBot(threading.Thread):
                             self.handle_success(xml_file)
                             ui_stats.update(success=ui_stats.success_count + 1, processed=ui_stats.processed_files + 1)
                             self.update_gui_status("Completed", "idle")
+                        elif status == "fixnet1_requeue":
+                            self.update_gui_status("Fixnet1 - requeued", "error")
+                            self.first_loop_done = False
                         elif status == "kaiby":
                             self.handle_kaiby(xml_file)
                             ui_stats.update(fail=ui_stats.fail_count + 1)
@@ -8595,6 +8732,7 @@ class RangerGearBot(threading.Thread):
         print(f"[{self.device_id}] Starting Main Login...")
         self._login_fixid_count = 0  # Reset fixid counter for each new ID
         self._fixid_seen = False
+        self._fixnet1_requeued = False
         self._need_restart = False
         self._wg_net_hits = 0
         self._wg_recover_n = 0       # โควตาเคลียร์แอป+ปิด/เปิด VPN เมื่อเจอ Unstable network (ต่อไอดี)
@@ -8655,6 +8793,11 @@ class RangerGearBot(threading.Thread):
         event_wait_satisfied = False
         
         while True:
+            if getattr(self, "_fixnet1_requeued", False):
+                self._fixnet1_requeued = False
+                print(f"[{self.device_id}] [FIXNET1] ออกจาก main_login เพื่อวนไฟล์จาก input-id ใหม่")
+                return "fixnet1_requeue"
+
             if (time.time() - login_wall_start) >= 360.0 or restart_count >= 5:
                 print(f"[{self.device_id}] [TIMEOUT] ค้างหน้า login/fixnet นานเกินขีดจำกัด ({restart_count} รีสตาร์ท, {int(time.time() - login_wall_start)}s) -> สลับ Proxy แล้วข้ามไฟล์นี้")
                 self._proxy_verified_ok = False
