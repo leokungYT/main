@@ -5049,8 +5049,8 @@ def check_critical_errors(bot, adb_img, context=""):
         # ตรวจสอบ fixnet1.png / fixnet.png (ปัญหาเน็ตหลุดเด้งป๊อปอัพ)
         fixnet_pos = ImgSearchADB(adb_img, 'img/fixnet1.png') or ImgSearchADB(adb_img, 'img/fixnet.png')
         if fixnet_pos:
-            if ImgSearchADB(adb_img, 'img/fixnet1.png') and hasattr(bot, "_handle_fixnet1_recover"):
-                print(f"[{bot.device_id}] 📶 พบ fixnet1.png ใน {context} -> ปิดแอพ + backup กลับ input-id + ลบ shared_prefs + ฉีด IP ใหม่ + start เกม")
+            if hasattr(bot, "_handle_fixnet1_recover"):
+                print(f"[{bot.device_id}] 📶 พบ fixnet1/fixnet ใน {context} -> ปิดแอพ + backup กลับ input-id + ลบ shared_prefs + ฉีด IP ใหม่ + start เกม")
                 bot._handle_fixnet1_recover(f"fixnet1-{context}")
                 return "fixnet1_requeue"
             print(f"[{bot.device_id}] 📶 พบปัญหาการเชื่อมต่อ (fixnet1/fixnet) ใน {context} - กำลังกด OK...")
@@ -5522,10 +5522,10 @@ class RangerGearBot(threading.Thread):
             if getattr(self, "_net_scale", None) is not None or sc != 1.0:
                 print(f"[{self.device_id}] [NET] ป๊อปอัพเน็ตบนเครื่องนี้สเกล x{sc:.2f} ของรูป - จำไว้ใช้ทุกครั้ง")
             self._net_scale = sc   # จำเสมอ (รวม 1.0) monitor จะได้เลิกกวาดทุกสเกลทุกรอบ
-        # fixnet1: ปิดแอพ -> backup กลับ input-id -> ลบ shared_prefs ทั้งโฟลเดอร์ -> ฉีด IP ใหม่ -> start เกม
-        if os.path.basename(path) == "fixnet1.png":
-            if self._handle_fixnet1_recover("fixnet1"):
-                return "fixnet1.png"
+        # fixnet1 / fixnet / fixnet-tiket: ปิดแอพ -> backup กลับ input-id -> ลบ shared_prefs ทั้งโฟลเดอร์ -> ฉีด IP ใหม่ -> start เกม
+        if os.path.basename(path) in ("fixnet1.png", "fixnet.png", "fixnet-tiket.png"):
+            if self._handle_fixnet1_recover(os.path.basename(path)):
+                return os.path.basename(path)
         # fixnet1 บนจอที่ต่อ VPN -> ไม่กด RETRY: ปิดเกม + เปลี่ยน IP ทันที + เปิดเกมใหม่ (config "wg_fixnet1_switch")
         if (os.path.basename(path) in ("fixnet1.png", "fixnet.png") and int(config.get("wg_fixnet1_switch", 1) or 0)
                 and self._wg_request_net_recover("fixnet1", switch_now=True)):
@@ -5575,7 +5575,7 @@ class RangerGearBot(threading.Thread):
                             sweep = self.NET_SCALES if (learned is None or self._mon_round % 5 == 0) else (learned,)
                             hit = self._dismiss_net_popup(mon_screen, scales=sweep)
                             if hit:
-                                if hit == "fixnet1.png" or getattr(self, "_fixnet1_requeued", False):
+                                if hit in ("fixnet1.png", "fixnet.png", "fixnet-tiket.png") or getattr(self, "_fixnet1_requeued", False):
                                     hit = None
                                 else:
                                     self._clear_net_popup_loop(hit)   # กดซ้ำจนหาย (แล้วรอกดปุ่มต่อท้ายถ้ามี)
@@ -6444,10 +6444,17 @@ class RangerGearBot(threading.Thread):
                 except Exception as e:
                     print(f"[{self.device_id}] [FIXNET1] ⚠️ Backup error: {e}")
 
-            # 3. ลบทั้งโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs
+            # 3. ลบทั้งโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs + ยืนยันผลจริง
             try:
-                self.adb_shell("su -c 'rm -rf /data/data/com.linecorp.LGRGS/shared_prefs'", timeout=15)
-                print(f"[{self.device_id}] [FIXNET1] 🗑️ ลบโฟลเดอร์ /data/data/com.linecorp.LGRGS/shared_prefs แล้ว")
+                _sp = "/data/data/com.linecorp.LGRGS/shared_prefs"
+                self.adb_shell(f"su -c 'rm -rf {_sp}'", timeout=15)
+                _chk = self.adb_shell(f"su -c '[ -d {_sp} ] && echo EXISTS || echo DELETED'", timeout=10)
+                _chk_txt = (_chk.stdout or b"").decode("utf-8", "ignore").strip()
+                if "EXISTS" in _chk_txt:
+                    self.adb_shell(f"su -c 'rm -rf {_sp}/* {_sp}/.* 2>/dev/null; rmdir {_sp} 2>/dev/null || rm -rf {_sp}'", timeout=15)
+                    _chk2 = self.adb_shell(f"su -c '[ -d {_sp} ] && echo EXISTS || echo DELETED'", timeout=10)
+                    _chk_txt = (_chk2.stdout or b"").decode("utf-8", "ignore").strip()
+                print(f"[{self.device_id}] [FIXNET1] 🗑️ ลบโฟลเดอร์ {_sp} แล้ว (status={_chk_txt or 'OK'})")
             except Exception as e:
                 print(f"[{self.device_id}] [FIXNET1] ⚠️ ลบ shared_prefs error: {e}")
 
