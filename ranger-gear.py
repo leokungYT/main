@@ -9487,13 +9487,16 @@ class RangerGearBot(threading.Thread):
                     self._in_net_check = False
                 continue
 
-            # fixnet1.png: ส่งผ่าน _dismiss_net_popup + _clear_net_popup_loop เพื่อคุมการสลับ Proxy ทางเดียว
-            if not fixid_now and self.exists_in_cache("img/fixnet1.png", similarity=0.8) and not getattr(self, "_in_net_check", False):
+            # fixnet1.png / fixnet.png / fixnet-tiket.png: ส่งผ่าน _dismiss_net_popup
+            if (not fixid_now
+                    and (self.exists_in_cache("img/fixnet1.png", similarity=0.8)
+                         or self.exists_in_cache("img/fixnet.png", similarity=0.8))
+                    and not getattr(self, "_in_net_check", False)):
                 self._in_net_check = True
                 try:
                     self._netpopup_last_click = 0
                     _hit = self._dismiss_net_popup(self._screen, scales=self.NET_SCALES)
-                    if _hit:
+                    if _hit and not getattr(self, "_fixnet1_requeued", False):
                         self._clear_net_popup_loop(_hit)
                 finally:
                     self._in_net_check = False
@@ -9630,6 +9633,8 @@ class RangerGearBot(threading.Thread):
                 check_wait_start = time.time()
                 while time.time() - check_wait_start < 20:
                     self.capture_screen()
+                    if getattr(self, "_fixnet1_requeued", False):
+                        break
                     if self.exists_in_cache("img/fixid.png", similarity=0.88):
                         print(f"[{self.device_id}] Found fixid.png while waiting for check! Re-routing...")
                         break
@@ -9681,6 +9686,8 @@ class RangerGearBot(threading.Thread):
                 check_wait_start = time.time()
                 while time.time() - check_wait_start < 20:
                     self.capture_screen()
+                    if getattr(self, "_fixnet1_requeued", False):
+                        break
                     if self.exists_in_cache("img/fixid.png", similarity=0.88):
                         print(f"[{self.device_id}] Found fixid.png while waiting for check! Re-routing...")
                         break
@@ -9807,16 +9814,21 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] [DEBUG] Starting Ranger scan...")
                     ranger_results = self.process_find_ranger(current_filename)
                     print(f"[{self.device_id}] [DEBUG] Ranger results: {ranger_results}")
+                    if getattr(self, "_fixnet1_requeued", False):
+                        self._fixnet1_requeued = False
+                        return "fixnet1_requeue"
                 else:
                     print(f"[{self.device_id}] [DEBUG] Ranger scan SKIPPED (do_ranger={self.do_ranger})")
                 
-                # Then run gear process if enabled
                 # Then run gear process if enabled
                 if self.do_gear:
                     self.update_gui_status("Checking Gear")
                     print(f"[{self.device_id}] Starting Gear scan (do_gear={self.do_gear})...")
                     gear_results = self.process_check_gear(current_filename, ranger_results)
                     print(f"[{self.device_id}] Gear scan done. Found: {gear_results}")
+                    if getattr(self, "_fixnet1_requeued", False):
+                        self._fixnet1_requeued = False
+                        return "fixnet1_requeue"
                 else:
                     print(f"[{self.device_id}] Gear scan SKIPPED (do_gear={self.do_gear})")
                 
@@ -9830,6 +9842,9 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] Starting Resource check (is_rt_enabled={is_rt_enabled})...")
                     ruby_count, ticket_count = self.process_check_ruby_ticket()
                     print(f"[{self.device_id}] Resource check done. Ruby: {ruby_count}, Ticket: {ticket_count}")
+                    if getattr(self, "_fixnet1_requeued", False):
+                        self._fixnet1_requeued = False
+                        return "fixnet1_requeue"
                 
                 # Combine results and backup
                 filename = self.current_original_filename or "unknown.xml"

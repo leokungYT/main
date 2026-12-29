@@ -14980,6 +14980,7 @@ class RangerGearBot(threading.Thread):
                 return "restart"
             if _gacha_avail:
                 res = self.process_swap_shop()
+                if getattr(self, "_fixnet1_requeued", False): return "fixnet1_requeue"
                 if res == "random-Fail" and getattr(self, "_swap_shop_backed_up", False):
                     res = "backup_complete"
                 if res in ["restart", "fixid", "fixunkown", "apple"]: return "restart"
@@ -17635,6 +17636,9 @@ class RangerGearBot(threading.Thread):
                     print(f"[{self.device_id}] config misson=1: Running mission sequence...")
                     self.update_gui_status("Mission Sequence")
                     self.process_mission_sequence()
+                    if getattr(self, "_fixnet1_requeued", False):
+                        self._fixnet1_requeued = False
+                        return "fixnet1_requeue"
 
                 # --- NEW: Perform tasks and scans according to config ---
                 ranger_results = {}
@@ -17643,6 +17647,9 @@ class RangerGearBot(threading.Thread):
                 # 1. Post-Login Tasks (Boxes, 7-Day, etc.)
                 self.update_gui_status("Post-Login Tasks")
                 post_status = self.handle_post_login_tasks()
+                if getattr(self, "_fixnet1_requeued", False) or post_status == "fixnet1_requeue":
+                    self._fixnet1_requeued = False
+                    return "fixnet1_requeue"
                 if post_status == "restart":
                     print(f"[{self.device_id}] Post-login task requested restart.")
                     continue
