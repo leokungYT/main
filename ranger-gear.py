@@ -7045,7 +7045,170 @@ class RangerGearBot(threading.Thread):
             
         return False
 
-    def check_floating_popups(self):
+    def _has_checkline(self):
+        """ตรวจหาหน้า LINE GAME Terms (checkline.png) แบบทน scale/anti-aliasing"""
+        if self._screen is None:
+            return False
+        if self.exists_in_cache("img/checkline.png", similarity=0.75):
+            return True
+        m = self._best_match_any(self._screen, "img/checkline.png", self.NET_SCALES)
+        return bool(m and m[0] >= 0.78)
+
+    def _find_check_l1(self):
+        """หาปุ่ม/ช่องสี่เหลี่ยมที่ยังไม่ติ๊ก (check-l1.png)"""
+        if self._screen is None:
+            return None
+        pt = self._find_in_screen("img/check-l1.png", similarity=0.80)
+        if pt:
+            return pt
+        m = self._best_match_any(self._screen, "img/check-l1.png", self.NET_SCALES)
+        if m and m[0] >= 0.78:
+            return (m[1], m[2])
+        return None
+
+    def _find_check_l4(self):
+        """หาปุ่ม Agree สีเขียว (check-l4.png) แบบ multi-scale"""
+        if self._screen is None:
+            return None
+        pt = self._find_in_screen("img/check-l4.png", similarity=0.78)
+        if pt:
+            return pt
+        m = self._best_match_any(self._screen, "img/check-l4.png", self.NET_SCALES)
+        if m and m[0] >= 0.75:
+            return (m[1], m[2])
+        return None
+
+    def _find_green_agree_button(self):
+        """หาตำแหน่งปุ่ม Agree สีเขียวด้านล่างของหน้า LINE GAME ด้วยสี (รองรับทุกความสูง 3/4 แถว)"""
+        color = self.get_screen_color()
+        if color is None or getattr(color, "ndim", 0) != 3:
+            return None
+        if color.shape[1] != self.BASE_W or color.shape[0] != self.BASE_H:
+            color = cv2.resize(color, (self.BASE_W, self.BASE_H), interpolation=cv2.INTER_AREA)
+        roi = color[330:515, 320:520]
+        b = roi[:, :, 0].astype(np.int16)
+        g = roi[:, :, 1].astype(np.int16)
+        r = roi[:, :, 2].astype(np.int16)
+        mask = (g >= 120) & ((g - r) >= 40) & ((g - b) >= 40)
+        ys, xs = np.where(mask)
+        if len(ys) < 120:
+            return None
+        return (int(320 + np.median(xs)), int(330 + np.median(ys)))
+
+    def _run_checkline_flow(self):
+        """จัดการหน้า LINE GAME Terms (checkline.png) แบบสมบูรณ์:
+        - ไม่รอ check-l1 60 วิถ้าปุ่ม Agree (check-l4 / สีเขียว) พร้อมกดอยู่แล้ว
+        - ถ้ามีช่อง check-l1 ที่ยังไม่ติ๊ก กดทีละช่องจนครบ (ไม่กดซ้ำพิกัดเดิมให้ติ๊กหลุด)
+        - กดปุ่ม Agree (check-l4 หรือปุ่มสีเขียวด้านล่าง) แล้วรอกด check-ok1.png จนหาย
+        """
+        now = time.time()
+        if now < getattr(self, "_checkline_cooldown_until", 0):
+            return False
+
+        print(f"[{self.device_id}] [POPUP] checkline.png detected! Running checkline sequence...")
+
+        # 1. รอ WebView โหลดเนื้อหา (สูงสุด 15 วิ) จนกว่าจะเห็นปุ่ม Agree หรือช่อง check-l1 หรือหน้าหายไปเอง
+        wait_start = time.time()
+        while time.time() - wait_start < 15:
+            if not self._has_checkline():
+                self._checkline_cooldown_until = time.time() + 3
+                print(f"[{self.device_id}] [POPUP] Checkline disappeared before action!")
+                return True
+            if self._find_check_l4() or self._find_green_agree_button() or self._find_check_l1():
+                break
+            sleep(0.3)
+            self._raw_capture()
+
+        # 2. กดช่องที่ยังไม่ติ๊ก (check-l1.png) ทีละช่องจนหมด (สูงสุด 6 ช่อง)
+        clicked_any_box = False
+        for _ in range(6):
+            l1_pt = self._find_check_l1()
+            if not l1_pt:
+                break
+            clicked_any_box = True
+            print(f"[{self.device_id}] [POPUP] Found + tap unchecked box check-l1 at {l1_pt}")
+            self.tap(l1_pt[0], l1_pt[1])
+            sleep(0.45)
+            self._raw_capture()
+
+        # 2b. ถ้าไม่เจอ check-l1 เลย และปุ่ม Agree ยังไม่เขียว -> fallback กดพิกัด checkbox ทีละแถว (หยุดทันทีเมื่อ Agree เขียว)
+        if not clicked_any_box and not (self._find_check_l4() or self._find_green_agree_button()) and self._has_checkline():
+            print(f"[{self.device_id}] [POPUP] check-l1/Agree not ready -> tapping checkbox coords...")
+            for _cx, _cy in ((932, 207), (930, 279), (928, 351), (928, 423)):
+                self.tap(_cx, _cy)
+                sleep(0.45)
+                self._raw_capture()
+                if self._find_check_l4() or self._find_green_agree_button() or not self._has_checkline():
+                    break
+
+        # 3. กดปุ่ม Agree (check-l4.png หรือปุ่มสีเขียวด้านล่าง)
+        start_l4 = time.time()
+        clicked_l4 = False
+        while time.time() - start_l4 < 15:
+            if not self._has_checkline():
+                clicked_l4 = True
+                break
+            l4_pt = self._find_check_l4()
+            if l4_pt:
+                print(f"[{self.device_id}] [POPUP] Found + tap check-l4.png at {l4_pt}")
+                self.tap(l4_pt[0], l4_pt[1])
+                clicked_l4 = True
+                sleep(0.5)
+                break
+            agree_pt = self._find_green_agree_button()
+            if agree_pt:
+                print(f"[{self.device_id}] [POPUP] Found + tap green Agree button at {agree_pt}")
+                self.tap(agree_pt[0], agree_pt[1])
+                clicked_l4 = True
+                sleep(0.5)
+                break
+            sleep(0.3)
+            self._raw_capture()
+
+        # 3b. Fallback สุดท้ายถ้ายังไม่กด Agree และหน้ายังอยู่
+        if not clicked_l4 and self._has_checkline():
+            for _ax, _ay in ((437, 391), (430, 475)):
+                print(f"[{self.device_id}] [POPUP] Agree fallback tap ({_ax},{_ay})...")
+                self.tap(_ax, _ay)
+                sleep(0.6)
+                self._raw_capture()
+                if not self._has_checkline():
+                    break
+
+        # 4. รอ + กด check-ok1.png (ถ้ามีป๊อปอัพยืนยันตามมา)
+        gone_streak = 0
+        for _ in range(40):
+            self._raw_capture()
+            ok_m = self._best_match_any(self._screen, "img/check-ok1.png", self.NET_SCALES) if self._screen is not None else None
+            if ok_m and ok_m[0] >= 0.75:
+                print(f"[{self.device_id}] [POPUP] Found + tap check-ok1.png at ({ok_m[1]}, {ok_m[2]}) - DONE")
+                self.tap(ok_m[1], ok_m[2])
+                sleep(0.3)
+                break
+            if not self._has_checkline():
+                gone_streak += 1
+                if gone_streak >= 4:
+                    break
+            else:
+                gone_streak = 0
+            sleep(0.3)
+
+        # 5. รอให้หน้า checkline หายสนิท + ตั้ง cooldown
+        settled_deadline = time.time() + 10
+        settled = False
+        while time.time() < settled_deadline:
+            if not self._has_checkline():
+                settled = True
+                break
+            sleep(0.3)
+            self._raw_capture()
+
+        self._checkline_cooldown_until = time.time() + (3 if settled else 10)
+        print(f"[{self.device_id}] [POPUP] Checkline settled!" if settled
+              else f"[{self.device_id}] [POPUP] Checkline still visible; cooldown 10s")
+        return True
+
+    def check_floating_popups(self, force=False):
         """
         Check and click floating popups (checkline / fixnetv2 / fixplay / fixnet1).
         เจอก็กด วนเช็คซ้ำจนกว่าจะไม่เจอ popup ใดๆ
@@ -7056,7 +7219,7 @@ class RangerGearBot(threading.Thread):
         เลยจำไว้ว่าเฟรมไหนเช็คจนจบแล้วไม่เจออะไร แล้วข้ามรอบซ้ำของเฟรมนั้น
         """
         gen_at_entry = self._screen_gen
-        if self._popups_clean_gen == gen_at_entry:
+        if not force and self._popups_clean_gen == gen_at_entry:
             return
 
         # Time throttle. These popups sit on screen until something dismisses them,
@@ -7064,313 +7227,15 @@ class RangerGearBot(threading.Thread):
         # only delays the click by at most SCAN_INTERVAL. Set scan_interval to 0 in
         # the config to restore the old scan-every-frame behaviour.
         now = time.time()
-        if self.SCAN_INTERVAL > 0 and (now - self._last_popup_scan) < self.SCAN_INTERVAL:
+        if not force and self.SCAN_INTERVAL > 0 and (now - self._last_popup_scan) < self.SCAN_INTERVAL:
             return
         self._last_popup_scan = now
         taps_at_entry = self._tap_count
 
-        # checkline.png: Full original flow (click check-l1 + taps + click check-l4 + click check-ok1)
-        # ของเดิมที่เคยทำงาน (user: "แต่ก่อนไม่เป็น")
-        if self.exists_in_cache("img/checkline.png", similarity=0.8):
-            now = time.time()
-            if now < getattr(self, "_checkline_cooldown_until", 0):
-                self._popups_clean_gen = gen_at_entry
-                return
-
-            print(f"[{self.device_id}] [POPUP] checkline.png detected! Running full sequence...")
-            self.click("img/checkline.png", similarity=0.8)
-            sleep(0.5)
-
-            # 1. Wait + CLICK check-l1.png
-            start_l1 = time.time()
-            while time.time() - start_l1 < 60:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-l1.png", similarity=0.85):
-                    print(f"[{self.device_id}] [POPUP] Found + click check-l1.png")
-                    self.click("img/check-l1.png", similarity=0.85)
-                    break
-                sleep(0.3)
-
-            # 2. Tap 4 checkbox coords (user screenshot: y=133 โดน X ปิด, แก้เป็น 207)
-            # ระยะห่างระหว่าง rows = 72px: Agreement(207), Privacy(279), LINE_GAME(351), Note(423)
-            print(f"[{self.device_id}] [POPUP] Tapping 4 checkboxes (932,207), (930,279), (928,351), (928,423)...")
-            self.tap(932, 207)   # Agreement Regarding Use
-            sleep(0.5)
-            self.tap(930, 279)   # Privacy Policy
-            sleep(0.5)
-            self.tap(928, 351)   # LINE GAME Services
-            sleep(0.5)
-            self.tap(928, 423)   # Note
-            sleep(0.5)
-
-            # 3. Wait + CLICK check-l4.png
-            start_l4 = time.time()
-            clicked_l4 = False
-            while time.time() - start_l4 < 30:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-l4.png", similarity=0.8):
-                    print(f"[{self.device_id}] [POPUP] Found + click check-l4.png")
-                    self.click("img/check-l4.png", similarity=0.8)
-                    clicked_l4 = True
-                    break
-                sleep(0.3)
-
-            # 3b. Fallback: if check-l4 not found + popup still visible -> tap Agree button
-            if not clicked_l4 and self.exists_in_cache("img/checkline.png", similarity=0.8):
-                print(f"[{self.device_id}] [POPUP] check-l4 not found; tapping Agree at (430,475)...")
-                self.tap(430, 475)
-                sleep(0.5)
-
-            # 4. Wait + CLICK check-ok1.png
-            for _ in range(60):
-                self._raw_capture()
-                if self.exists_in_cache("img/check-ok1.png", similarity=0.8):
-                    print(f"[{self.device_id}] [POPUP] Found + click check-ok1.png - DONE")
-                    self.click("img/check-ok1.png", similarity=0.8)
-                    sleep(0.3)
-                    break
-                sleep(0.3)
-
-            # 5. Wait for popup to clear + cooldown
-            settled_deadline = time.time() + 15
-            settled = False
-            while time.time() < settled_deadline:
-                self._raw_capture()
-                if not self.exists_in_cache("img/checkline.png", similarity=0.8):
-                    settled = True
-                    break
-                sleep(0.3)
-
-            self._checkline_cooldown_until = time.time() + (3 if settled else 15)
-            print(f"[{self.device_id}] [POPUP] Checkline settled!" if settled
-                  else f"[{self.device_id}] [POPUP] Checkline still visible; cooldown 15s")
+        # checkline.png: LINE GAME Terms & Agreement WebView
+        if self._has_checkline():
+            self._run_checkline_flow()
             self._popups_clean_gen = gen_at_entry
-            return
-
-        # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png
-            now = time.time()
-            if now < getattr(self, "_checkline_cooldown_until", 0):
-                self._popups_clean_gen = gen_at_entry
-                return
-
-            print(f"[{self.device_id}] [POPUP] checkline.png detected! Running stable coordinate sequence...")
-
-            # 1. Wait for the checkline screen, then tap the checkbox positions used by the prior working flow.
-            start_l1 = time.time()
-            while time.time() - start_l1 < 60:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-l1.png", similarity=0.85):
-                    print(f"[{self.device_id}] [POPUP] Found check-l1.png")
-                    break
-                sleep(0.3)
-
-            print(f"[{self.device_id}] [POPUP] Tapping checkbox positions (932,133), (930,267), (928,351)...")
-            self.tap(932, 133)
-            sleep(0.5)
-            self.tap(930, 267)
-            sleep(0.5)
-            self.tap(928, 351)
-            sleep(0.5)
-
-            # 2. Tap Agree only if the checkline popup remains visible after the checkboxes settle.
-            checkline_deadline = time.time() + 5
-            checkline_still_visible = False
-            while time.time() < checkline_deadline:
-                self._raw_capture()
-                checkline_still_visible = self.exists_in_cache("img/checkline.png", similarity=0.8)
-                if not checkline_still_visible:
-                    break
-                sleep(0.3)
-
-            if checkline_still_visible:
-                print(f"[{self.device_id}] [POPUP] checkline.png still visible after 5s; tapping Agree at (429,431)...")
-                self.tap(429, 431)
-                sleep(0.5)
-
-            # 3. Wait for the Close/OK follow-up and keep a cooldown to prevent immediate repeated runs.
-            settled_deadline = time.time() + 30
-            settled = False
-            while time.time() < settled_deadline:
-                self._raw_capture()
-                if not self.exists_in_cache("img/checkline.png", similarity=0.8):
-                    settled = True
-                    break
-                sleep(0.3)
-
-            self._checkline_cooldown_until = time.time() + (3 if settled else 15)
-            if settled:
-                print(f"[{self.device_id}] [POPUP] Checkline sequence settled!")
-            else:
-                print(f"[{self.device_id}] [POPUP] Checkline still visible; sequence cooldown 15s")
-            self._popups_clean_gen = gen_at_entry
-            return
-            print(f"[{self.device_id}] [POPUP] checkline.png detected! Running LG sequence...")
-
-            # Fixed points in normalized 960x540 coordinates.
-            lg_sequence = (
-                ("check-lg1.png", 932, 133),
-                ("check-lg4.png", 930, 253),
-                ("check-ook.png", 480, 427),
-            )
-
-            for template_name, fallback_x, fallback_y in lg_sequence:
-                template_path = f"img/{template_name}"
-                print(f"[{self.device_id}] [POPUP] Waiting for {template_name}...")
-                deadline = time.time() + 60
-                clicked = False
-
-                while time.time() < deadline:
-                    self._raw_capture()
-                    if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), template_path)):
-                        if self.exists_in_cache(template_path, similarity=0.8):
-                            clicked = self.click(template_path, similarity=0.8)
-                    else:
-                        self.tap(fallback_x, fallback_y)
-                        clicked = True
-
-                    if clicked:
-                        print(f"[{self.device_id}] [POPUP] Clicked {template_name} at/fallback ({fallback_x},{fallback_y})")
-                        sleep(0.3)
-                        break
-                    sleep(0.3)
-
-                if not clicked:
-                    _sc = self._match_score(template_path)
-                    _shot = self._save_debug_screen("check-lg-miss")
-                    print(f"[{self.device_id}] [CHECKLINE] รอ {template_name} ไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                          + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else "") +
-                          f" - fallback ({fallback_x},{fallback_y})")
-
-            print(f"[{self.device_id}] [POPUP] Checkline LG sequence complete!")
-            return
-            print(f"[{self.device_id}] [POPUP] checkline.png detected! Running LG sequence...")
-
-            for template_name in ("check-lg1.png", "check-lg4.png", "check-ook.png"):
-                template_path = f"img/{template_name}"
-                print(f"[{self.device_id}] [POPUP] Waiting for {template_name}...")
-                deadline = time.time() + 60
-                clicked = False
-
-                while time.time() < deadline:
-                    self._raw_capture()
-                    if self.exists_in_cache(template_path, similarity=0.8):
-                        clicked = self.click(template_path, similarity=0.8)
-                        if clicked:
-                            print(f"[{self.device_id}] [POPUP] Clicked {template_name}")
-                            sleep(0.3)
-                            break
-                    sleep(0.3)
-
-                if not clicked:
-                    _sc = self._match_score(template_path)
-                    _shot = self._save_debug_screen("check-lg-miss")
-                    print(f"[{self.device_id}] [CHECKLINE] รอ {template_name} ไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                          + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-
-            print(f"[{self.device_id}] [POPUP] Checkline LG sequence complete!")
-            return
-            # Check-LG sequence: lg1 -> lg4 -> ook
-            print(f"[{self.device_id}] [POPUP] Waiting for check-lg1.png...")
-            lg1_deadline = time.time() + 60
-            lg1_clicked = False
-            while time.time() < lg1_deadline:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-lg1.png", similarity=0.8):
-                    lg1_clicked = self.click("img/check-lg1.png", similarity=0.8)
-                    if lg1_clicked:
-                        print(f"[{self.device_id}] [POPUP] Clicked check-lg1.png")
-                        break
-                sleep(0.3)
-
-            if not lg1_clicked:
-                _sc = self._match_score("img/check-lg1.png")
-                _shot = self._save_debug_screen("check-lg1-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-lg1.png ไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-
-            print(f"[{self.device_id}] [POPUP] Waiting for check-lg4.png...")
-            lg4_deadline = time.time() + 60
-            lg4_clicked = False
-            while time.time() < lg4_deadline:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-lg4.png", similarity=0.8):
-                    lg4_clicked = self.click("img/check-lg4.png", similarity=0.8)
-                    if lg4_clicked:
-                        print(f"[{self.device_id}] [POPUP] Clicked check-lg4.png")
-                        break
-                sleep(0.3)
-
-            if not lg4_clicked:
-                _sc = self._match_score("img/check-lg4.png")
-                _shot = self._save_debug_screen("check-lg4-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-lg4.png ไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-
-            print(f"[{self.device_id}] [POPUP] Waiting for check-ook.png...")
-            ook_deadline = time.time() + 60
-            while time.time() < ook_deadline:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-ook.png", similarity=0.8):
-                    self.click("img/check-ook.png", similarity=0.8)
-                    print(f"[{self.device_id}] [POPUP] Clicked check-ook.png")
-                    sleep(0.3)
-                    break
-                sleep(0.3)
-            else:
-                _sc = self._match_score("img/check-ook.png")
-                _shot = self._save_debug_screen("check-ook-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-ook.png ไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-            print(f"[{self.device_id}] [POPUP] Checkline sequence complete!")
-            print(f"[{self.device_id}] [POPUP] checkline.png detected! Running special sequence...")
-            self.click("img/checkline.png", similarity=0.8)
-            sleep(0.5)
-
-            # Wait for @check-l1.png
-            start_l1 = time.time()
-            while time.time() - start_l1 < 60:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-l1.png", similarity=0.85):
-                    print(f"[{self.device_id}] [POPUP] Found check-l1.png")
-                    break
-                sleep(0.3)
-
-            else:
-                _sc = self._match_score("img/check-l1.png")
-                _shot = self._save_debug_screen("checkline-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-l1.png จนหมดเวลาแล้วไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.85)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-            # Wait for and click the final checkbox after check-l1.
-            print(f"[{self.device_id}] [POPUP] Waiting for check-l4.png...")
-            check_l4_deadline = time.time() + 60
-            while time.time() < check_l4_deadline:
-                self._raw_capture()
-                if self.exists_in_cache("img/check-l4.png", similarity=0.8):
-                    print(f"[{self.device_id}] [POPUP] Found and clicking check-l4.png")
-                    self.click("img/check-l4.png", similarity=0.8)
-                    break
-                sleep(0.3)
-            else:
-                _sc = self._match_score("img/check-l4.png")
-                _shot = self._save_debug_screen("checkline-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-l4.png จนหมดเวลาแล้วไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
-
-            # 3. Wait for the confirmation button
-            print(f"[{self.device_id}] [POPUP] Waiting for check-ok1.png to finish...")
-            for _ in range(60):
-                self._raw_capture()
-                if self.exists_in_cache("img/check-ok1.png", similarity=0.8):
-                    self.click("img/check-ok1.png", similarity=0.8)
-                    print(f"[{self.device_id}] [POPUP] Checkline sequence complete!")
-                    sleep(0.3)
-                    break
-                sleep(0.3)
-            else:
-                _sc = self._match_score("img/check-ok1.png")
-                _shot = self._save_debug_screen("checkline-miss")
-                print(f"[{self.device_id}] [CHECKLINE] รอ check-ok1.png จนหมดเวลาแล้วไม่เจอ (คะแนนสูงสุด {_sc:.2f} / ต้องการ 0.80)"
-                      + (f" - เก็บภาพไว้ที่ {_shot}" if _shot else ""))
             return
 
         # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png
@@ -8853,8 +8718,8 @@ class RangerGearBot(threading.Thread):
 
             # ===== FLOATING POPUP CHECKS (กดแล้วทำงานต่อ) =====
             # checkline.png: ลำดับเช็คบล็อกพิเศษ
-            if not fixid_now and self.exists_in_cache("img/checkline.png"):
-                self.check_floating_popups()
+            if not fixid_now and self._has_checkline():
+                self.check_floating_popups(force=True)
                 continue
 
             # fixnetv2.png: เจอก็กด แล้วรอกด fixnetv2ok.png
