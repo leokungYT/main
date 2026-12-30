@@ -9,9 +9,11 @@ LGR Emu ExpressVPN Switcher (Fixnet1 Auto-Recovery Tool)
 """
 
 import concurrent.futures
+import gc
 import hashlib
 import json
 import os
+import queue
 import random
 import re
 import shutil
@@ -37,7 +39,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 CONFIG_PATH = os.path.join(BASE_DIR, "emu_expressvpn_config.json")
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -85,6 +87,26 @@ DEFAULT_COUNTRIES = (
 # ---------------------------------------------------------------------------
 # ADB & Device Discovery
 # ---------------------------------------------------------------------------
+def _disable_console_quick_edit():
+    """ปิด Windows Console QuickEdit Mode กันเผลอคลิกหน้าต่างดำแล้วค้างทั้งโปรแกรม"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        STD_INPUT_HANDLE = -10
+        ENABLE_QUICK_EDIT_MODE = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+        h = ctypes.windll.kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if not h or h == -1:
+            return
+        mode = ctypes.c_uint32()
+        if ctypes.windll.kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+            ctypes.windll.kernel32.SetConsoleMode(h, new_mode)
+    except Exception:
+        pass
+
+
 def find_adb_executable():
     candidates = [
         os.path.join(BASE_DIR, "adb", "adb.exe"),
@@ -361,20 +383,17 @@ def _decode_raw_screencap(buf):
         return None
 
 
-def capture_bgr(adb_cmd, device_id):
-    """จับหน้าจออีมูฯ คืน (bgr_orig, gray_960x540, orig_w, orig_h)"""
-    r = adb_run(adb_cmd, device_id, ["exec-out", "screencap", "-p"], timeout=15, binary=True)
+def capture_bgr(adb_cmd, device_id, need_bgr=True):
+    """จับหน้าจออีมูฯ (ลอง raw screencap ก่อน ลดภาระ PNG บน 17 จอ) คืน (bgr_orig, gray_960x540, orig_w, orig_h)"""
+    r = adb_run(adb_cmd, device_id, ["exec-out", "screencap"], timeout=12, binary=True)
     raw = r.stdout or b""
-    if len(raw) < 128:
-        r2 = adb_run(adb_cmd, device_id, ["exec-out", "screencap"], timeout=15, binary=True)
-        raw = r2.stdout or b""
-    if len(raw) < 128:
-        return None, None, 0, 0
-
-    bgr = _decode_raw_screencap(raw)
+    bgr = _decode_raw_screencap(raw) if len(raw) >= 128 else None
     if bgr is None:
-        arr = np.frombuffer(raw, np.uint8)
-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        r2 = adb_run(adb_cmd, device_id, ["exec-out", "screencap", "-p"], timeout=12, binary=True)
+        raw2 = r2.stdout or b""
+        if len(raw2) >= 128:
+            arr = np.frombuffer(raw2, np.uint8)
+            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if bgr is None:
         return None, None, 0, 0
 
@@ -385,7 +404,7 @@ def capture_bgr(adb_cmd, device_id):
         gray_norm = cv2.resize(gray, (BASE_W, BASE_H), interpolation=interp)
     else:
         gray_norm = gray
-    return bgr, gray_norm, ow, oh
+    return (bgr if need_bgr else None), gray_norm, ow, oh
 
 
 class TemplateMatcher:
@@ -1496,6 +1515,15 @@ class EmuExpressVpnApp(tk.Tk):
         self.monitoring = False
         self.stop_evt = threading.Event()
         self.mon_thread = None
+        self._ui_log_q = queue.Queue(maxsize=400)
+        self._ui_call_q = queue.Queue(maxsize=100)
+        self._ui_row_lock = threading.Lock()
+        self._ui_row_dirty = {}
+        self._ui_row_cache = {}
+        self._ui_banner_pending = None
+        self._ui_banner_last = None
+        self._switch_sem = threading.Semaphore(3)
+        self._last_gc_ts = time.time()
 
         cfg = self._load_cfg()
         saved_countries = str(cfg.get("countries", "") or "").strip()
@@ -1518,7 +1546,8 @@ class EmuExpressVpnApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         self.log(f"[INIT] ADB: {self.adb_cmd}")
-        self.after(200, self.scan_devices_async)
+        self.after(200, self._flush_ui_loop)
+        self.after(250, self.scan_devices_async)
 
     def _load_cfg(self):
         try:
@@ -1719,18 +1748,90 @@ class EmuExpressVpnApp(tk.Tk):
 
     def log(self, msg):
         ts = time.strftime("%H:%M:%S")
-        line = f"[{ts}] {msg}\n"
-
-        def _append():
-            self.log_box.configure(state="normal")
-            self.log_box.insert("end", line)
-            self.log_box.see("end")
-            self.log_box.configure(state="disabled")
-
+        line = f"[{ts}] {msg}"
         try:
-            self.after(0, _append)
+            if self._ui_log_q.full():
+                try:
+                    self._ui_log_q.get_nowait()
+                except Exception:
+                    pass
+            self._ui_log_q.put_nowait(line)
         except Exception:
             pass
+
+    def _enqueue_ui(self, fn):
+        try:
+            self._ui_call_q.put_nowait(fn)
+        except Exception:
+            pass
+
+    def _flush_ui_loop(self):
+        """ระบายคิว log / UI จาก main thread เท่านั้น (thread-safe + จำกัดบรรทัด log_box กันคอมค้าง)"""
+        try:
+            lines = []
+            while len(lines) < 80:
+                try:
+                    lines.append(self._ui_log_q.get_nowait())
+                except queue.Empty:
+                    break
+            if lines:
+                self.log_box.configure(state="normal")
+                self.log_box.insert("end", "\n".join(lines) + "\n")
+                total_lines = int(self.log_box.index("end-1c").split(".")[0])
+                if total_lines > 400:
+                    self.log_box.delete("1.0", f"{total_lines - 300}.0")
+                self.log_box.see("end")
+                self.log_box.configure(state="disabled")
+
+            for _ in range(30):
+                try:
+                    fn = self._ui_call_q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+            with self._ui_row_lock:
+                dirty = list(self._ui_row_dirty.keys())
+                self._ui_row_dirty.clear()
+                banner = self._ui_banner_pending
+                self._ui_banner_pending = None
+
+            if banner is not None and banner != self._ui_banner_last:
+                self._ui_banner_last = banner
+                self.status_banner_var.set(banner)
+
+            for dev in dirty:
+                row = self.device_rows.get(dev)
+                st = self.dev_stats.get(dev)
+                if not row or not st:
+                    continue
+                st_txt = str(st.get("state", ""))
+                st_col = st.get("state_color") or self.FG
+                info_txt = str(st.get("info", "-"))[:26]
+                hits_txt = str(st.get("hits", 0))
+                sw_txt = str(st.get("switches", 0))
+                prev = self._ui_row_cache.get(dev, {})
+                if prev.get("st") != (st_txt, st_col):
+                    row["status"].configure(text=st_txt, fg=st_col)
+                if prev.get("info") != info_txt:
+                    row["info"].configure(text=info_txt)
+                if prev.get("hits") != hits_txt:
+                    row["hits"].configure(text=hits_txt)
+                if prev.get("sw") != sw_txt:
+                    row["sw"].configure(text=sw_txt)
+                self._ui_row_cache[dev] = {
+                    "st": (st_txt, st_col), "info": info_txt, "hits": hits_txt, "sw": sw_txt,
+                }
+        except Exception:
+            pass
+        if not self.stop_evt.is_set():
+            try:
+                self.after(250, self._flush_ui_loop)
+            except Exception:
+                pass
 
     def _toggle_all(self, val):
         for info in self.device_rows.values():
@@ -1741,6 +1842,7 @@ class EmuExpressVpnApp(tk.Tk):
         for child in self.rows_frame.winfo_children():
             child.destroy()
         self.device_rows.clear()
+        self._ui_row_cache.clear()
         self.devices = list(devices)
 
         if not devices:
@@ -1785,25 +1887,17 @@ class EmuExpressVpnApp(tk.Tk):
             }
 
     def _update_row_ui(self, dev, state=None, state_color=None, info_text=None):
-        st = self.dev_stats.get(dev, {})
-        row = self.device_rows.get(dev)
-        if not row:
-            return
-
-        def _apply():
+        with self._ui_row_lock:
+            st = self.dev_stats.setdefault(dev, {
+                "hits": 0, "streak": 0, "switches": 0, "cooldown_until": 0.0,
+                "state": "รอเช็ค", "info": "-",
+            })
             if state is not None:
                 st["state"] = state
-                row["status"].configure(text=state, fg=state_color or self.FG)
+                st["state_color"] = state_color or self.FG
             if info_text is not None:
-                st["info"] = info_text
-                row["info"].configure(text=str(info_text)[:26])
-            row["hits"].configure(text=str(st.get("hits", 0)))
-            row["sw"].configure(text=str(st.get("switches", 0)))
-
-        try:
-            self.after(0, _apply)
-        except Exception:
-            pass
+                st["info"] = str(info_text)[:26]
+            self._ui_row_dirty[dev] = True
 
     def _current_opts(self):
         countries = [c.strip() for c in self.countries_var.get().split(",") if c.strip()]
@@ -1840,7 +1934,7 @@ class EmuExpressVpnApp(tk.Tk):
         def _work():
             devs = scan_mumu_devices(self.adb_cmd)
             self.log(f"[ADB] พบ {len(devs)} จอ: {', '.join(devs) if devs else 'ไม่มี'}")
-            self.after(0, lambda: self._rebuild_device_rows(devs))
+            self._enqueue_ui(lambda d=devs: self._rebuild_device_rows(d))
 
         threading.Thread(target=_work, daemon=True).start()
 
@@ -1850,18 +1944,19 @@ class EmuExpressVpnApp(tk.Tk):
         self._update_row_ui(dev, state="กำลังสลับ...", state_color=self.ORANGE)
 
         def _work():
-            ok, info = self.evpn.switch_vpn(
-                dev,
-                mode=opts["mode"],
-                country_list=opts["countries"],
-                random_pick=opts["random_pick"],
-                restart_game=opts["restart_game"],
-                auto_retry=opts["auto_retry"],
-                require_confirm=opts["require_confirm"],
-                reset_app=opts["reset_evpn"],
-                progress_cb=lambda s, i: self._update_row_ui(dev, state=s, state_color=self.ORANGE, info_text=i),
-                reason=reason,
-            )
+            with self._switch_sem:
+                ok, info = self.evpn.switch_vpn(
+                    dev,
+                    mode=opts["mode"],
+                    country_list=opts["countries"],
+                    random_pick=opts["random_pick"],
+                    restart_game=opts["restart_game"],
+                    auto_retry=opts["auto_retry"],
+                    require_confirm=opts["require_confirm"],
+                    reset_app=opts["reset_evpn"],
+                    progress_cb=lambda s, i: self._update_row_ui(dev, state=s, state_color=self.ORANGE, info_text=i),
+                    reason=reason,
+                )
             st = self.dev_stats.setdefault(dev, {"hits": 0, "streak": 0, "switches": 0, "cooldown_until": 0.0})
             st["switches"] = st.get("switches", 0) + 1
             st["streak"] = 0
@@ -1919,10 +2014,10 @@ class EmuExpressVpnApp(tk.Tk):
             found = self.evpn.scan_available_countries(dev)
             if found:
                 joined = ", ".join(found)
-                def _apply():
-                    self.countries_var.set(joined)
+                def _apply(j=joined):
+                    self.countries_var.set(j)
                     self._save_cfg()
-                self.after(0, _apply)
+                self._enqueue_ui(_apply)
                 self.log(f"[{dev}] [COUNTRY-SCAN] ✓ ดึงประเทศที่มีจริงได้ {len(found)} ประเทศ: {', '.join(found[:12])}{'...' if len(found) > 12 else ''}")
             else:
                 self.log(f"[{dev}] [COUNTRY-SCAN] ⚠️ ดึงรายชื่อประเทศจาก UI ไม่สำเร็จ — ใช้รายชื่อมาตรฐานในช่องแทน")
@@ -1980,18 +2075,16 @@ class EmuExpressVpnApp(tk.Tk):
         now = time.time()
         if self.evpn.lock_for(dev).locked():
             return
-        if now < st.get("cooldown_until", 0.0):
+        if now < st.get("cooldown_until", 0.0) or now < st.get("backoff_until", 0.0):
             return
 
-        # ถ้า ExpressVPN กำลังเปิดค้างหน้าจออยู่ อย่าจับว่าเป็น fixnet1
-        evpn_pkg = self.evpn.pkg_for(dev)
-        fg = get_foreground_package(self.adb_cmd, dev)
-        if fg == evpn_pkg:
-            return
-
-        _, gray, _, _ = capture_bgr(self.adb_cmd, dev)
+        _, gray, _, _ = capture_bgr(self.adb_cmd, dev, need_bgr=False)
         if gray is None:
+            st["cap_fail"] = st.get("cap_fail", 0) + 1
+            if st["cap_fail"] >= 3:
+                st["backoff_until"] = time.time() + 20.0
             return
+        st["cap_fail"] = 0
 
         templates = ["img/fixnet1.png"]
         if opts["include_v3"]:
@@ -2007,6 +2100,10 @@ class EmuExpressVpnApp(tk.Tk):
                 break
 
         if matched_tpl:
+            # ตรวจซ้ำเฉพาะตอนเจอภาพ ว่าไม่ได้ค้างอยู่ในหน้า ExpressVPN เอง (ไม่ต้องยิง dumpsys ทุกรอบ)
+            evpn_pkg = self.evpn.pkg_for(dev)
+            if get_foreground_package(self.adb_cmd, dev) == evpn_pkg:
+                return
             st["hits"] = st.get("hits", 0) + 1
             st["streak"] = st.get("streak", 0) + 1
             self.log(f"[{dev}] [DETECT] พบ {matched_tpl} (score {matched_score:.2f}, streak {st['streak']}/{opts['hit_threshold']})")
@@ -2020,14 +2117,19 @@ class EmuExpressVpnApp(tk.Tk):
                 st["streak"] = 0
 
     def _monitor_loop(self):
-        while self.monitoring and not self.stop_evt.is_set():
-            opts = self._current_opts()
-            targets = [d for d, info in self.device_rows.items() if info["var"].get()]
-            if targets:
-                self.after(0, lambda n=len(targets): self.status_banner_var.set(f"● กำลังเฝ้า fixnet1 ({n} จอ)"))
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(targets))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            while self.monitoring and not self.stop_evt.is_set():
+                opts = self._current_opts()
+                targets = [d for d, info in self.device_rows.items() if info["var"].get()]
+                if targets:
+                    with self._ui_row_lock:
+                        self._ui_banner_pending = f"● กำลังเฝ้า fixnet1 ({len(targets)} จอ)"
                     list(ex.map(lambda d: self._scan_one_device(d, opts), targets))
-            self.stop_evt.wait(opts["poll_sec"])
+                now = time.time()
+                if now - self._last_gc_ts >= 120.0:
+                    self._last_gc_ts = now
+                    gc.collect()
+                self.stop_evt.wait(opts["poll_sec"])
 
     def on_closing(self):
         self.monitoring = False
@@ -2037,5 +2139,6 @@ class EmuExpressVpnApp(tk.Tk):
 
 
 if __name__ == "__main__":
+    _disable_console_quick_edit()
     app = EmuExpressVpnApp()
     app.mainloop()
