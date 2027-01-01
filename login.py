@@ -3972,7 +3972,9 @@ if GUI_AVAILABLE:
             ctk.CTkFrame(scroll_frame, height=2, fg_color="gray30").pack(fill="x", pady=10)
             ctk.CTkLabel(scroll_frame, text="📦 ตั้งค่ากล่อง", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(5, 5), anchor="w")
             
-            box_settings = self.cfg.get("box_settings", {})
+            box_settings = self.cfg.get("box_settings")
+            if not isinstance(box_settings, dict):
+                box_settings = {}
             self.box_first_round = ctk.BooleanVar(value=bool(box_settings.get("first_round", 1)))
             self.box_second_round = ctk.BooleanVar(value=bool(box_settings.get("second_round", 1)))
             
@@ -4121,8 +4123,9 @@ if GUI_AVAILABLE:
         
         def load_config(self):
             try:
-                if os.path.exists('configmain.json'):
-                    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json"), 'r', encoding='utf-8') as f:
+                cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
+                if os.path.exists(cfg_path):
+                    with open(cfg_path, 'r', encoding='utf-8') as f:
                         return json.load(f)
             except Exception as e:
                 print(f"Error loading config: {e}")
@@ -4173,7 +4176,7 @@ if GUI_AVAILABLE:
                 for key, var in self.vars.items():
                     self.cfg[key] = 1 if var.get() else 0
                 
-                if "box_settings" not in self.cfg:
+                if not isinstance(self.cfg.get("box_settings"), dict):
                     self.cfg["box_settings"] = {}
                 self.cfg["box_settings"]["first_round"] = 1 if self.box_first_round.get() else 0
                 self.cfg["box_settings"]["second_round"] = 1 if self.box_second_round.get() else 0
@@ -4379,8 +4382,9 @@ if GUI_AVAILABLE:
         
         def load_config(self):
             try:
-                if os.path.exists('configmain.json'):
-                    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json"), 'r', encoding='utf-8') as f:
+                cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configmain.json")
+                if os.path.exists(cfg_path):
+                    with open(cfg_path, 'r', encoding='utf-8') as f:
                         return json.load(f)
             except Exception as e:
                 print(f"Error loading config: {e}")
@@ -10278,9 +10282,16 @@ class RangerGearBot(threading.Thread):
             return device.exists_in_cache(f'img/{name}')
 
         def finish_shopgacha():
-            if swap_shop_enabled:
-                # เปิด swap_shop คู่กัน - รัว BACK (KEYCODE_BACK) จนเจอ cancel เหมือน event แล้วไป swap_shop
-                print(f"[{device.device_id}] เปิด swap_shop คู่กัน - รัว BACK จนเจอ cancel แล้วไป swap_shop")
+            _box_cfg = config.get("box_settings")
+            _need_lobby_after_shop = (
+                swap_shop_enabled
+                or (isinstance(_box_cfg, dict) and bool(_box_cfg.get("second_round")))
+                or bool(config.get("find_ranger"))
+                or bool(config.get("check-gear") or config.get("ruby-gear200") or config.get("random-gear"))
+            )
+            if _need_lobby_after_shop:
+                # เปิด swap_shop หรือมีงานต่อหลัง shopgacha (เช่น รับกล่องรอบ 2) -> รัว BACK (KEYCODE_BACK) จนเจอ cancel แล้วกลับ Lobby
+                print(f"[{device.device_id}] มีงานต่อหลัง shopgacha - รัว BACK จนเจอ cancel แล้วกลับ Lobby")
                 back_press_count = 0
                 device.capture_screen()
                 while True:
@@ -14890,6 +14901,182 @@ class RangerGearBot(threading.Thread):
                 
         return found_gears
 
+    def process_box_round(self, round_num=1):
+        """รับของใน Gift Box (รองรับทั้ง ACCEPT ALL และปุ่ม ACCEPT รายชิ้น เช่น Lucky Bag)"""
+        tag = f"BOX-R{round_num}"
+        _OK_TEMPLATES = (
+            ("img/box3.png", 0.85),
+            ("img/box4.png", 0.85),
+            ("img/acceptfix.png", 0.85),
+            ("img/fixbox.png", 0.85),
+            ("img/accept1.png", 0.85),
+            ("img/fixok.png", 0.88),
+        )
+
+        def _find_any_ok():
+            for _p, _s in _OK_TEMPLATES:
+                _pos = self._find_in_screen(_p, similarity=_s)
+                if _pos is not None:
+                    return _p, _pos
+            return None, None
+
+        def _dismiss_ok_popups(wait_sec=4.0, max_clicks=3, first_pause=0.0):
+            if first_pause > 0:
+                sleep(first_pause)
+            clicks = 0
+            deadline = time.time() + wait_sec
+            while clicks < max_clicks and time.time() < deadline:
+                if getattr(self, "_need_restart", False) or self._app_is_gone():
+                    return "restart"
+                self.capture_screen()
+                self.check_floating_popups()
+                ok_name, ok_pos = _find_any_ok()
+                if ok_pos is not None:
+                    print(f"[{self.device_id}] [{tag}] กด OK ({os.path.basename(ok_name)})")
+                    self.click(ok_pos)
+                    clicks += 1
+                    sleep(1.0 if clicks == 1 else 0.8)
+                    deadline = time.time() + 2.0
+                    continue
+                if clicks > 0:
+                    break
+                sleep(0.35)
+            return clicks
+
+        def _close_box():
+            for _ in range(5):
+                self.capture_screen()
+                if (self.exists_in_cache("img/box1.png", similarity=0.82)
+                        or self.exists_in_cache("img/gacha.png", similarity=0.85)) \
+                        and not self.exists_in_cache("img/box5.png", similarity=0.88):
+                    return "success"
+                ok_name, ok_pos = _find_any_ok()
+                if ok_pos is not None:
+                    self.click(ok_pos)
+                    sleep(0.8)
+                    continue
+                if self.exists_in_cache("img/box5.png", similarity=0.88):
+                    print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box5.png)")
+                    self.click("img/box5.png", similarity=0.88)
+                    sleep(0.8)
+                    continue
+                if self.exists_in_cache("img/box6.png", similarity=0.88):
+                    print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box6.png)")
+                    self.click("img/box6.png", similarity=0.88)
+                    sleep(0.8)
+                    continue
+                sleep(0.4)
+            return "success"
+
+        # 1) เปิดกล่อง (box1.png)
+        self.capture_screen()
+        if not self.exists_in_cache("img/box1.png", similarity=0.82):
+            _st = _dismiss_ok_popups(wait_sec=1.5, max_clicks=2)
+            if _st == "restart":
+                return "restart"
+            self.capture_screen()
+            if self.exists_in_cache("img/box5.png", similarity=0.88) and not self.exists_in_cache("img/box1.png", similarity=0.82):
+                self.click("img/box5.png", similarity=0.88)
+                sleep(0.8)
+
+        opened = False
+        open_deadline = time.time() + 10
+        while time.time() < open_deadline:
+            if getattr(self, "_need_restart", False) or self._app_is_gone():
+                return "restart"
+            self.capture_screen()
+            self.check_floating_popups()
+            err = self.check_error_images()
+            if err in ("fixcak", "fixbug", "unkhow", "icon"):
+                return "restart"
+            if err == "kaiby":
+                self.clear_and_restart()
+                sleep(2)
+                return "kaiby"
+            if self.exists_in_cache("img/box1.png", similarity=0.82):
+                print(f"[{self.device_id}] [{tag}] กดเปิดกล่อง (box1.png)")
+                self.click("img/box1.png", similarity=0.82)
+                opened = True
+                break
+            sleep(0.5)
+
+        if not opened:
+            print(f"[{self.device_id}] [{tag}] ไม่พบ box1.png - ข้าม")
+            return "skip"
+
+        # 2) รอกล่องโหลดเสร็จ: เจอ ACCEPT ALL (box2), ACCEPT รายชิ้น (accept), หรือกล่องว่าง (end_box)
+        print(f"[{self.device_id}] [{tag}] รอกล่องโหลด (box2 / accept / end_box)...")
+        box_state = None
+        load_deadline = time.time() + 20
+        while time.time() < load_deadline:
+            if getattr(self, "_need_restart", False) or self._app_is_gone():
+                return "restart"
+            self._raw_capture()
+            if self.exists_in_cache("img/box2.png", similarity=0.85):
+                box_state = "accept_all"
+                break
+            if self.exists_in_cache("img/accept.png", similarity=0.85):
+                box_state = "accept_single"
+                break
+            if self.exists_in_cache("img/end_box.png", similarity=0.85):
+                box_state = "empty"
+                break
+            sleep(0.3)
+
+        if box_state in (None, "empty"):
+            print(f"[{self.device_id}] [{tag}] กล่องว่างหรือไม่พบปุ่มรับ ({box_state or 'timeout'}) - ปิดกล่อง")
+            return _close_box()
+
+        # 3) กด ACCEPT ALL (box2.png) ถ้ามี
+        if box_state == "accept_all":
+            print(f"[{self.device_id}] [{tag}] พบ ACCEPT ALL (box2.png) -> กดรับทั้งหมด")
+            self.click("img/box2.png", similarity=0.85)
+            st = _dismiss_ok_popups(wait_sec=8.0, max_clicks=3, first_pause=0.6)
+            if st == "restart":
+                return "restart"
+            sleep(0.6)
+
+        # 4) กดปุ่ม ACCEPT รายชิ้น (img/accept.png) เช่น Lucky Bag(+1), Switch Material Box ฯลฯ
+        spot_clicks = {}
+        accepted_singles = 0
+        scrolled_once = False
+        accept_deadline = time.time() + 60
+        while accepted_singles < 20 and time.time() < accept_deadline:
+            if getattr(self, "_need_restart", False) or self._app_is_gone():
+                return "restart"
+            self.capture_screen()
+            self.check_floating_popups()
+            if self.exists_in_cache("img/end_box.png", similarity=0.85):
+                break
+            ok_name, ok_pos = _find_any_ok()
+            if ok_pos is not None:
+                self.click(ok_pos)
+                sleep(0.8)
+                continue
+            acc_pos = self._find_in_screen("img/accept.png", similarity=0.85)
+            if acc_pos is None:
+                if accepted_singles > 0 and not scrolled_once:
+                    scrolled_once = True
+                    self.swipe(580, 360, 580, 200, 350)
+                    sleep(0.7)
+                    continue
+                break
+            spot_key = (acc_pos[0] // 20, acc_pos[1] // 20)
+            spot_clicks[spot_key] = spot_clicks.get(spot_key, 0) + 1
+            if spot_clicks[spot_key] > 2:
+                print(f"[{self.device_id}] [{tag}] ปุ่ม ACCEPT ที่ {acc_pos} กดซ้ำไม่หาย - หยุดรับรายชิ้น")
+                break
+            accepted_singles += 1
+            print(f"[{self.device_id}] [{tag}] กด ACCEPT รายชิ้น ({accepted_singles}) ที่ {acc_pos}")
+            self.click(acc_pos)
+            st = _dismiss_ok_popups(wait_sec=4.0, max_clicks=3, first_pause=0.7)
+            if st == "restart":
+                return "restart"
+            sleep(0.4)
+
+        # 5) ปิดกล่องกลับ Lobby ให้เรียบร้อย
+        return _close_box()
+
     def handle_post_login_tasks(self):
         """Perform additional tasks after reaching the lobby (Boxes, 7-Day, etc.)"""
         print(f"[{self.device_id}] Starting Post-Login Tasks...")
@@ -14903,13 +15090,13 @@ class RangerGearBot(threading.Thread):
             pass
         
         # Helper to check first image with timeout
-        def check_task_available(img_name, timeout=8):
+        def check_task_available(img_name, timeout=8, similarity=0.95):
             start = time.time()
             while time.time() - start < timeout:
                 if getattr(self, "_need_restart", False) or self._app_is_gone():
                     return "restart"
                 self.capture_screen()
-                if self.exists_in_cache(img_name): return True
+                if self.exists_in_cache(img_name, similarity=similarity): return True
                 sleep(1)
             return False
 
@@ -14947,14 +15134,17 @@ class RangerGearBot(threading.Thread):
                 print(f"[{self.device_id}] 7-Day icon not found, skipping.")
 
         # 2. Open Gift Boxes (Round 1)
-        box_cfg = self.cfg.get("box_settings", {})
+        box_cfg = self.cfg.get("box_settings")
+        if not isinstance(box_cfg, dict):
+            box_cfg = {}
         if box_cfg.get("first_round"):
             print(f"[{self.device_id}] Task Check: Opening Boxes (Round 1)...")
-            # Usually box icon is always there or we can just try once
-            if check_task_available("img/box1.png"):
-                self.process_sequence(self.box_seq)
-            else:
-                print(f"[{self.device_id}] Box icon not found, skipping.")
+            _r1 = self.process_box_round(round_num=1)
+            if _r1 == "restart":
+                self._need_restart = True
+                return "restart"
+            if _r1 == "kaiby":
+                return "kaiby"
 
         # 3. LEONARD Gacha Shop
         if self.cfg.get("shopgacha"):
@@ -15034,10 +15224,12 @@ class RangerGearBot(threading.Thread):
         # 5. Open Gift Boxes (Round 2)
         if box_cfg.get("second_round"):
             print(f"[{self.device_id}] Task Check: Opening Boxes (Round 2)...")
-            if check_task_available("img/box1.png"):
-                self.process_sequence(self.box_seq)
-            else:
-                print(f"[{self.device_id}] Box icon (Round 2) not found, skipping.")
+            _r2 = self.process_box_round(round_num=2)
+            if _r2 == "restart":
+                self._need_restart = True
+                return "restart"
+            if _r2 == "kaiby":
+                return "kaiby"
             
         # 6. Gear / Ruby Gacha / Check Gear (Placeholders)
         if self.cfg.get("ruby-gear200") or self.cfg.get("random-gear") or self.cfg.get("check-gear"):
@@ -15787,8 +15979,16 @@ class RangerGearBot(threading.Thread):
 
             print(f"[{self.device_id}] Waiting for {item}...")
             start_wait = time.time()
-            # ขั้นเปิดกล่อง: ไม่พักเลย (กดตามรูปที่เห็นอยู่แล้ว ไม่มีทางกดผิด) - จังหวะมาจากเวลาจับจออย่างเดียว
-            _nodelay = isinstance(item, str) and item.startswith(("box", "end_box"))
+            _is_box_item = isinstance(item, str) and item.startswith(("box", "end_box"))
+            # ปรับ threshold เฉพาะขั้นกล่อง: box1.png มีป้าย NEW ติดขอบ ถ้าเปิดรอบแรกแล้วป้ายหายคะแนนจะตกจาก 0.95
+            if item == 'box1.png':
+                _item_sim = 0.82
+            elif item in ('box5.png', 'box6.png'):
+                _item_sim = 0.88
+            elif _is_box_item:
+                _item_sim = 0.85
+            else:
+                _item_sim = 0.95
             
             # Custom timeout for specific images
             item_timeout = 180
@@ -15807,7 +16007,14 @@ class RangerGearBot(threading.Thread):
                 self.capture_screen() # Ensure screen is captured before checking errors
 
                 # หาปุ่มของขั้นนี้ก่อน เจอแล้วกดทันที (เร็วแบบ fixnet1) - ไม่ต้องไล่เช็คป๊อปอัพ/error หลายสิบรูปก่อน
-                pos = self._find_in_screen(img_path)
+                pos = self._find_in_screen(img_path, similarity=_item_sim)
+                if not pos and item == 'box6.png':
+                    # ถ้ายังมีป๊อปอัพ OK (box4) ค้างก่อนปิดกล่อง ให้กดเคลียร์ก่อน
+                    _extra_ok = self._find_in_screen("img/box4.png", similarity=0.85)
+                    if _extra_ok:
+                        self.click(_extra_ok)
+                        sleep(0.8)
+                        continue
                 if not pos:
                     # ยังไม่เจอ -> เคลียร์ป๊อปอัพลอยทุก 3 รอบ + เช็ค error ทุกรอบ (ของเดิม)
                     self._seq_round = getattr(self, "_seq_round", 0) + 1
@@ -15843,7 +16050,12 @@ class RangerGearBot(threading.Thread):
                 if pos:
                     print(f"[{self.device_id}] Found {item}, clicking...")
                     self.click(pos)
-                    if not _nodelay:
+                    if item == 'box3.png':
+                        # รอให้ popup ยืนยันรับของปิดและ popup แจ้งผล (box4) เด้งขึ้นก่อน กันกดปุ่ม OK เดิมซ้ำ
+                        sleep(1.2)
+                    elif item in ('box2.png', 'box4.png', 'box5.png', 'box6.png'):
+                        sleep(0.8)
+                    elif not _is_box_item:
                         sleep(0.8) # Fast transition for images
 
                     # === SPECIAL CASE: box1.png logic ===
@@ -15853,11 +16065,11 @@ class RangerGearBot(threading.Thread):
                         wait_box_started = time.time()
                         while time.time() - wait_box_started < 20:
                             self._raw_capture()
-                            if self.exists_in_cache("img/box2.png"):
+                            if self.exists_in_cache("img/box2.png", similarity=0.85):
                                 print(f"[{self.device_id}] [BOX] box2.png detected. Proceeding...")
                                 found_cont = True
                                 break
-                            if self.exists_in_cache("img/end_box.png"):
+                            if self.exists_in_cache("img/end_box.png", similarity=0.85):
                                 print(f"[{self.device_id}] [BOX] end_box.png detected. Stopping box sequence.")
                                 # We don't set found_cont=True because we want to jump to box5
                                 break
@@ -15868,14 +16080,28 @@ class RangerGearBot(threading.Thread):
                             _b5_end = time.time() + 10      # รอ box5 ได้ 10 วิจริง (ไม่นับรอบ - ไม่พักระหว่างจับจอ)
                             while time.time() < _b5_end:
                                 self._raw_capture()
-                                if self.exists_in_cache("img/box5.png"):
-                                    self.click("img/box5.png")
+                                if self.exists_in_cache("img/box5.png", similarity=0.88):
+                                    self.click("img/box5.png", similarity=0.88)
                                     print(f"[{self.device_id}] [BOX] Clicked box5.png")
+                                    sleep(0.8)
                                     break
                             return "success" # Exit this sequence early
 
+                    if item == 'box5.png':
+                        # ถ้าปิดกล่องกลับมาหน้า Lobby แล้ว จบรอบทันที (ไม่ต้องรอ box6/end_box ให้เสียเวลา 10 วิ)
+                        self.capture_screen()
+                        if self.exists_in_cache("img/box1.png", similarity=0.82) or self.exists_in_cache("img/gacha.png", similarity=0.85):
+                            return "success"
+
+                    if item == 'end_box.png':
+                        self.capture_screen()
+                        if self.exists_in_cache("img/box5.png", similarity=0.88):
+                            self.click("img/box5.png", similarity=0.88)
+                            sleep(0.8)
+                        return "success"
+
                     break
-                if not _nodelay:
+                if not _is_box_item:
                     sleep(self.loop_delay(0.5)) # Fast loop search (was 0.5)
 
         return "success"
