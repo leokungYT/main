@@ -14905,13 +14905,74 @@ class RangerGearBot(threading.Thread):
         """รับของใน Gift Box (รองรับทั้ง ACCEPT ALL และปุ่ม ACCEPT รายชิ้น เช่น Lucky Bag)"""
         tag = f"BOX-R{round_num}"
         _OK_TEMPLATES = (
-            ("img/box3.png", 0.85),
-            ("img/box4.png", 0.85),
-            ("img/acceptfix.png", 0.85),
-            ("img/fixbox.png", 0.85),
-            ("img/accept1.png", 0.85),
-            ("img/fixok.png", 0.88),
+            ("img/box3.png", 0.80),
+            ("img/box4.png", 0.80),
+            ("img/acceptfix.png", 0.80),
+            ("img/fixbox.png", 0.80),
+            ("img/accept1.png", 0.80),
+            ("img/fixok.png", 0.82),
         )
+
+        def _find_box_icon():
+            pos = self._find_in_screen("img/box1.png", similarity=0.76)
+            if pos is not None:
+                return pos
+            # Fallback: ใช้ส่วนล่างของ box1.png (ตัดป้าย NEW มุมขวาบนออก) กันกรณีป้าย NEW หายหลังรับรอบแรก
+            if self._screen is not None:
+                tmpl = self._get_template("img/box1.png")
+                if tmpl is not None and tmpl.shape[0] > 24:
+                    screen, tmpl_s = self._screen_for(tmpl)
+                    if screen is not None:
+                        sub_t = tmpl_s[18:, :]
+                        th, tw = sub_t.shape[:2]
+                        if screen.shape[0] >= th and screen.shape[1] >= tw:
+                            res = cv2.matchTemplate(screen, sub_t, cv2.TM_CCOEFF_NORMED)
+                            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                            if max_val >= 0.78:
+                                return (max_loc[0] + tw // 2, max_loc[1] + th // 2)
+            return None
+
+        def _find_accept_btn():
+            # 1) Template img/accept.png (ขยายช่วง threshold ลงมา 0.72 + เช็คโซนคอลัมน์ปุ่มขวาของ Gift Box)
+            pos = self._find_in_screen("img/accept.png", similarity=0.72)
+            if pos is not None and pos[0] >= 560:
+                return pos
+            # 1b) ลอง scale 1.05x เผื่อปุ่มจริงในกล่องใหญ่กว่า template เล็กน้อย
+            if self._screen is not None:
+                tmpl = self._get_template("img/accept.png")
+                if tmpl is not None:
+                    screen, tmpl_s = self._screen_for(tmpl)
+                    if screen is not None:
+                        nh = max(10, int(round(tmpl_s.shape[0] * 1.06)))
+                        nw = max(20, int(round(tmpl_s.shape[1] * 1.06)))
+                        if screen.shape[0] >= nh and screen.shape[1] >= nw:
+                            t_scaled = cv2.resize(tmpl_s, (nw, nh))
+                            res = cv2.matchTemplate(screen, t_scaled, cv2.TM_CCOEFF_NORMED)
+                            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                            if max_val >= 0.74 and (max_loc[0] + nw // 2) >= 560:
+                                return (max_loc[0] + nw // 2, max_loc[1] + nh // 2)
+            # 2) Color fallback (เฉพาะตอนเห็น X ปิดกล่อง box5.png = อยู่ใน Gift Box แน่นอน)
+            img_c = self._screen_color
+            if img_c is not None and self.exists_in_cache("img/box5.png", similarity=0.82):
+                try:
+                    sh, sw = img_c.shape[:2]
+                    x0, x1 = min(600, sw), min(800, sw)
+                    y0, y1 = min(130, sh), min(420, sh)
+                    if x1 - x0 > 40 and y1 - y0 > 40:
+                        hsv = cv2.cvtColor(img_c[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+                        mask = cv2.inRange(hsv, (40, 130, 110), (85, 255, 255))
+                        num, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+                        hits = []
+                        for i in range(1, num):
+                            bw, bh, area = int(stats[i][2]), int(stats[i][3]), int(stats[i][4])
+                            if 60 <= bw <= 145 and 22 <= bh <= 55 and area >= 700:
+                                hits.append((int(y0 + centroids[i][1]), int(x0 + centroids[i][0])))
+                        if hits:
+                            hits.sort()
+                            return (hits[0][1], hits[0][0])
+                except Exception:
+                    pass
+            return None
 
         def _find_any_ok():
             for _p, _s in _OK_TEMPLATES:
@@ -14946,23 +15007,23 @@ class RangerGearBot(threading.Thread):
         def _close_box():
             for _ in range(5):
                 self.capture_screen()
-                if (self.exists_in_cache("img/box1.png", similarity=0.82)
+                if (_find_box_icon() is not None
                         or self.exists_in_cache("img/gacha.png", similarity=0.85)) \
-                        and not self.exists_in_cache("img/box5.png", similarity=0.88):
+                        and not self.exists_in_cache("img/box5.png", similarity=0.82):
                     return "success"
                 ok_name, ok_pos = _find_any_ok()
                 if ok_pos is not None:
                     self.click(ok_pos)
                     sleep(0.8)
                     continue
-                if self.exists_in_cache("img/box5.png", similarity=0.88):
+                if self.exists_in_cache("img/box5.png", similarity=0.82):
                     print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box5.png)")
-                    self.click("img/box5.png", similarity=0.88)
+                    self.click("img/box5.png", similarity=0.82)
                     sleep(0.8)
                     continue
-                if self.exists_in_cache("img/box6.png", similarity=0.88):
+                if self.exists_in_cache("img/box6.png", similarity=0.82):
                     print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box6.png)")
-                    self.click("img/box6.png", similarity=0.88)
+                    self.click("img/box6.png", similarity=0.82)
                     sleep(0.8)
                     continue
                 sleep(0.4)
@@ -14970,13 +15031,13 @@ class RangerGearBot(threading.Thread):
 
         # 1) เปิดกล่อง (box1.png)
         self.capture_screen()
-        if not self.exists_in_cache("img/box1.png", similarity=0.82):
+        if _find_box_icon() is None:
             _st = _dismiss_ok_popups(wait_sec=1.5, max_clicks=2)
             if _st == "restart":
                 return "restart"
             self.capture_screen()
-            if self.exists_in_cache("img/box5.png", similarity=0.88) and not self.exists_in_cache("img/box1.png", similarity=0.82):
-                self.click("img/box5.png", similarity=0.88)
+            if self.exists_in_cache("img/box5.png", similarity=0.82) and _find_box_icon() is None:
+                self.click("img/box5.png", similarity=0.82)
                 sleep(0.8)
 
         opened = False
@@ -14993,9 +15054,10 @@ class RangerGearBot(threading.Thread):
                 self.clear_and_restart()
                 sleep(2)
                 return "kaiby"
-            if self.exists_in_cache("img/box1.png", similarity=0.82):
+            box1_pos = _find_box_icon()
+            if box1_pos is not None:
                 print(f"[{self.device_id}] [{tag}] กดเปิดกล่อง (box1.png)")
-                self.click("img/box1.png", similarity=0.82)
+                self.click(box1_pos)
                 opened = True
                 break
             sleep(0.5)
@@ -15012,13 +15074,13 @@ class RangerGearBot(threading.Thread):
             if getattr(self, "_need_restart", False) or self._app_is_gone():
                 return "restart"
             self._raw_capture()
-            if self.exists_in_cache("img/box2.png", similarity=0.85):
+            if self.exists_in_cache("img/box2.png", similarity=0.80):
                 box_state = "accept_all"
                 break
-            if self.exists_in_cache("img/accept.png", similarity=0.85):
+            if _find_accept_btn() is not None:
                 box_state = "accept_single"
                 break
-            if self.exists_in_cache("img/end_box.png", similarity=0.85):
+            if self.exists_in_cache("img/end_box.png", similarity=0.80):
                 box_state = "empty"
                 break
             sleep(0.3)
@@ -15030,13 +15092,13 @@ class RangerGearBot(threading.Thread):
         # 3) กด ACCEPT ALL (box2.png) ถ้ามี
         if box_state == "accept_all":
             print(f"[{self.device_id}] [{tag}] พบ ACCEPT ALL (box2.png) -> กดรับทั้งหมด")
-            self.click("img/box2.png", similarity=0.85)
+            self.click("img/box2.png", similarity=0.80)
             st = _dismiss_ok_popups(wait_sec=8.0, max_clicks=3, first_pause=0.6)
             if st == "restart":
                 return "restart"
-            sleep(0.6)
+            sleep(0.8)
 
-        # 4) กดปุ่ม ACCEPT รายชิ้น (img/accept.png) เช่น Lucky Bag(+1), Switch Material Box ฯลฯ
+        # 4) กดปุ่ม ACCEPT รายชิ้น (Lucky Bag(+1), Switch Material Box ฯลฯ)
         spot_clicks = {}
         accepted_singles = 0
         scrolled_once = False
@@ -15046,14 +15108,14 @@ class RangerGearBot(threading.Thread):
                 return "restart"
             self.capture_screen()
             self.check_floating_popups()
-            if self.exists_in_cache("img/end_box.png", similarity=0.85):
+            if self.exists_in_cache("img/end_box.png", similarity=0.80):
                 break
             ok_name, ok_pos = _find_any_ok()
             if ok_pos is not None:
                 self.click(ok_pos)
                 sleep(0.8)
                 continue
-            acc_pos = self._find_in_screen("img/accept.png", similarity=0.85)
+            acc_pos = _find_accept_btn()
             if acc_pos is None:
                 if accepted_singles > 0 and not scrolled_once:
                     scrolled_once = True
