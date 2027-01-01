@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.0"
+BOT_VERSION = "5.6.1"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14910,6 +14910,7 @@ class RangerGearBot(threading.Thread):
             ("img/acceptfix.png", 0.80),
             ("img/fixbox.png", 0.80),
             ("img/accept1.png", 0.80),
+            ("img/ok.png", 0.80),
             ("img/fixok.png", 0.82),
         )
 
@@ -15004,8 +15005,30 @@ class RangerGearBot(threading.Thread):
                 sleep(0.35)
             return clicks
 
+        def _wait_box_settled(wait_sec=8.0):
+            """รอหลังกด OK ในกล่อง (กันจังหวะหมุนโหลด spinner ค้างแล้วหลุดไปปิดกล่องก่อนปุ่ม ACCEPT โผล่)"""
+            dl = time.time() + wait_sec
+            while time.time() < dl:
+                if getattr(self, "_need_restart", False) or self._app_is_gone():
+                    return "restart"
+                self.capture_screen()
+                self.check_floating_popups()
+                ok_name, ok_pos = _find_any_ok()
+                if ok_pos is not None:
+                    print(f"[{self.device_id}] [{tag}] กด OK หลังโหลด ({os.path.basename(ok_name)})")
+                    self.click(ok_pos)
+                    sleep(0.9)
+                    dl = max(dl, time.time() + 3.0)
+                    continue
+                if (self.exists_in_cache("img/box2.png", similarity=0.80)
+                        or _find_accept_btn() is not None
+                        or self.exists_in_cache("img/end_box.png", similarity=0.80)):
+                    return "ready"
+                sleep(0.4)
+            return "timeout"
+
         def _close_box():
-            for _ in range(5):
+            for _ in range(6):
                 self.capture_screen()
                 if (_find_box_icon() is not None
                         or self.exists_in_cache("img/gacha.png", similarity=0.85)) \
@@ -15030,18 +15053,9 @@ class RangerGearBot(threading.Thread):
             return "success"
 
         # 1) เปิดกล่อง (box1.png)
-        self.capture_screen()
-        if _find_box_icon() is None:
-            _st = _dismiss_ok_popups(wait_sec=1.5, max_clicks=2)
-            if _st == "restart":
-                return "restart"
-            self.capture_screen()
-            if self.exists_in_cache("img/box5.png", similarity=0.82) and _find_box_icon() is None:
-                self.click("img/box5.png", similarity=0.82)
-                sleep(0.8)
-
         opened = False
-        open_deadline = time.time() + 10
+        already_in_box = False
+        open_deadline = time.time() + 15
         while time.time() < open_deadline:
             if getattr(self, "_need_restart", False) or self._app_is_gone():
                 return "restart"
@@ -15060,6 +15074,27 @@ class RangerGearBot(threading.Thread):
                 self.click(box1_pos)
                 opened = True
                 break
+            # ถ้ายังมี OK / cancel / กล่องค้างจากรอบก่อน ให้เคลียร์หรือเข้าต่อได้ทันที
+            ok_name, ok_pos = _find_any_ok()
+            if ok_pos is not None:
+                self.click(ok_pos)
+                sleep(0.8)
+                continue
+            if self.exists_in_cache("img/cancel.png", similarity=0.82):
+                self.click("img/cancel.png", similarity=0.82)
+                sleep(0.8)
+                continue
+            if self.exists_in_cache("img/box5.png", similarity=0.82):
+                if (self.exists_in_cache("img/box2.png", similarity=0.80)
+                        or _find_accept_btn() is not None
+                        or self.exists_in_cache("img/end_box.png", similarity=0.80)):
+                    print(f"[{self.device_id}] [{tag}] อยู่ในหน้า Gift Box อยู่แล้ว -> ดำเนินการต่อ")
+                    opened = True
+                    already_in_box = True
+                    break
+                self.click("img/box5.png", similarity=0.82)
+                sleep(0.8)
+                continue
             sleep(0.5)
 
         if not opened:
@@ -15067,7 +15102,8 @@ class RangerGearBot(threading.Thread):
             return "skip"
 
         # 2) รอกล่องโหลดเสร็จ: เจอ ACCEPT ALL (box2), ACCEPT รายชิ้น (accept), หรือกล่องว่าง (end_box)
-        print(f"[{self.device_id}] [{tag}] รอกล่องโหลด (box2 / accept / end_box)...")
+        if not already_in_box:
+            print(f"[{self.device_id}] [{tag}] รอกล่องโหลด (box2 / accept / end_box)...")
         box_state = None
         load_deadline = time.time() + 20
         while time.time() < load_deadline:
@@ -15096,12 +15132,14 @@ class RangerGearBot(threading.Thread):
             st = _dismiss_ok_popups(wait_sec=8.0, max_clicks=3, first_pause=0.6)
             if st == "restart":
                 return "restart"
-            sleep(0.8)
+            if _wait_box_settled(wait_sec=8.0) == "restart":
+                return "restart"
 
         # 4) กดปุ่ม ACCEPT รายชิ้น (Lucky Bag(+1), Switch Material Box ฯลฯ)
         spot_clicks = {}
         accepted_singles = 0
         scrolled_once = False
+        empty_miss = 0
         accept_deadline = time.time() + 60
         while accepted_singles < 20 and time.time() < accept_deadline:
             if getattr(self, "_need_restart", False) or self._app_is_gone():
@@ -15117,12 +15155,18 @@ class RangerGearBot(threading.Thread):
                 continue
             acc_pos = _find_accept_btn()
             if acc_pos is None:
+                if empty_miss < 3:
+                    empty_miss += 1
+                    sleep(0.6)
+                    continue
                 if accepted_singles > 0 and not scrolled_once:
                     scrolled_once = True
+                    empty_miss = 0
                     self.swipe(580, 360, 580, 200, 350)
                     sleep(0.7)
                     continue
                 break
+            empty_miss = 0
             spot_key = (acc_pos[0] // 20, acc_pos[1] // 20)
             spot_clicks[spot_key] = spot_clicks.get(spot_key, 0) + 1
             if spot_clicks[spot_key] > 2:
@@ -15134,10 +15178,13 @@ class RangerGearBot(threading.Thread):
             st = _dismiss_ok_popups(wait_sec=4.0, max_clicks=3, first_pause=0.7)
             if st == "restart":
                 return "restart"
-            sleep(0.4)
+            if _wait_box_settled(wait_sec=5.0) == "restart":
+                return "restart"
 
         # 5) ปิดกล่องกลับ Lobby ให้เรียบร้อย
-        return _close_box()
+        res_close = _close_box()
+        print(f"[{self.device_id}] [{tag}] จบขั้นตอนรับของรอบ {round_num} (กด ACCEPT รายชิ้น {accepted_singles} ครั้ง)")
+        return res_close
 
     def handle_post_login_tasks(self):
         """Perform additional tasks after reaching the lobby (Boxes, 7-Day, etc.)"""
