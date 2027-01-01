@@ -20,7 +20,7 @@ import traceback
 import random
 
 # เลขเวอร์ชัน - ขึ้นทุกครั้งที่ commit login.py จะได้ดูออกว่าเครื่องบอตใช้โค้ดเก่าหรือใหม่
-BOT_VERSION = "5.6.1"
+BOT_VERSION = "5.6.2"
 
 # === HARDCODED KILL SWITCH: ปิด VPN ถาวรทั่วทั้งฝูงบอต (ไม่ต้องแก้ config ราย remote) ===
 # เหตุผล: configmain.json ถูก untrack ไปแล้ว (commit d07b13d) บอต remote มี config ตัวเอง
@@ -14901,24 +14901,101 @@ class RangerGearBot(threading.Thread):
                 
         return found_gears
 
-    def process_box_round(self, round_num=1):
-        """รับของใน Gift Box (รองรับทั้ง ACCEPT ALL และปุ่ม ACCEPT รายชิ้น เช่น Lucky Bag)"""
-        tag = f"BOX-R{round_num}"
-        _OK_TEMPLATES = (
-            ("img/box3.png", 0.80),
-            ("img/box4.png", 0.80),
-            ("img/acceptfix.png", 0.80),
-            ("img/fixbox.png", 0.80),
-            ("img/accept1.png", 0.80),
-            ("img/ok.png", 0.80),
-            ("img/fixok.png", 0.82),
-        )
+    def process_box_round1(self):
+        """รับของใน Gift Box รอบแรก (box1 -> box2 -> box3 -> box4 -> box5)"""
+        print(f"[{self.device_id}] กำลังตรวจสอบกล่องรอบแรกสำหรับอุปกรณ์: {self.device_id}")
+        image_sequence = ['box1.png', 'box2.png', 'box3.png', 'box4.png', 'box5.png']
+        sequence_index = 0
+        not_found_count = 0
+        max_not_found = 15
+        network_monitor = NetworkMonitor()
 
-        def _find_box_icon():
-            pos = self._find_in_screen("img/box1.png", similarity=0.76)
-            if pos is not None:
-                return pos
-            # Fallback: ใช้ส่วนล่างของ box1.png (ตัดป้าย NEW มุมขวาบนออก) กันกรณีป้าย NEW หายหลังรับรอบแรก
+        while sequence_index < len(image_sequence):
+            try:
+                if getattr(self, "_need_restart", False) or self._app_is_gone():
+                    return "restart"
+
+                cur_img = image_sequence[sequence_index]
+                print(f"[{self.device_id}] กำลังค้นหา {cur_img} บนอุปกรณ์ {self.device_id} (ครั้งที่ {not_found_count + 1})")
+                _real_sleep(0.5)
+                self.capture_screen()
+                adb_img = self._screen_color
+
+                network_status = network_monitor.check_network(self, adb_img)
+                if network_status == "reset_first_loop":
+                    return "restart"
+                if network_status:
+                    _real_sleep(1.0)
+                    continue
+
+                critical_error = check_critical_errors(self, adb_img, "main_box")
+                if critical_error:
+                    return "restart"
+
+                if config.get("kaibyskip", 0) == 1 and self.find_kaiby():
+                    self.clear_and_restart()
+                    _real_sleep(2.0)
+                    return "kaiby"
+
+                pos_adb = ImgSearchADB(adb_img, f'img/{cur_img}')
+                if not pos_adb:
+                    _fb_th = 0.78 if cur_img == 'box1.png' else 0.82
+                    pos_adb = ImgSearchADB(adb_img, f'img/{cur_img}', threshold=_fb_th)
+
+                if pos_adb:
+                    print(f"[{self.device_id}] พบ '{cur_img}' ที่ตำแหน่ง: {pos_adb[0][0]}, {pos_adb[0][1]}")
+                    _real_sleep(0.3)
+                    self.tap(pos_adb[0][0], pos_adb[0][1])
+                    sequence_index += 1
+                    not_found_count = 0
+                    _real_sleep(2.0)
+                else:
+                    # ถ้าเปิดกล่องแล้วแต่ไม่มี ACCEPT ALL (เช่น กล่องว่าง 0/200) -> ปิดกล่องแล้วจบได้เลย
+                    if cur_img == 'box2.png' and ImgSearchADB(adb_img, 'img/end_box.png', threshold=0.82):
+                        print(f"[{self.device_id}] พบ end_box.png (กล่องว่าง) -> ปิดกล่องจบรอบแรก")
+                        b5 = ImgSearchADB(adb_img, 'img/box5.png', threshold=0.82)
+                        if b5:
+                            self.tap(b5[0][0], b5[0][1])
+                            _real_sleep(1.0)
+                        return True
+
+                    not_found_count += 1
+                    if not_found_count >= max_not_found:
+                        print(f"[{self.device_id}] ไม่พบ {cur_img} ติดต่อกัน {max_not_found} ครั้ง")
+                        b5 = ImgSearchADB(adb_img, 'img/box5.png', threshold=0.82)
+                        if b5:
+                            _real_sleep(0.5)
+                            self.tap(b5[0][0], b5[0][1])
+                            _real_sleep(1.5)
+                        else:
+                            event_pos = ImgSearchADB(adb_img, 'img/event.png')
+                            if event_pos:
+                                _real_sleep(0.5)
+                                self.tap(event_pos[0][0], event_pos[0][1])
+                                _real_sleep(2.0)
+                        return False
+
+                    if not_found_count % 5 == 0:
+                        print(f"[{self.device_id}] ยังค้นหา {cur_img} อยู่...({not_found_count}/{max_not_found})")
+                    _real_sleep(1.5)
+            except Exception as e:
+                print(f"[{self.device_id}] เกิดข้อผิดพลาดในรอบแรก: {e}")
+                _real_sleep(3.0)
+
+        print(f"[{self.device_id}] เสร็จสิ้นรอบแรกสำหรับอุปกรณ์ {self.device_id}")
+        return True
+
+    def process_box_round2(self):
+        """รับของใน Gift Box รอบที่สอง (check_box1 + check_accept_and_tap วนจนไม่พบ accept 3 ครั้ง)"""
+        print(f"[{self.device_id}] เริ่มการทำงานกล่องรอบที่สอง...")
+
+        def _find_box1_pos(adb_img):
+            pos_adb = ImgSearchADB(adb_img, 'img/box1.png')
+            if not pos_adb:
+                pos_adb = ImgSearchADB(adb_img, 'img/box1.png', threshold=0.76)
+            if pos_adb:
+                return pos_adb[0]
+            # Fallback ตัดป้าย NEW มุมขวาบนออก เผื่อรอบแรกเปิดกล่องแล้วป้าย NEW หาย
             if self._screen is not None:
                 tmpl = self._get_template("img/box1.png")
                 if tmpl is not None and tmpl.shape[0] > 24:
@@ -14933,34 +15010,22 @@ class RangerGearBot(threading.Thread):
                                 return (max_loc[0] + tw // 2, max_loc[1] + th // 2)
             return None
 
-        def _find_accept_btn():
-            # 1) Template img/accept.png (ขยายช่วง threshold ลงมา 0.72 + เช็คโซนคอลัมน์ปุ่มขวาของ Gift Box)
-            pos = self._find_in_screen("img/accept.png", similarity=0.72)
-            if pos is not None and pos[0] >= 560:
-                return pos
-            # 1b) ลอง scale 1.05x เผื่อปุ่มจริงในกล่องใหญ่กว่า template เล็กน้อย
-            if self._screen is not None:
-                tmpl = self._get_template("img/accept.png")
-                if tmpl is not None:
-                    screen, tmpl_s = self._screen_for(tmpl)
-                    if screen is not None:
-                        nh = max(10, int(round(tmpl_s.shape[0] * 1.06)))
-                        nw = max(20, int(round(tmpl_s.shape[1] * 1.06)))
-                        if screen.shape[0] >= nh and screen.shape[1] >= nw:
-                            t_scaled = cv2.resize(tmpl_s, (nw, nh))
-                            res = cv2.matchTemplate(screen, t_scaled, cv2.TM_CCOEFF_NORMED)
-                            _, max_val, _, max_loc = cv2.minMaxLoc(res)
-                            if max_val >= 0.74 and (max_loc[0] + nw // 2) >= 560:
-                                return (max_loc[0] + nw // 2, max_loc[1] + nh // 2)
-            # 2) Color fallback (เฉพาะตอนเห็น X ปิดกล่อง box5.png = อยู่ใน Gift Box แน่นอน)
-            img_c = self._screen_color
-            if img_c is not None and self.exists_in_cache("img/box5.png", similarity=0.82):
+        def _find_accept_pos(adb_img):
+            acc = ImgSearchADB(adb_img, 'img/accept.png')
+            if acc:
+                return acc[0]
+            acc_fb = ImgSearchADB(adb_img, 'img/accept.png', threshold=0.72)
+            for pt in acc_fb:
+                if pt[0] >= 560:
+                    return pt
+            # Color fallback เฉพาะตอนเห็น X ปิดกล่อง (box5.png) = อยู่ใน Gift Box แน่นอน
+            if adb_img is not None and ImgSearchADB(adb_img, 'img/box5.png', threshold=0.80):
                 try:
-                    sh, sw = img_c.shape[:2]
+                    sh, sw = adb_img.shape[:2]
                     x0, x1 = min(600, sw), min(800, sw)
                     y0, y1 = min(130, sh), min(420, sh)
                     if x1 - x0 > 40 and y1 - y0 > 40:
-                        hsv = cv2.cvtColor(img_c[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+                        hsv = cv2.cvtColor(adb_img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
                         mask = cv2.inRange(hsv, (40, 130, 110), (85, 255, 255))
                         num, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
                         hits = []
@@ -14975,216 +15040,109 @@ class RangerGearBot(threading.Thread):
                     pass
             return None
 
-        def _find_any_ok():
-            for _p, _s in _OK_TEMPLATES:
-                _pos = self._find_in_screen(_p, similarity=_s)
-                if _pos is not None:
-                    return _p, _pos
-            return None, None
+        def _tap_accept_sequence(pos):
+            print(f"[{self.device_id}] พบ accept.png ที่ตำแหน่ง: {pos[0]}, {pos[1]}")
+            _real_sleep(0.5)
+            self.tap(pos[0], pos[1])
+            _real_sleep(3.0)
+            for i in range(2):
+                print(f"[{self.device_id}] กำลังแตะตำแหน่ง 469 352 ครั้งที่ {i+1}")
+                self.tap(469, 352)
+                _real_sleep(0.8)
+            for i in range(5):
+                print(f"[{self.device_id}] กำลังแตะตำแหน่ง 504 464 ครั้งที่ {i+1}")
+                self.tap(504, 464)
+                _real_sleep(0.8)
 
-        def _dismiss_ok_popups(wait_sec=4.0, max_clicks=3, first_pause=0.0):
-            if first_pause > 0:
-                sleep(first_pause)
-            clicks = 0
-            deadline = time.time() + wait_sec
-            while clicks < max_clicks and time.time() < deadline:
-                if getattr(self, "_need_restart", False) or self._app_is_gone():
-                    return "restart"
+        def check_box1():
+            try:
+                print(f"[{self.device_id}] กำลังค้นหา box1.png บนอุปกรณ์ {self.device_id}")
                 self.capture_screen()
-                self.check_floating_popups()
-                ok_name, ok_pos = _find_any_ok()
-                if ok_pos is not None:
-                    print(f"[{self.device_id}] [{tag}] กด OK ({os.path.basename(ok_name)})")
-                    self.click(ok_pos)
-                    clicks += 1
-                    sleep(1.0 if clicks == 1 else 0.8)
-                    deadline = time.time() + 2.0
-                    continue
-                if clicks > 0:
-                    break
-                sleep(0.35)
-            return clicks
+                adb_img = self._screen_color
+                critical_error = check_critical_errors(self, adb_img, "main_box_check_box1")
+                if critical_error:
+                    return critical_error
+                pos = _find_box1_pos(adb_img)
+                if pos:
+                    print(f"[{self.device_id}] พบ 'box1.png' ที่ตำแหน่ง: {pos[0]}, {pos[1]}")
+                    self.tap(pos[0], pos[1])
+                    _real_sleep(1.0)
+                    return True
+                return False
+            except Exception as e:
+                print(f"[{self.device_id}] เกิดข้อผิดพลาด check_box1: {e}")
+                _real_sleep(2.0)
+                return False
 
-        def _wait_box_settled(wait_sec=8.0):
-            """รอหลังกด OK ในกล่อง (กันจังหวะหมุนโหลด spinner ค้างแล้วหลุดไปปิดกล่องก่อนปุ่ม ACCEPT โผล่)"""
-            dl = time.time() + wait_sec
-            while time.time() < dl:
-                if getattr(self, "_need_restart", False) or self._app_is_gone():
-                    return "restart"
+        def check_accept_and_tap():
+            try:
+                _real_sleep(0.5)
                 self.capture_screen()
-                self.check_floating_popups()
-                ok_name, ok_pos = _find_any_ok()
-                if ok_pos is not None:
-                    print(f"[{self.device_id}] [{tag}] กด OK หลังโหลด ({os.path.basename(ok_name)})")
-                    self.click(ok_pos)
-                    sleep(0.9)
-                    dl = max(dl, time.time() + 3.0)
-                    continue
-                if (self.exists_in_cache("img/box2.png", similarity=0.80)
-                        or _find_accept_btn() is not None
-                        or self.exists_in_cache("img/end_box.png", similarity=0.80)):
-                    return "ready"
-                sleep(0.4)
-            return "timeout"
+                adb_img = self._screen_color
+                critical_error = check_critical_errors(self, adb_img, "main_box_check_accept")
+                if critical_error:
+                    return critical_error
 
-        def _close_box():
-            for _ in range(6):
+                accept_pos = _find_accept_pos(adb_img)
+                if accept_pos:
+                    _tap_accept_sequence(accept_pos)
+                    return True
+
+                print(f"[{self.device_id}] ไม่พบ accept.png - กำลังเลื่อนหน้าจอขึ้น (ช้าลง)")
+                self.swipe(613, 296, 616, 251, 800)
+                _real_sleep(2.5)
+
                 self.capture_screen()
-                if (_find_box_icon() is not None
-                        or self.exists_in_cache("img/gacha.png", similarity=0.85)) \
-                        and not self.exists_in_cache("img/box5.png", similarity=0.82):
-                    return "success"
-                ok_name, ok_pos = _find_any_ok()
-                if ok_pos is not None:
-                    self.click(ok_pos)
-                    sleep(0.8)
-                    continue
-                if self.exists_in_cache("img/box5.png", similarity=0.82):
-                    print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box5.png)")
-                    self.click("img/box5.png", similarity=0.82)
-                    sleep(0.8)
-                    continue
-                if self.exists_in_cache("img/box6.png", similarity=0.82):
-                    print(f"[{self.device_id}] [{tag}] ปิดกล่อง (box6.png)")
-                    self.click("img/box6.png", similarity=0.82)
-                    sleep(0.8)
-                    continue
-                sleep(0.4)
-            return "success"
+                adb_img = self._screen_color
+                critical_error = check_critical_errors(self, adb_img, "main_box_after_scroll")
+                if critical_error:
+                    return critical_error
 
-        # 1) เปิดกล่อง (box1.png)
-        opened = False
-        already_in_box = False
-        open_deadline = time.time() + 15
-        while time.time() < open_deadline:
+                accept_pos = _find_accept_pos(adb_img)
+                if accept_pos:
+                    print(f"[{self.device_id}] พบ accept.png หลังเลื่อนหน้าจอ ที่ตำแหน่ง: {accept_pos[0]}, {accept_pos[1]}")
+                    _tap_accept_sequence(accept_pos)
+                    return True
+
+                return False
+            except Exception as e:
+                print(f"[{self.device_id}] เกิดข้อผิดพลาด check_accept_and_tap: {e}")
+                _real_sleep(3.0)
+                return False
+
+        no_accept_count = 0
+        for _ in range(30):
             if getattr(self, "_need_restart", False) or self._app_is_gone():
                 return "restart"
-            self.capture_screen()
-            self.check_floating_popups()
-            err = self.check_error_images()
-            if err in ("fixcak", "fixbug", "unkhow", "icon"):
+
+            result_box1 = check_box1()
+            if isinstance(result_box1, str) and result_box1 in ["fixid", "fixunkown", "apple"]:
                 return "restart"
-            if err == "kaiby":
-                self.clear_and_restart()
-                sleep(2)
-                return "kaiby"
-            box1_pos = _find_box_icon()
-            if box1_pos is not None:
-                print(f"[{self.device_id}] [{tag}] กดเปิดกล่อง (box1.png)")
-                self.click(box1_pos)
-                opened = True
-                break
-            # ถ้ายังมี OK / cancel / กล่องค้างจากรอบก่อน ให้เคลียร์หรือเข้าต่อได้ทันที
-            ok_name, ok_pos = _find_any_ok()
-            if ok_pos is not None:
-                self.click(ok_pos)
-                sleep(0.8)
+
+            _real_sleep(2.5)
+
+            result_accept = check_accept_and_tap()
+            if isinstance(result_accept, str) and result_accept in ["fixid", "fixunkown", "apple"]:
+                return "restart"
+
+            if result_accept is True:
+                _real_sleep(3.0)
+                no_accept_count = 0
                 continue
-            if self.exists_in_cache("img/cancel.png", similarity=0.82):
-                self.click("img/cancel.png", similarity=0.82)
-                sleep(0.8)
-                continue
-            if self.exists_in_cache("img/box5.png", similarity=0.82):
-                if (self.exists_in_cache("img/box2.png", similarity=0.80)
-                        or _find_accept_btn() is not None
-                        or self.exists_in_cache("img/end_box.png", similarity=0.80)):
-                    print(f"[{self.device_id}] [{tag}] อยู่ในหน้า Gift Box อยู่แล้ว -> ดำเนินการต่อ")
-                    opened = True
-                    already_in_box = True
-                    break
-                self.click("img/box5.png", similarity=0.82)
-                sleep(0.8)
-                continue
-            sleep(0.5)
 
-        if not opened:
-            print(f"[{self.device_id}] [{tag}] ไม่พบ box1.png - ข้าม")
-            return "skip"
+            no_accept_count += 1
+            if no_accept_count >= 3:
+                print(f"[{self.device_id}] ไม่พบ accept 3 ครั้งติดต่อกัน - จบกระบวนการรอบที่สอง")
+                self.capture_screen()
+                b5 = ImgSearchADB(self._screen_color, 'img/box5.png', threshold=0.82)
+                if b5:
+                    self.tap(b5[0][0], b5[0][1])
+                    _real_sleep(1.0)
+                return True
+            print(f"[{self.device_id}] ไม่พบ accept ครั้งที่ {no_accept_count}")
+            _real_sleep(1.5)
 
-        # 2) รอกล่องโหลดเสร็จ: เจอ ACCEPT ALL (box2), ACCEPT รายชิ้น (accept), หรือกล่องว่าง (end_box)
-        if not already_in_box:
-            print(f"[{self.device_id}] [{tag}] รอกล่องโหลด (box2 / accept / end_box)...")
-        box_state = None
-        load_deadline = time.time() + 20
-        while time.time() < load_deadline:
-            if getattr(self, "_need_restart", False) or self._app_is_gone():
-                return "restart"
-            self._raw_capture()
-            if self.exists_in_cache("img/box2.png", similarity=0.80):
-                box_state = "accept_all"
-                break
-            if _find_accept_btn() is not None:
-                box_state = "accept_single"
-                break
-            if self.exists_in_cache("img/end_box.png", similarity=0.80):
-                box_state = "empty"
-                break
-            sleep(0.3)
-
-        if box_state in (None, "empty"):
-            print(f"[{self.device_id}] [{tag}] กล่องว่างหรือไม่พบปุ่มรับ ({box_state or 'timeout'}) - ปิดกล่อง")
-            return _close_box()
-
-        # 3) กด ACCEPT ALL (box2.png) ถ้ามี
-        if box_state == "accept_all":
-            print(f"[{self.device_id}] [{tag}] พบ ACCEPT ALL (box2.png) -> กดรับทั้งหมด")
-            self.click("img/box2.png", similarity=0.80)
-            st = _dismiss_ok_popups(wait_sec=8.0, max_clicks=3, first_pause=0.6)
-            if st == "restart":
-                return "restart"
-            if _wait_box_settled(wait_sec=8.0) == "restart":
-                return "restart"
-
-        # 4) กดปุ่ม ACCEPT รายชิ้น (Lucky Bag(+1), Switch Material Box ฯลฯ)
-        spot_clicks = {}
-        accepted_singles = 0
-        scrolled_once = False
-        empty_miss = 0
-        accept_deadline = time.time() + 60
-        while accepted_singles < 20 and time.time() < accept_deadline:
-            if getattr(self, "_need_restart", False) or self._app_is_gone():
-                return "restart"
-            self.capture_screen()
-            self.check_floating_popups()
-            if self.exists_in_cache("img/end_box.png", similarity=0.80):
-                break
-            ok_name, ok_pos = _find_any_ok()
-            if ok_pos is not None:
-                self.click(ok_pos)
-                sleep(0.8)
-                continue
-            acc_pos = _find_accept_btn()
-            if acc_pos is None:
-                if empty_miss < 3:
-                    empty_miss += 1
-                    sleep(0.6)
-                    continue
-                if accepted_singles > 0 and not scrolled_once:
-                    scrolled_once = True
-                    empty_miss = 0
-                    self.swipe(580, 360, 580, 200, 350)
-                    sleep(0.7)
-                    continue
-                break
-            empty_miss = 0
-            spot_key = (acc_pos[0] // 20, acc_pos[1] // 20)
-            spot_clicks[spot_key] = spot_clicks.get(spot_key, 0) + 1
-            if spot_clicks[spot_key] > 2:
-                print(f"[{self.device_id}] [{tag}] ปุ่ม ACCEPT ที่ {acc_pos} กดซ้ำไม่หาย - หยุดรับรายชิ้น")
-                break
-            accepted_singles += 1
-            print(f"[{self.device_id}] [{tag}] กด ACCEPT รายชิ้น ({accepted_singles}) ที่ {acc_pos}")
-            self.click(acc_pos)
-            st = _dismiss_ok_popups(wait_sec=4.0, max_clicks=3, first_pause=0.7)
-            if st == "restart":
-                return "restart"
-            if _wait_box_settled(wait_sec=5.0) == "restart":
-                return "restart"
-
-        # 5) ปิดกล่องกลับ Lobby ให้เรียบร้อย
-        res_close = _close_box()
-        print(f"[{self.device_id}] [{tag}] จบขั้นตอนรับของรอบ {round_num} (กด ACCEPT รายชิ้น {accepted_singles} ครั้ง)")
-        return res_close
+        return True
 
     def handle_post_login_tasks(self):
         """Perform additional tasks after reaching the lobby (Boxes, 7-Day, etc.)"""
@@ -15248,12 +15206,13 @@ class RangerGearBot(threading.Thread):
             box_cfg = {}
         if box_cfg.get("first_round"):
             print(f"[{self.device_id}] Task Check: Opening Boxes (Round 1)...")
-            _r1 = self.process_box_round(round_num=1)
+            _r1 = self.process_box_round1()
             if _r1 == "restart":
                 self._need_restart = True
                 return "restart"
             if _r1 == "kaiby":
                 return "kaiby"
+            _real_sleep(2.0)
 
         # 3. LEONARD Gacha Shop
         if self.cfg.get("shopgacha"):
@@ -15333,7 +15292,7 @@ class RangerGearBot(threading.Thread):
         # 5. Open Gift Boxes (Round 2)
         if box_cfg.get("second_round"):
             print(f"[{self.device_id}] Task Check: Opening Boxes (Round 2)...")
-            _r2 = self.process_box_round(round_num=2)
+            _r2 = self.process_box_round2()
             if _r2 == "restart":
                 self._need_restart = True
                 return "restart"
